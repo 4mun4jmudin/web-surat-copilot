@@ -10,7 +10,9 @@ import { canDeleteIncomingItem } from '../auth/permissions.js';
 import {
   APPS_SCRIPT_FULL_BRIDGE_CODE,
   APPS_SCRIPT_INCOMING_SNIPPET,
+  COMPRESSION_PRESETS,
   INCOMING_CATEGORIES,
+  MAX_INCOMING_RAW_BYTES,
   deriveDefaultTitleFromFilename,
   formatFileSizeLabel,
   prepareIncomingFilePayload,
@@ -339,8 +341,16 @@ export function renderIncomingLettersView(container) {
             <div id="in-dropzone-idle" class="incoming-dropzone-idle">
               <div style="color:#156c3b; display:inline-flex;" id="in-drop-icon">${uiIcon('gallery', 30)}</div>
               <div style="font-weight: 700; color: #0f172a; font-size: 13.5px;" id="in-drop-title">Pilih atau tarik berkas Gambar surat ke sini</div>
-              <div style="font-size: 11.5px; color: #64748b;" id="in-drop-sub">Format JPG, PNG, WEBP — otomatis dioptimalkan agar tajam &amp; ringan masuk Drive</div>
+              <div style="font-size: 11.5px; color: #64748b;" id="in-drop-sub">Format JPG, PNG, WEBP — batas maksimal 10 MB. File &gt; 10 MB otomatis dikompres langsung di perangkat!</div>
               <button type="button" id="btn-in-pick-file" class="btn btn-sm btn-primary" style="margin-top: 6px;">${uiIcon('folder', 13)}<span>Pilih Berkas dari Perangkat</span></button>
+            </div>
+
+            <div id="in-compress-progress" class="incoming-compress-progress hidden">
+              <div class="incoming-compress-head">
+                <span style="display:inline-flex;align-items:center;gap:6px;">${uiIcon('loader', 14, 'spin-icon')}<span id="in-compress-label">Mengompres berkas...</span></span>
+                <strong id="in-compress-pct">0%</strong>
+              </div>
+              <div class="incoming-compress-bar-track"><div id="in-compress-bar-fill" class="incoming-compress-bar-fill" style="width:0%"></div></div>
             </div>
 
             <div id="in-camera-stage" class="incoming-camera-stage hidden">
@@ -360,11 +370,22 @@ export function renderIncomingLettersView(container) {
               <div style="flex: 1; min-width: 0;">
                 <div id="in-preview-filename" style="font-weight: 700; color: #0f172a; font-size: 13px; word-break: break-word;">-</div>
                 <div id="in-preview-filemeta" style="font-size: 11.5px; color: #475569; margin-top: 2px;">-</div>
+                <div id="in-compress-badge" class="incoming-compress-badge hidden"></div>
                 <div id="in-ocr-status" style="font-size: 11.5px; color: #15803d; margin-top: 3px; font-weight: 600;" class="hidden"></div>
               </div>
-              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                <button type="button" id="btn-in-ai-scan" class="btn btn-sm btn-primary" title="Baca isi foto/PDF dengan AI OCR &amp; isi otomatis">${uiIcon('sparkle', 13)}<span>Scan AI (OCR)</span></button>
-                <button type="button" id="btn-in-retake-change" class="btn btn-sm btn-secondary">${uiIcon('refresh', 13)}<span>Ganti / Foto Ulang</span></button>
+              <div style="display: grid; gap: 6px; justify-items: end;">
+                <div class="incoming-compress-controls">
+                  <select id="select-in-compress-preset" class="form-control" style="font-size: 11px; padding: 3px 6px; height: auto; width: auto;" title="Target ukuran kompresi berkas">
+                    <option value="auto">Otomatis (&lt; 10 MB)</option>
+                    <option value="balanced">Hemat (~3 MB)</option>
+                    <option value="compact">Ekstra Kecil (~1,2 MB)</option>
+                  </select>
+                  <button type="button" id="btn-in-compress-now" class="btn btn-sm btn-secondary" title="Kompres ulang berkas secara manual sesuai target ukuran">🗜️ Kompres</button>
+                </div>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <button type="button" id="btn-in-ai-scan" class="btn btn-sm btn-primary" title="Baca isi foto/PDF dengan AI OCR &amp; isi otomatis">${uiIcon('sparkle', 13)}<span>Scan AI (OCR)</span></button>
+                  <button type="button" id="btn-in-retake-change" class="btn btn-sm btn-secondary">${uiIcon('refresh', 13)}<span>Ganti / Foto Ulang</span></button>
+                </div>
               </div>
             </div>
           </div>
@@ -466,7 +487,7 @@ export function renderIncomingLettersView(container) {
         <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0;">
           <div>
             <h3 style="margin: 0; font-size: 16px; color: #0f172a;">${uiIcon('settings', 16)}<span>Update Google Apps Script (<code>Code.gs</code>) untuk Surat Masuk</span></h3>
-            <div style="font-size: 12px; color: #64748b; margin-top: 2px;">Diperlukan satu kali agar <code>script.google.com</code> mengenali perintah <code>archive_incoming</code> &amp; menyimpan file ke folder <strong>03_Surat_Masuk</strong></div>
+            <div style="font-size: 12px; color: #64748b; margin-top: 2px;">Diperlukan satu kali agar <code>script.google.com</code> mengenali perintah <code>archive_incoming</code> &amp; menyimpan file ke folder <strong>04_Surat_Masuk</strong> (versi hemat kuota Drive)</div>
           </div>
           <button type="button" id="btn-close-gas-guide" class="btn btn-sm btn-secondary btn-square-sm" aria-label="Tutup">${uiIcon('x', 14)}</button>
         </div>
@@ -713,6 +734,13 @@ function bindIncomingViewEvents(container) {
   const previewThumbWrap = container.querySelector('#in-preview-thumb-wrap');
   const previewNameEl = container.querySelector('#in-preview-filename');
   const previewMetaEl = container.querySelector('#in-preview-filemeta');
+  const compressBadgeEl = container.querySelector('#in-compress-badge');
+  const compressProgressEl = container.querySelector('#in-compress-progress');
+  const compressLabelEl = container.querySelector('#in-compress-label');
+  const compressPctEl = container.querySelector('#in-compress-pct');
+  const compressBarFillEl = container.querySelector('#in-compress-bar-fill');
+  const compressPresetEl = container.querySelector('#select-in-compress-preset');
+  const btnCompressNow = container.querySelector('#btn-in-compress-now');
   const ocrStatusEl = container.querySelector('#in-ocr-status');
   const btnAiScan = container.querySelector('#btn-in-ai-scan');
   const dropIconEl = container.querySelector('#in-drop-icon');
@@ -731,6 +759,8 @@ function bindIncomingViewEvents(container) {
   let activeSourceMode = 'upload_image';
   let currentFacingMode = 'environment';
   let preparedFilePayload = null;
+  let rawSourceFileOrBlob = null;
+  let rawSourceHint = '';
   let ocrAbortController = null;
 
   const runIncomingAiScan = async (payload, { silentError = false, overwriteExisting = false } = {}) => {
@@ -818,10 +848,23 @@ function bindIncomingViewEvents(container) {
     stopActiveCameraStream();
     idleBox?.classList.add('hidden');
     camStage?.classList.add('hidden');
+    compressProgressEl?.classList.add('hidden');
     selectedBox?.classList.remove('hidden');
 
     previewNameEl.textContent = payload.fileName;
     previewMetaEl.textContent = `${payload.fileKind === 'pdf' ? 'Dokumen PDF' : payload.fileKind === 'photo' ? 'Foto Kamera' : 'Gambar'} · ${formatFileSizeLabel(payload.fileSizeBytes)}`;
+
+    if (compressBadgeEl) {
+      if (payload.wasCompressed && payload.originalSizeBytes > payload.fileSizeBytes) {
+        compressBadgeEl.className = 'incoming-compress-badge';
+        compressBadgeEl.textContent = `✓ Dikompres otomatis: ${formatFileSizeLabel(payload.originalSizeBytes)} → ${formatFileSizeLabel(payload.fileSizeBytes)}${payload.compressionPct > 0 ? ` (Hemat ${payload.compressionPct}%)` : ''}`;
+        compressBadgeEl.classList.remove('hidden');
+      } else {
+        compressBadgeEl.className = 'incoming-compress-badge is-ok';
+        compressBadgeEl.textContent = `✓ Ukuran aman untuk Drive: ${formatFileSizeLabel(payload.fileSizeBytes)} (batas 10 MB)`;
+        compressBadgeEl.classList.remove('hidden');
+      }
+    }
 
     if (payload.fileKind === 'pdf') {
       previewThumbWrap.innerHTML = `<div class="incoming-row-icon incoming-chip-pdf" style="width:52px;height:52px;">${uiIcon('filePdf', 24)}</div>`;
@@ -893,16 +936,20 @@ function bindIncomingViewEvents(container) {
     if (mode === 'upload_pdf') {
       dropIconEl.innerHTML = uiIcon('filePdf', 30);
       dropTitleEl.textContent = 'Pilih atau tarik berkas Dokumen PDF surat ke sini';
-      dropSubEl.textContent = 'Format .pdf (maksimal 3,8 MB) — disimpan langsung ke Google Drive';
+      dropSubEl.textContent = 'Batas maksimal 10 MB — berkas PDF ukuran berapapun (> 10 MB) otomatis dikompres langsung!';
     } else {
       dropIconEl.innerHTML = uiIcon('gallery', 30);
       dropTitleEl.textContent = 'Pilih atau tarik berkas Gambar scan/foto surat ke sini';
-      dropSubEl.textContent = 'Format JPG, PNG, WEBP — otomatis dioptimalkan agar tajam & ringan masuk Drive';
+      dropSubEl.textContent = 'Format JPG, PNG, WEBP — batas maksimal 10 MB. File > 10 MB otomatis dikompres langsung!';
     }
   };
 
   const openAddModal = (initialMode = 'upload_image') => {
     preparedFilePayload = null;
+    rawSourceFileOrBlob = null;
+    rawSourceHint = '';
+    compressProgressEl?.classList.add('hidden');
+    compressBadgeEl?.classList.add('hidden');
     formEl?.reset();
     const nextCode = store.getNextIncomingCodeInfo();
     if (kodeInput) kodeInput.value = nextCode.kodeSurat;
@@ -917,6 +964,7 @@ function bindIncomingViewEvents(container) {
       try { ocrAbortController.abort(); } catch {}
     }
     ocrStatusEl?.classList.add('hidden');
+    compressProgressEl?.classList.add('hidden');
     stopActiveCameraStream();
     addModal?.classList.add('hidden');
   };
@@ -929,6 +977,8 @@ function bindIncomingViewEvents(container) {
   container.querySelectorAll('.incoming-src-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       preparedFilePayload = null;
+      rawSourceFileOrBlob = null;
+      compressBadgeEl?.classList.add('hidden');
       selectedBox?.classList.add('hidden');
       switchSourceMode(btn.dataset.inSrc || 'upload_image');
     });
@@ -939,15 +989,73 @@ function bindIncomingViewEvents(container) {
     else fileImgInput?.click();
   });
 
-  const handleFileChosen = async (file, sourceHint) => {
+  const handleFileChosen = async (file, sourceHint, { preset = 'auto', forceCompress = false } = {}) => {
     if (!file) return;
+    rawSourceFileOrBlob = file;
+    rawSourceHint = sourceHint || '';
+    const isOversize = Number(file.size || 0) > MAX_INCOMING_RAW_BYTES;
+    if (isOversize) {
+      showToast(`Ukuran berkas ${formatFileSizeLabel(file.size)} melebihi 10 MB — mengompres otomatis...`, 'info');
+    }
+
+    if (compressProgressEl) {
+      idleBox?.classList.add('hidden');
+      camStage?.classList.add('hidden');
+      compressProgressEl.classList.remove('hidden');
+      if (compressLabelEl) compressLabelEl.textContent = isOversize ? `Mengompres berkas (${formatFileSizeLabel(file.size)}) agar <= 10 MB...` : 'Memproses berkas...';
+      if (compressPctEl) compressPctEl.textContent = '10%';
+      if (compressBarFillEl) compressBarFillEl.style.width = '10%';
+    }
+    if (btnCompressNow) btnCompressNow.disabled = true;
+
     try {
-      const prepared = await prepareIncomingFilePayload(file, { sourceHint });
+      const prepared = await prepareIncomingFilePayload(file, {
+        sourceHint,
+        compressionPreset: preset,
+        forceCompress,
+        onProgress: ({ percent, label }) => {
+          if (compressLabelEl && label) compressLabelEl.textContent = label;
+          if (compressPctEl) compressPctEl.textContent = `${Math.min(100, Math.max(0, Math.round(percent || 0)))}%`;
+          if (compressBarFillEl) compressBarFillEl.style.width = `${Math.min(100, Math.max(0, Math.round(percent || 0)))}%`;
+        }
+      });
       setSelectedFileUi(prepared);
+      if (prepared.wasCompressed && isOversize) {
+        showToast(`✓ Berhasil dikompres dari ${formatFileSizeLabel(prepared.originalSizeBytes)} menjadi ${formatFileSizeLabel(prepared.fileSizeBytes)}!`, 'success');
+      } else if (forceCompress) {
+        showToast(`✓ Kompresi selesai: ukuran menjadi ${formatFileSizeLabel(prepared.fileSizeBytes)} (hemat ${prepared.compressionPct}%).`, 'success');
+      }
     } catch (err) {
+      compressProgressEl?.classList.add('hidden');
+      if (!preparedFilePayload) idleBox?.classList.remove('hidden');
       showToast(err?.message || 'Gagal memproses berkas yang dipilih.', 'error');
+    } finally {
+      if (btnCompressNow) btnCompressNow.disabled = false;
     }
   };
+
+  btnCompressNow?.addEventListener('click', () => {
+    if (!rawSourceFileOrBlob) {
+      showToast('Pilih berkas terlebih dahulu untuk dikompres.', 'warning');
+      return;
+    }
+    const chosenPreset = compressPresetEl?.value || 'balanced';
+    const targetPreset = chosenPreset === 'auto' ? 'balanced' : chosenPreset;
+    if (compressPresetEl && chosenPreset === 'auto') compressPresetEl.value = 'balanced';
+    handleFileChosen(rawSourceFileOrBlob, rawSourceHint, {
+      preset: targetPreset,
+      forceCompress: true
+    });
+  });
+
+  compressPresetEl?.addEventListener('change', () => {
+    if (!rawSourceFileOrBlob) return;
+    const presetVal = compressPresetEl.value || 'auto';
+    handleFileChosen(rawSourceFileOrBlob, rawSourceHint, {
+      preset: presetVal,
+      forceCompress: presetVal !== 'auto'
+    });
+  });
 
   fileImgInput?.addEventListener('change', (e) => {
     const f = e.target.files?.[0];
@@ -1061,6 +1169,12 @@ function bindIncomingViewEvents(container) {
         const res = await recordIncomingCloud({
           entry,
           fileBase64: preparedFilePayload.fileBase64
+        }, {
+          onProgress: ({ label }) => {
+            if (submitBtn && label) {
+              submitBtn.innerHTML = `${uiIcon('loader', 14, 'spin-icon')}<span>${escapeHtml(label)}</span>`;
+            }
+          }
         });
         if (!res.ok) {
           throw new Error(res.error || 'Gagal menyimpan Surat Masuk ke server.');
@@ -1172,6 +1286,7 @@ function bindIncomingViewEvents(container) {
     btnSyncAll.innerHTML = `${uiIcon('loader', 13, 'spin-icon')}<span>Mengirim 0/${pendingList.length}...</span>`;
     let okCount = 0;
     let needUpdate = false;
+    let quotaHit = false;
     let lastErr = '';
 
     try {
@@ -1190,10 +1305,18 @@ function bindIncomingViewEvents(container) {
           } else if (res.item) {
             store.upsertIncomingLetterLocal(res.item);
           }
+          if (idx + 1 < pendingList.length) {
+            await new Promise(r => setTimeout(r, 350));
+          }
         } else {
           lastErr = res.error || '';
+          if (res.item || res.data?.item) store.upsertIncomingLetterLocal(res.item || res.data.item);
           if (res.needGasUpdate || res.data?.needGasUpdate || /aksi tidak dikenali|archive_incoming/i.test(lastErr)) {
             needUpdate = true;
+            break;
+          }
+          if (res.driveQuotaExceeded || res.data?.driveQuotaExceeded || /limit exceeded:\s*drive|service invoked too many times|kuota.*drive|quota|rate limit/i.test(lastErr)) {
+            quotaHit = true;
             break;
           }
         }
@@ -1202,6 +1325,9 @@ function bindIncomingViewEvents(container) {
       if (needUpdate) {
         showToast('Apps Script Google Drive belum mendukung archive_incoming. Ikuti panduan singkat berikut untuk mengaktifkannya.', 'warning');
         openGasGuideModal(true);
+      } else if (quotaHit) {
+        renderIncomingLettersView(container);
+        showToast(`Kuota Google Drive Apps Script sedang penuh sementara (${okCount} file terkirim). Berkas tetap aman di Server Cloud — coba Kirim ke Drive lagi setelah beberapa saat.`, 'warning');
       } else if (okCount > 0) {
         renderIncomingLettersView(container);
         showToast(`✓ ${okCount} surat masuk berhasil dikirim ke Google Drive!`, 'success');
@@ -1364,9 +1490,13 @@ function bindIncomingRowActions(container) {
           const errMsg = res.error || 'Gagal mengirim ke Google Drive.';
           if (res.item || res.data?.item) store.upsertIncomingLetterLocal(res.item || res.data.item);
           const isGasMissing = Boolean(res.needGasUpdate || res.data?.needGasUpdate || /aksi tidak dikenali|archive_incoming/i.test(errMsg));
+          const isQuotaErr = Boolean(res.driveQuotaExceeded || res.data?.driveQuotaExceeded || /limit exceeded:\s*drive|service invoked too many times|kuota.*drive|quota|rate limit/i.test(errMsg));
           if (isGasMissing && typeof container._openGasGuideModal === 'function') {
             showToast('Code.gs Apps Script perlu ditambah handler archive_incoming. Ikuti panduan di layar.', 'warning');
             container._openGasGuideModal(true);
+          } else if (isQuotaErr) {
+            renderIncomingLettersView(container);
+            showToast('Kuota Google Drive Apps Script sedang terbatas sementara. Berkas tetap aman di Server Cloud — silakan coba Kirim ke Drive lagi nanti.', 'warning');
           } else {
             showToast(errMsg, 'error');
           }

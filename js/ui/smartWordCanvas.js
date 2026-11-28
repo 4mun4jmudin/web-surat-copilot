@@ -40,11 +40,14 @@ import {
   detectTargetUnitFromText,
   resolveDocumentSchoolProfile,
   resolveSchoolProfileForUnit,
-  adaptDocumentModelForUnit
+  adaptDocumentModelForUnit,
+  adaptTextForSchoolUnit
 } from '../letters/schoolProfile.js';
 import { callAiWithValidation, polishMessyDocumentWithAi, editDocumentWithAi, convertAiBlocksToDocumentBlocks } from '../ai/client.js';
 import { COPILOT_SYSTEM_PROMPT, buildCopilotUserPrompt } from '../ai/prompts.js';
 import { summarizeKnowledgeBaseStats, describeAiMatchFeedback } from '../ai/knowledgeBase.js';
+import { extractClipboardImageFiles, processEmbeddedImageSource, clampImageWidthCm } from '../letters/imageMedia.js';
+import { buildDocImageFigureHtml, attachInteractiveImages } from './imageCanvasHelper.js';
 import { renderCanvasVaultBadge, openLockedMasterSaveChoiceModal, buildMetaAutoScanBarHtml, wireMetaAutoScanBar } from './vaultSaveHelper.js';
 import { mountCompactChatDrawer } from './aiChatWorkspace.js';
 import { renderDocx } from '../docx/render.js';
@@ -172,6 +175,23 @@ function formatRunTextToHtml(text = '') {
     .replace(/\r?\n/g, '<br>');
 }
 
+function extractColorToken(style = '', prop = 'color') {
+  const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i');
+  const m = re.exec(style);
+  if (!m) return '';
+  const raw = m[1].trim();
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(raw);
+  if (hex) return hex[1].toUpperCase();
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(raw);
+  if (rgb) {
+    return [rgb[1], rgb[2], rgb[3]]
+      .map(n => Math.min(255, Math.max(0, Number(n))).toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+  }
+  return '';
+}
+
 function extractInlineRuns(nodes, inherited = {}, opts = {}) {
   const runs = [];
   const preserveNewlines = Boolean(opts?.preserveNewlines);
@@ -185,10 +205,13 @@ function extractInlineRuns(nodes, inherited = {}, opts = {}) {
           ...(inherited.bold ? { bold: true } : {}),
           ...(inherited.italic ? { italic: true } : {}),
           ...(inherited.underline ? { underline: true } : {}),
+          ...(inherited.strike ? { strike: true } : {}),
           ...(inherited.sup ? { sup: true } : {}),
           ...(inherited.sub ? { sub: true } : {}),
           ...(inherited.fontSizeHalfPt ? { fontSizeHalfPt: inherited.fontSizeHalfPt } : {}),
-          ...(inherited.color ? { color: inherited.color } : {})
+          ...(inherited.fontFamily ? { fontFamily: inherited.fontFamily } : {}),
+          ...(inherited.color ? { color: inherited.color } : {}),
+          ...(inherited.highlight ? { highlight: inherited.highlight } : {})
         });
       }
       continue;
@@ -201,23 +224,31 @@ function extractInlineRuns(nodes, inherited = {}, opts = {}) {
         ...(inherited.bold ? { bold: true } : {}),
         ...(inherited.italic ? { italic: true } : {}),
         ...(inherited.underline ? { underline: true } : {}),
+        ...(inherited.strike ? { strike: true } : {}),
         ...(inherited.fontSizeHalfPt ? { fontSizeHalfPt: inherited.fontSizeHalfPt } : {}),
-        ...(inherited.color ? { color: inherited.color } : {})
+        ...(inherited.fontFamily ? { fontFamily: inherited.fontFamily } : {}),
+        ...(inherited.color ? { color: inherited.color } : {}),
+        ...(inherited.highlight ? { highlight: inherited.highlight } : {})
       });
       continue;
     }
 
     const style = (node.attrs?.style || '').toLowerCase();
     const fontHalf = parseCssFontSizeHalfPt(node);
-    const colorMatch = style.match(/(?:^|;)\s*color\s*:\s*#([0-9a-f]{3,8})/i);
+    const nextColor = extractColorToken(style, 'color');
+    const nextBg = extractColorToken(style, 'background(?:-color)?') || (node.tag === 'mark' ? 'FEF08A' : '');
+    const ffMatch = style.match(/(?:^|;)\s*font-family\s*:\s*['"]?([^;'"]+)/i);
     const nextFmt = {
       bold: inherited.bold || node.tag === 'b' || node.tag === 'strong' || /font-weight\s*:\s*(bold|700|800|900)/.test(style),
       italic: inherited.italic || node.tag === 'i' || node.tag === 'em' || /font-style\s*:\s*italic/.test(style),
       underline: inherited.underline || node.tag === 'u' || /text-decoration[^;]*underline/.test(style),
+      strike: inherited.strike || node.tag === 's' || node.tag === 'strike' || node.tag === 'del' || /text-decoration[^;]*line-through/.test(style),
       sup: inherited.sup || node.tag === 'sup',
       sub: inherited.sub || node.tag === 'sub',
       fontSizeHalfPt: fontHalf || inherited.fontSizeHalfPt,
-      color: colorMatch ? colorMatch[1].toUpperCase() : inherited.color
+      fontFamily: (ffMatch && ffMatch[1]?.trim()) || inherited.fontFamily,
+      color: nextColor || inherited.color,
+      highlight: nextBg || inherited.highlight
     };
 
     const inner = extractInlineRuns(node.children, nextFmt, opts);
@@ -233,10 +264,13 @@ function extractInlineRuns(nodes, inherited = {}, opts = {}) {
       Boolean(prev.bold) === Boolean(r.bold) &&
       Boolean(prev.italic) === Boolean(r.italic) &&
       Boolean(prev.underline) === Boolean(r.underline) &&
+      Boolean(prev.strike) === Boolean(r.strike) &&
       Boolean(prev.sup) === Boolean(r.sup) &&
       Boolean(prev.sub) === Boolean(r.sub) &&
       (prev.fontSizeHalfPt || 0) === (r.fontSizeHalfPt || 0) &&
-      (prev.color || '') === (r.color || '')
+      (prev.fontFamily || '') === (r.fontFamily || '') &&
+      (prev.color || '') === (r.color || '') &&
+      (prev.highlight || '') === (r.highlight || '')
     ) {
       prev.text += r.text;
     } else {
@@ -390,6 +424,120 @@ function collectTableRows(tableNode) {
   return rows;
 }
 
+function findAllImgsInNode(node, out = []) {
+  if (!node || node.type !== 'element') return out;
+  if (node.tag === 'img') out.push(node);
+  (node.children || []).forEach(ch => findAllImgsInNode(ch, out));
+  return out;
+}
+
+function parseSignatureTableToBlock(sigTableNode, schoolProfile = {}) {
+  let trNode = null;
+  const findFirstTr = (n) => {
+    if (!n || n.type !== 'element' || trNode) return;
+    if (n.tag === 'tr') { trNode = n; return; }
+    (n.children || []).forEach(findFirstTr);
+  };
+  findFirstTr(sigTableNode);
+
+  const cells = trNode
+    ? (trNode.children || []).filter(c => c.type === 'element' && (c.tag === 'td' || c.tag === 'th'))
+    : [];
+
+  let leftCell = null;
+  let gapCell = null;
+  let rightCell = null;
+  if (cells.length >= 3) {
+    leftCell = cells[0];
+    gapCell = cells[1];
+    rightCell = cells[cells.length - 1];
+  } else if (cells.length === 2) {
+    leftCell = cells[0];
+    rightCell = cells[1];
+  } else if (cells.length === 1) {
+    rightCell = cells[0];
+  }
+
+  const rightLines = rightCell ? collectLinesFromCell(rightCell).map(l => l.trim()).filter(Boolean) : [];
+  const rightImgs = rightCell ? findAllImgsInNode(rightCell) : [];
+  const qrImgNode = rightImgs.find(img => /\bqr\b/i.test(`${img.attrs?.['data-sig-role'] || ''} ${img.attrs?.class || ''} ${img.attrs?.alt || ''}`) || /qr/i.test(img.attrs?.['data-sig-role'] || ''));
+  const kepsekImgNode = !qrImgNode ? rightImgs.find(img => /kepsek|digital|principal/i.test(`${img.attrs?.['data-sig-role'] || ''} ${img.attrs?.class || ''} ${img.attrs?.alt || ''}`) || /^data:image\//i.test(img.attrs?.src || '')) : null;
+  const cleanedRightLines = rightLines.filter(l => !/^disahkan\s+secara\s+elektronik/i.test(l) && !/^\[belum upload ttd digital/i.test(l));
+
+  const sigBlock = cleanedRightLines.length > 0
+    ? parseSignatureLinesToBlock(cleanedRightLines, schoolProfile)
+    : {
+        type: 'letterSignature',
+        city: schoolProfile.city || 'Garut',
+        date: '',
+        title: schoolProfile.principalTitle || 'Kepala Sekolah',
+        name: schoolProfile.principalName || 'Dian Nurhamdani, S.Pd.',
+        nip: schoolProfile.principalNip || '-',
+        showRightKepsekSig: false
+      };
+
+  const attrQrCm = parseFloat(sigTableNode.attrs?.['data-qr-cm'] || qrImgNode?.attrs?.['data-qr-cm'] || '0');
+  if (Number.isFinite(attrQrCm) && attrQrCm >= 1.4 && attrQrCm <= 4.0) {
+    sigBlock.qrSizeCm = attrQrCm;
+  }
+  const attrSigImgCm = parseFloat(sigTableNode.attrs?.['data-sig-img-cm'] || '0');
+  const attrAdminCm = parseFloat(sigTableNode.attrs?.['data-admin-cm'] || '0') || attrSigImgCm;
+  const attrKepsekCm = parseFloat(sigTableNode.attrs?.['data-kepsek-cm'] || kepsekImgNode?.attrs?.['data-kepsek-cm'] || '0') || attrSigImgCm;
+  if (Number.isFinite(attrAdminCm) && attrAdminCm >= 1.8 && attrAdminCm <= 5.0) {
+    sigBlock.adminSigWidthCm = attrAdminCm;
+  }
+  if (Number.isFinite(attrKepsekCm) && attrKepsekCm >= 1.8 && attrKepsekCm <= 5.0) {
+    sigBlock.rightSigWidthCm = attrKepsekCm;
+    sigBlock.kepsekSigWidthCm = attrKepsekCm;
+  }
+  const attrLeftPct = parseFloat(sigTableNode.attrs?.['data-left-col-pct'] || '0');
+  if (Number.isFinite(attrLeftPct) && attrLeftPct >= 20 && attrLeftPct <= 60) {
+    sigBlock.leftColPct = attrLeftPct;
+  }
+  const attrGapPct = parseFloat(sigTableNode.attrs?.['data-gap-pct'] || '');
+  if (Number.isFinite(attrGapPct) && attrGapPct >= 0 && attrGapPct <= 40) {
+    sigBlock.sigGapPct = attrGapPct;
+  } else if (gapCell) {
+    const gapWMatch = String(gapCell.attrs?.style || '').match(/width\s*:\s*([\d.]+)%/i);
+    if (gapWMatch) sigBlock.sigGapPct = parseFloat(gapWMatch[1]);
+  }
+
+  if (qrImgNode?.attrs?.src) {
+    sigBlock.signatureMode = 'qr';
+    sigBlock.qrImage = qrImgNode.attrs.src;
+    const capLine = rightLines.find(l => /disahkan\s+secara\s+elektronik/i.test(l));
+    if (capLine) sigBlock.qrCaption = capLine;
+  } else if (kepsekImgNode?.attrs?.src) {
+    sigBlock.signatureMode = 'digital';
+    sigBlock.rightSignatureImage = kepsekImgNode.attrs.src;
+  }
+
+  if (leftCell) {
+    const isSpacerOnly = /smart-sig-spacer/i.test(leftCell.attrs?.class || '') && leftCell.attrs?.['data-sig-left'] !== '1';
+    const leftLines = isSpacerOnly ? [] : collectLinesFromCell(leftCell).map(l => l.trim()).filter(Boolean);
+    const leftImgs = isSpacerOnly ? [] : findAllImgsInNode(leftCell);
+    const isLeftActive = !isSpacerOnly && (
+      leftCell.attrs?.['data-sig-left'] === '1'
+      || /smart-sig-left/i.test(leftCell.attrs?.class || '')
+      || leftLines.length > 0
+      || leftImgs.length > 0
+    );
+    if (isLeftActive) {
+      sigBlock.showLeftAdminSig = true;
+      sigBlock.leftLead = leftLines.length >= 3 ? leftLines[0] : (leftLines.length === 2 && /hormat|mengetahui/i.test(leftLines[0]) ? leftLines[0] : '');
+      const titleIdx = sigBlock.leftLead ? 1 : 0;
+      sigBlock.leftTitle = leftLines.length >= titleIdx + 2 ? leftLines[titleIdx] : (schoolProfile.adminFinanceTitle || 'Bagian Administrasi');
+      sigBlock.leftName = leftLines.length >= 1 ? leftLines[leftLines.length - 1] : (schoolProfile.adminFinanceName || schoolProfile.tuName || '');
+      if (leftImgs[0]?.attrs?.src) {
+        sigBlock.leftSignatureImage = leftImgs[0].attrs.src;
+        sigBlock.useAdminSigImage = true;
+      }
+    }
+  }
+
+  return sigBlock;
+}
+
 function parseSignatureCellLines(sigTableNode) {
   const rows = [];
   const walk = (n) => {
@@ -519,8 +667,7 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
       // 2. Tabel (Identity Table / Signature Table / Bordered Word Grid Table)
       if (node.tag === 'table') {
         if (role === 'signature') {
-          const lines = parseSignatureCellLines(node);
-          const sigBlock = parseSignatureLinesToBlock(lines, schoolProfile);
+          const sigBlock = parseSignatureTableToBlock(node, schoolProfile);
           blocks.push(sigBlock);
           continue;
         }
@@ -635,7 +782,69 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
         continue;
       }
 
-      // 4B. Container div pembungkus blok (<div ...><table>...</table></div>): buka isinya secara rekursif agar tabel tidak rata jadi teks
+      // 4A. Garis Pembatas Horizontal (<hr>)
+      if (node.tag === 'hr') {
+        const cls = (node.attrs?.class || '').toLowerCase();
+        blocks.push({ type: 'divider', ...(cls.includes('is-double') ? { double: true } : {}) });
+        continue;
+      }
+
+      // 4B. Gambar / Ilustrasi (<figure class="doc-img-block"> atau <img>)
+      if (node.tag === 'figure' || node.tag === 'img') {
+        const findFirstImg = (n) => {
+          if (!n || n.type !== 'element') return null;
+          if (n.tag === 'img') return n;
+          for (const ch of n.children || []) {
+            const hit = findFirstImg(ch);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        const imgNode = findFirstImg(node);
+        const src = imgNode?.attrs?.src || '';
+        if (src) {
+          const widthCmAttr = parseFloat(node.attrs?.['data-width-cm'] || '0') || 0;
+          const heightCmAttr = parseFloat(node.attrs?.['data-height-cm'] || '0') || 0;
+          const alignAttr = String(node.attrs?.['data-align'] || 'center');
+          const borderAttr = node.attrs?.['data-border'] === '1' || (node.attrs?.class || '').includes('has-border');
+          const findCaption = (n) => {
+            if (!n || n.type !== 'element') return '';
+            if (n.tag === 'figcaption') return getNodePlainText(n).trim();
+            for (const ch of n.children || []) {
+              const found = findCaption(ch);
+              if (found) return found;
+            }
+            return '';
+          };
+          const capText = (node.attrs?.['data-caption'] || findCaption(node) || '').trim();
+          blocks.push({
+            type: 'image',
+            src,
+            widthCm: clampImageWidthCm(widthCmAttr || 9.0),
+            ...(heightCmAttr > 0 ? { heightCm: heightCmAttr } : {}),
+            alignment: alignAttr,
+            ...(capText ? { caption: capText } : {}),
+            ...(borderAttr ? { border: true } : {})
+          });
+          continue;
+        }
+      }
+
+      // 4C. Kotak Sorotan / Callout Box (<blockquote class="doc-callout-box">)
+      if ((node.tag === 'blockquote' || node.tag === 'div') && (node.attrs?.class || '').includes('doc-callout-box')) {
+        const cRuns = extractInlineRuns(node.children, {});
+        const txtCheck = getNodePlainText(node).replace(/\u00a0/g, ' ').trim();
+        if (txtCheck || cRuns.length > 0) {
+          blocks.push({
+            type: 'callout',
+            alignment: detectCssAlignment(node) || 'left',
+            runs: cRuns.length > 0 ? cRuns : [{ text: txtCheck }]
+          });
+        }
+        continue;
+      }
+
+      // 4D. Container div pembungkus blok (<div ...><table>...</table></div>): buka isinya secara rekursif agar tabel tidak rata jadi teks
       if ((node.tag === 'div' || node.tag === 'blockquote' || node.tag === 'section') && hasNestedBlockChild(node)) {
         processBlockNodes(node.children || []);
         continue;
@@ -872,6 +1081,7 @@ function runsToHtml(runs = []) {
     if (r.bold) html = `<strong>${html}</strong>`;
     if (r.italic) html = `<em>${html}</em>`;
     if (r.underline) html = `<u>${html}</u>`;
+    if (r.strike) html = `<s>${html}</s>`;
     if (r.sup) html = `<sup>${html}</sup>`;
     if (r.sub) html = `<sub>${html}</sub>`;
     const styleParts = [];
@@ -883,6 +1093,9 @@ function runsToHtml(runs = []) {
     }
     if (r.color) {
       styleParts.push(`color: #${String(r.color).replace(/^#/, '')}`);
+    }
+    if (r.highlight) {
+      styleParts.push(`background-color: #${String(r.highlight).replace(/^#/, '')}`);
     }
     if (styleParts.length > 0) {
       html = `<span style="${styleParts.join('; ')}">${html}</span>`;
@@ -953,7 +1166,7 @@ function renderRichTableCellHtml(cell, tag = 'td') {
   return `<${tag}>${formatRunTextToHtml(cell ?? '')}</${tag}>`;
 }
 
-function renderTableBlockToHtml(b = {}) {
+export function renderTableBlockToHtml(b = {}) {
   const rows = b.rows || [];
   const borderStyle = b.borderStyle || 'grid';
   const classes = ['smart-word-table'];
@@ -1104,6 +1317,22 @@ export function docModelToSmartPages(docModel, schoolProfile = {}) {
       continue;
     }
 
+    if (b.type === 'image' && b.src) {
+      currentParts.push(buildDocImageFigureHtml(b));
+      continue;
+    }
+
+    if (b.type === 'divider') {
+      currentParts.push(`<hr class="doc-divider-line${b.double ? ' is-double' : ''}">`);
+      continue;
+    }
+
+    if (b.type === 'callout' || b.type === 'blockquote') {
+      const inner = b.runs ? runsToHtml(b.runs) : formatRunTextToHtml(b.text || '');
+      currentParts.push(`<blockquote class="doc-callout-box">${inner}</blockquote>`);
+      continue;
+    }
+
     if (b.type === 'heading') {
       const lvl = Math.min(Math.max(Number(b.level) || 2, 1), 3);
       const inner = b.runs ? runsToHtml(b.runs) : formatRunTextToHtml(b.text || '');
@@ -1189,6 +1418,10 @@ function renderMetaRecipientTableHtml(mr = {}) {
 }
 
 export function renderSignatureTableHtml(sig = {}, school = {}) {
+  const showLeft = Boolean(sig.showLeftAdminSig);
+  const showRight = sig.showRightKepsekSig !== false;
+  if (!showLeft && !showRight) return '';
+
   const city = sig.city || school.city || 'Garut';
   const date = sig.date || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
   const title = sig.title || school.principalTitle || 'Kepala Sekolah';
@@ -1196,16 +1429,78 @@ export function renderSignatureTableHtml(sig = {}, school = {}) {
   const nipRaw = sig.nip && sig.nip !== '-' ? sig.nip : (school.principalNip || '-');
   const nipLine = `<br>${escapeHtmlText(formatSignerNipLine(nipRaw))}`;
 
+  const qrSizeCm = Math.max(1.6, Math.min(3.8, Number(sig.qrSizeCm) || 2.4));
+  const adminWidthCm = Math.max(1.8, Math.min(5.0, Number(sig.adminSigWidthCm) || Number(sig.sigImgWidthCm) || 3.1));
+  const adminMaxHCm = Number((adminWidthCm * 0.47).toFixed(2));
+  const kepsekWidthCm = Math.max(1.8, Math.min(5.0, Number(sig.kepsekSigWidthCm) || Number(sig.rightSigWidthCm) || Number(sig.sigImgWidthCm) || 3.1));
+  const kepsekMaxHCm = Number((kepsekWidthCm * 0.47).toFixed(2));
+  const useInlineQr = sig.signatureMode === 'qr' && Boolean(sig.qrImage);
+  const useDigitalRight = !useInlineQr && sig.signatureMode === 'digital';
+  const rightSigImg = useDigitalRight ? (sig.rightSignatureImage || school.principalSignatureImage || '') : '';
+  const qrCaption = sig.qrCaption || 'Disahkan secara elektronik';
+
+  const leftLead = String(sig.leftLead ?? school.adminFinanceLead ?? 'Hormat kami').trim();
+  const leftTitle = String(sig.leftTitle || school.adminFinanceTitle || 'Bagian Administrasi').trim();
+  const leftName = String(sig.leftName || school.adminFinanceName || school.tuName || '').trim();
+  const leftImg = (sig.useAdminSigImage !== false) ? (sig.leftSignatureImage || '') : '';
+
+  const hasCustomGap = Number.isFinite(Number(sig.sigGapPct));
+  const gapPct = hasCustomGap ? Math.max(0, Math.min(32, Number(sig.sigGapPct))) : 18;
+  const leftPct = showLeft ? Math.max(26, Math.min(50, Number(sig.leftColPct) || 38)) : Math.max(42, Math.min(68, 42 + gapPct));
+  const dualGapPct = (showLeft && showRight) ? Math.min(gapPct, Math.max(0, 72 - leftPct)) : 0;
+  const rightPct = showLeft
+    ? Math.max(28, 100 - leftPct - dualGapPct)
+    : Math.max(30, 100 - leftPct);
+
+  const leftTdHtml = showLeft
+    ? `
+      <td class="smart-sig-left" data-sig-left="1" style="width: ${leftPct}%; text-align: center; vertical-align: top;">
+        ${leftLead ? `<strong>${escapeHtmlText(leftLead)}</strong><br>` : ''}
+        <span>${escapeHtmlText(leftTitle)}</span><br>
+        ${leftImg
+          ? `<div class="smart-sig-admin-wrap"><img src="${escapeHtmlText(leftImg)}" alt="TTD Administrasi" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="${adminWidthCm}" style="width: ${adminWidthCm}cm; max-height: ${adminMaxHCm}cm;" /></div>`
+          : `<div class="smart-sig-manual-space"><br><br><br></div>`
+        }
+        <div><strong><u>${escapeHtmlText(leftName)}</u></strong></div>
+      </td>
+    `.trim()
+    : `<td class="smart-sig-spacer" style="width: ${leftPct}%;"></td>`;
+
+  const gapTdHtml = (showLeft && showRight && dualGapPct > 0)
+    ? `<td class="smart-sig-gap" data-sig-gap="1" style="width: ${dualGapPct}%;"></td>`
+    : '';
+
+  const rightBodyHtml = useInlineQr
+    ? `
+      <div class="smart-sig-qr-wrap" data-sig-role="qr">
+        <img src="${escapeHtmlText(sig.qrImage)}" alt="Barcode QR Pengesahan Surat" class="smart-sig-qr-img" data-sig-role="qr" data-qr-cm="${qrSizeCm}" style="width: ${qrSizeCm}cm; height: ${qrSizeCm}cm;" />
+        <div class="smart-sig-qr-cap">${escapeHtmlText(qrCaption)}</div>
+      </div>
+    `.trim()
+    : (useDigitalRight
+      ? (rightSigImg
+        ? `<div class="smart-sig-kepsek-wrap" data-sig-role="kepsek"><img src="${escapeHtmlText(rightSigImg)}" alt="TTD Digital Kepala Sekolah" class="smart-sig-kepsek-img" data-sig-role="kepsek" data-kepsek-cm="${kepsekWidthCm}" style="width: ${kepsekWidthCm}cm; max-height: ${kepsekMaxHCm}cm;" /></div>`
+        : `<div class="smart-sig-kepsek-placeholder">[Belum Upload TTD Digital Kepsek di Profil]</div>`)
+      : '<div class="smart-sig-manual-space"><br><br><br></div>');
+
+  const rightTdHtml = showRight
+    ? `
+      <td class="smart-sig-cell" style="width: ${rightPct}%; text-align: left; vertical-align: top;">
+        ${escapeHtmlText(city)}, ${escapeHtmlText(date)}<br>
+        ${escapeHtmlText(title)}<br>
+        ${rightBodyHtml}
+        <div><strong><u>${escapeHtmlText(name)}</u></strong>${nipLine}</div>
+      </td>
+    `.trim()
+    : '<td class="smart-sig-spacer"></td>';
+
   return `
-<table class="smart-sig-table" data-smart-role="signature">
+<table class="smart-sig-table" data-smart-role="signature" data-sig-layout="${showLeft ? 'dual' : 'single'}" data-left-col-pct="${leftPct}" data-gap-pct="${showLeft ? dualGapPct : gapPct}" data-qr-cm="${qrSizeCm}" data-admin-cm="${adminWidthCm}" data-kepsek-cm="${kepsekWidthCm}">
   <tbody>
     <tr>
-      <td class="smart-sig-spacer"></td>
-      <td class="smart-sig-cell">
-        ${escapeHtmlText(city)}, ${escapeHtmlText(date)}<br>
-        ${escapeHtmlText(title)}<br><br><br><br>
-        <strong><u>${escapeHtmlText(name)}</u></strong>${nipLine}
-      </td>
+      ${leftTdHtml}
+      ${gapTdHtml}
+      ${rightTdHtml}
     </tr>
   </tbody>
 </table>`.trim();
@@ -1339,9 +1634,10 @@ export function aiJsonToSmartDocModel(parsedJson = {}, schoolProfile = {}, lette
         forcedTypeCode: parsedJson.kodeJenisSurat || '',
         schoolCode: unitSchoolCode
       })
-    : generateLetterNumber({
-        typeCode: detectLetterTypeCode(contextText),
-        sequence: store.getNextOutgoingSequence()
+    : formatSmartNomorSurat({
+        forcedTypeCode: detectLetterTypeCode(contextText),
+        sequenceNumber: store.getNextOutgoingSequence(),
+        schoolCode: unitSchoolCode
       });
 
   const blocks = [{ type: 'letterKop', school: schoolProfile }];
@@ -1483,64 +1779,30 @@ export function triggerSmartCanvasPrintWithChoice() {
   const smartDoc = store.getState().smartDocument;
   const verification = smartDoc?.verification || null;
   const isRevoked = verification?.verificationStatus === 'revoked';
-  const isPendingAcc = verification?.verificationStatus === 'pending_acc' || verification?.accStatus === 'pending';
-  const isRejectedAcc = verification?.verificationStatus === 'rejected';
   const isVerifiedSah = Boolean(verification?.isVerifiedSah && !isRevoked && verification?.qrDataUrl);
   const model = getActiveSmartDocModel();
-  const titleText = model.letterData?.formData?.judulSurat || model.meta?.title || 'SURAT DINAS';
-  const nomorText = model.letterData?.formData?.nomorSurat || verification?.nomorSurat || '-';
 
-  const runSmartPrint = (mode, qrDataUrl = '', overrideRole = null, overrideVerif = null) => {
-    const stackEl = activeSmartPagesRoot || document.getElementById('smart-pages-stack');
-    const sheetEls = stackEl ? Array.from(stackEl.querySelectorAll('.smart-paper-sheet')) : [];
-    const school = store.getEffectiveSchoolForDocument(model);
-    const v = overrideVerif || verification;
-    const effectiveRole = overrideRole || v?.signerRole || 'kepala_sekolah';
-    const latestSmartDoc = store.getState().smartDocument;
+  const stackEl = activeSmartPagesRoot || document.getElementById('smart-pages-stack');
+  const sheetEls = stackEl ? Array.from(stackEl.querySelectorAll('.smart-paper-sheet')) : [];
+  const school = store.getEffectiveSchoolForDocument(model);
+  const effectiveRole = verification?.signerRole || 'kepala_sekolah';
+  const printOpts = store.getLetterOptions();
 
-    const printOpts = store.getLetterOptions();
-    printWithTemporaryQrOverlay({
-      mode,
-      pageSheetEls: sheetEls,
-      qrPlacement: latestSmartDoc?.qrPlacement || null,
-      docModel: model,
-      qrDataUrl,
-      signerRole: effectiveRole,
-      principalName: school.principalName || '',
-      signerName: v?.signerName || '',
-      school,
-      paperSize: printOpts.paperSize,
-      orientation: printOpts.orientation,
-      margins: printOpts.margins
-    });
-  };
-
-  openPrintSignatureChoiceModal({
-    actionType: 'print',
-    isVerifiedSah,
-    isRevoked,
-    isPendingAcc,
-    isRejectedAcc,
-    rejectedReason: verification?.rejectedReason || '',
-    nomorSurat: nomorText,
-    title: titleText,
-    qrDataUrl: verification?.qrDataUrl || '',
-    defaultSignerRole: verification?.signerRole || 'kepala_sekolah',
-    signerLabel: verification?.roleLabel || verification?.signerTitle || 'Kepala Sekolah',
+  // Tombol Cetak tidak pernah memicu pengesahan: cetak langsung ke pratinjau cetak
+  // (tanpa barcode bila belum SAH; dengan barcode bila pengesahan sudah berhasil).
+  printWithTemporaryQrOverlay({
+    mode: isVerifiedSah ? 'qr' : 'manual',
+    pageSheetEls: sheetEls,
+    qrPlacement: smartDoc?.qrPlacement || null,
+    docModel: model,
+    qrDataUrl: isVerifiedSah ? verification.qrDataUrl : '',
+    signerRole: effectiveRole,
+    principalName: school.principalName || '',
     signerName: verification?.signerName || '',
-    school: store.getEffectiveSchoolForDocument(model),
-    onChooseQr: () => runSmartPrint('qr', verification.qrDataUrl, verification?.signerRole || 'kepala_sekolah'),
-    onChooseManual: () => runSmartPrint('manual'),
-    onAuthorizeAndQr: async (selectedRole) => {
-      if (typeof activeSmartAuthorizeHandler !== 'function') return;
-      const result = await activeSmartAuthorizeHandler(selectedRole, false);
-      runSmartPrint('qr', result.qrDataUrl, selectedRole, result.payload);
-    },
-    onRequestAcc: async (selectedRole) => {
-      if (typeof activeSmartRequestAccHandler !== 'function') return;
-      const res = await activeSmartRequestAccHandler(selectedRole, false);
-      showToast(`⏳ Surat #${String(res.recorded.sequenceNumber).padStart(3, '0')} masuk Antrean ACC Kepala Sekolah!`, 'info');
-    }
+    school,
+    paperSize: printOpts.paperSize,
+    orientation: printOpts.orientation,
+    margins: printOpts.margins
   });
 }
 
@@ -1816,6 +2078,7 @@ export function renderSmartWordCanvas(container) {
               <button class="ribbon-btn-icon" id="smart-btn-font-up" title="Perbesar Huruf">A<sup>+</sup></button>
               <button class="ribbon-btn-icon" id="smart-btn-font-down" title="Perkecil Huruf">A<sup>-</sup></button>
               <button class="ribbon-btn-icon" id="smart-btn-change-case" title="Ubah Kapitalisasi (UPPER / lower / Title)">${ICON_CASE}</button>
+              <button class="ribbon-btn-icon" id="smart-btn-format-painter" title="Format Painter (Sapu Format): salin gaya teks terpilih lalu sapukan ke teks tujuan">🖌️</button>
               <button class="ribbon-btn-icon" id="smart-btn-clear-fmt" title="Bersihkan Pemformatan">${ICON_ERASER}</button>
             </div>
             <div class="ribbon-row">
@@ -1906,6 +2169,10 @@ export function renderSmartWordCanvas(container) {
                   ${ICON_PAGE_ADD}
                   <span>+ Hal</span>
                 </button>
+                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-image" title="Sisipkan Gambar / Foto / Screenshot (atau tekan Ctrl+V di halaman)">
+                  🖼️
+                  <span>Gambar</span>
+                </button>
                 <button class="ribbon-tile is-compact-row" id="smart-btn-insert-table" title="Sisipkan Tabel Grid / SPPD / Data">
                   ${ICON_TABLE}
                   <span>Tabel</span>
@@ -1919,6 +2186,14 @@ export function renderSmartWordCanvas(container) {
                 <button class="ribbon-tile is-compact-row" id="smart-btn-insert-sig" title="Sisipkan Blok Tanda Tangan">
                   ${ICON_PENCIL_NOTE}
                   <span>TTD</span>
+                </button>
+                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-divider" title="Sisipkan Garis Pembatas Surat Horizontal">
+                  ➖
+                  <span>Garis</span>
+                </button>
+                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-callout" title="Sisipkan Kotak Catatan / Pengumuman Penting">
+                  📌
+                  <span>Kotak</span>
                 </button>
                 <button class="ribbon-tile is-compact-row hidden" id="smart-btn-toggle-qr-canvas" title="Tampilkan atau Sembunyikan Barcode QR di Kanvas (saat disembunyikan tetap tercetak &amp; muncul di Surat Keluar)">
                   ${ICON_CLIPBOARD_CHECK}
@@ -1982,6 +2257,10 @@ export function renderSmartWordCanvas(container) {
                   ${ICON_DOC_UPLOAD}
                   <span>Impor</span>
                 </button>
+                <button class="ribbon-tile is-compact-row" id="smart-btn-to-mail-merge" title="Gunakan dokumen Word Pro ini sebagai template Mail Merge massal">
+                  📊
+                  <span>Merge</span>
+                </button>
               </div>
             </div>
             <button class="ribbon-tile is-hero ${copilotVisible ? 'active' : ''}" id="smart-btn-toggle-copilot" title="Tampilkan / Sembunyikan AI Copilot">
@@ -1993,6 +2272,7 @@ export function renderSmartWordCanvas(container) {
         </div>
         <input type="file" id="smart-docx-upload-input" accept=".docx" style="display:none" />
         <input type="file" id="smart-kop-upload-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none" />
+        <input type="file" id="smart-body-img-input" accept="image/*" multiple style="display:none" />
       </div>
 
       <!-- CONTEXT BAR ALAT TABEL WORD (MUNCUL OTOMATIS SAAT KURSOR DI DALAM TABEL) -->
@@ -2056,8 +2336,12 @@ export function renderSmartWordCanvas(container) {
                   <button class="quick-ai-btn" id="smart-btn-quick-ai-apply">
                     ${ICON_SPARKLE} <span>Terapkan Edit</span>
                   </button>
-                  <button class="quick-ai-outgoing-btn" id="smart-btn-record-outgoing" title="Catat ke Buku Surat Keluar Resmi">
-                    ${ICON_SEND_OUT} <span>Catat Surat Keluar</span>
+                  <div class="doc-unit-switch-group" role="group" title="Pilih Sekolah / Kop / Kepala Sekolah untuk surat ini">
+                    <button type="button" class="doc-unit-switch-btn ${((smartDoc?.targetUnitId || school?.unitId) === 'smp') ? '' : 'is-active'}" data-smart-switch-unit="smk">SMK</button>
+                    <button type="button" class="doc-unit-switch-btn ${((smartDoc?.targetUnitId || school?.unitId) === 'smp') ? 'is-active' : ''}" data-smart-switch-unit="smp">SMP</button>
+                  </div>
+                  <button class="quick-ai-outgoing-btn" id="smart-btn-record-outgoing" title="Sahkan QR &amp; catat ke Buku Surat Keluar resmi">
+                    ${ICON_SEND_OUT} <span>Sahkan / Catat Keluar</span>
                   </button>
                 </div>
                 <div class="quick-ai-chips-row">
@@ -2105,6 +2389,11 @@ export function renderSmartWordCanvas(container) {
                   <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" id="smart-btn-rollback-ai">↶ Urungkan Revisi AI</button>
                   <button type="button" class="smart-tbl-btn" id="smart-btn-dismiss-compare" title="Tutup bar perbandingan">✓</button>
                 </div>
+              </div>
+
+              <!-- PENGARIS HORIZONTAL (RULER CM ASLI MS WORD) -->
+              <div class="word-cm-ruler-wrap no-print" id="smart-word-ruler-wrap">
+                <div class="word-cm-ruler" id="smart-word-ruler" title="Penggaris horizontal dokumen (cm) &amp; batas margin kiri-kanan"></div>
               </div>
 
               <!-- TUMPUKAN HALAMAN KERTAS MS WORD BEBAS & BERKELANJUTAN -->
@@ -2292,21 +2581,59 @@ export function renderSmartWordCanvas(container) {
     });
   }
 
+  function renderSmartRuler() {
+    const rulerEl = container.querySelector('#smart-word-ruler');
+    if (!rulerEl) return;
+    const opts = store.getLetterOptions();
+    const pSize = String(opts.paperSize || 'a4').toLowerCase();
+    const orient = String(opts.orientation || 'portrait').toLowerCase();
+    let totalWcm = 21.0;
+    let totalHcm = 29.7;
+    if (pSize === 'f4') { totalWcm = 21.5; totalHcm = 33.0; }
+    else if (pSize === 'letter') { totalWcm = 21.59; totalHcm = 27.94; }
+    else if (pSize === 'legal') { totalWcm = 21.59; totalHcm = 35.56; }
+    const pageWcm = orient === 'landscape' ? totalHcm : totalWcm;
+    const leftM = Number(opts.margins?.left ?? 2.5);
+    const rightM = Number(opts.margins?.right ?? 2.0);
+    const zoomPxPerCm = 37.795 * currentZoom;
+    rulerEl.style.width = `${Math.round(pageWcm * zoomPxPerCm)}px`;
+
+    const ticks = [];
+    const totalHalfSteps = Math.floor(pageWcm * 2);
+    for (let s = 0; s <= totalHalfSteps; s++) {
+      const cm = s / 2;
+      const pct = (cm / pageWcm) * 100;
+      const isMajor = s % 2 === 0;
+      ticks.push(`<span class="wcr-tick ${isMajor ? 'is-major' : ''}" style="left:${pct.toFixed(2)}%;">${isMajor && cm > 0 && cm < pageWcm ? `<i>${cm}</i>` : ''}</span>`);
+    }
+    const leftPct = Math.min(45, (leftM / pageWcm) * 100);
+    const rightPct = Math.min(45, (rightM / pageWcm) * 100);
+    rulerEl.innerHTML = `
+      <div class="wcr-margin-shade is-left" style="width:${leftPct.toFixed(2)}%;" title="Margin Kiri: ${leftM} cm"></div>
+      <div class="wcr-margin-shade is-right" style="width:${rightPct.toFixed(2)}%;" title="Margin Kanan: ${rightM} cm"></div>
+      ${ticks.join('')}
+      <span class="wcr-marker is-left" style="left:${leftPct.toFixed(2)}%;" title="Batas Teks Kiri (${leftM} cm)">▼</span>
+      <span class="wcr-marker is-right" style="right:${rightPct.toFixed(2)}%;" title="Batas Teks Kanan (${rightM} cm)">▼</span>
+    `;
+  }
+
   function updateStatusCounters() {
     const pageEls = [...pagesStack.querySelectorAll('.smart-editable-page')];
     const totalPages = Math.max(1, pageEls.length);
     const curIdx = Math.min(Math.max(activePageIndex, 0), totalPages - 1);
-    const totalWords = pageEls
+    const plainCombined = pageEls
       .map(el => (el.innerText || el.textContent || '').trim())
-      .join(' ')
+      .join(' ');
+    const totalWords = plainCombined
       .split(/\s+/)
       .filter(Boolean).length;
+    const totalChars = plainCombined.replace(/\s+/g, '').length;
 
     if (statusPagesEl) {
       statusPagesEl.innerHTML = `${ICON_PAGE_ADD} Halaman ${curIdx + 1} dari ${totalPages}`;
     }
     if (statusWordsEl) {
-      statusWordsEl.textContent = `${totalWords} kata`;
+      statusWordsEl.textContent = `${totalWords} kata • ${totalChars} kar`;
     }
 
     // Sinkronkan pill di atas setiap kertas
@@ -2314,6 +2641,7 @@ export function renderSmartWordCanvas(container) {
     pills.forEach((pill, idx) => {
       pill.textContent = `Halaman ${idx + 1} dari ${totalPages}`;
     });
+    renderSmartRuler();
   }
 
   function applyZoom({ fromUser = false } = {}) {
@@ -2321,12 +2649,16 @@ export function renderSmartWordCanvas(container) {
     const pct = Math.round(currentZoom * 100);
     container.querySelector('#smart-zoom-label').textContent = `${pct}%`;
     container.querySelector('#smart-zoom-slider').value = String(pct);
+    renderSmartRuler();
     store.setZoomLevel(pct, { fromUser });
   }
 
   function createPageDomElement(pageData, pageIdx) {
     const curOpts = store.getLetterOptions();
-    const curSchool = store.getSchoolProfile();
+    const curSmartState = store.getState().smartDocument;
+    const curSchool = curSmartState?.schoolProfile
+      || store.getEffectiveSchoolForDocument(curSmartState || getActiveSmartDocModel())
+      || store.getSchoolProfile();
     const pSize = curOpts.paperSize || 'a4';
     const orient = curOpts.orientation || 'portrait';
     const curShowKop = curOpts.showKop !== false;
@@ -2442,10 +2774,19 @@ export function renderSmartWordCanvas(container) {
 
     reindexPageHeaders();
     updateStatusCounters();
+    attachInteractiveImages(pagesStack, {
+      onMutate: () => {
+        pushUndoSnapshot();
+        updateStatusCounters();
+        scheduleReflowPagination();
+        schedulePersistSmartDoc();
+      }
+    });
     // Jalankan pasca-render check untuk auto-overflow bila teks panjang lalu sinkronkan QR mengambang
     requestAnimationFrame(() => {
       reflowPagination();
       refreshSmartFloatingQrOverlay();
+      renderSmartRuler();
     });
   }
 
@@ -2779,9 +3120,62 @@ export function renderSmartWordCanvas(container) {
       store.setState({ smartDocument: smartDoc }, false);
     });
 
-    editable.addEventListener('paste', (e) => {
+    async function insertProcessedImagesIntoSmartPage(files = []) {
+      const validFiles = [...files].filter(f => String(f?.type || '').startsWith('image/'));
+      if (validFiles.length === 0) return false;
+      pushUndoSnapshot();
+      const targetEditable = editable;
+      targetEditable.focus();
+      const sel = window.getSelection();
+      if (lastSavedRange && targetEditable.contains(lastSavedRange.startContainer)) {
+        sel?.removeAllRanges();
+        sel?.addRange(lastSavedRange);
+      }
+      for (const f of validFiles.slice(0, 4)) {
+        const processed = await processEmbeddedImageSource(f, { maxDimensionPx: 1400 });
+        const figHtml = `${buildDocImageFigureHtml({
+          src: processed.src,
+          widthCm: processed.widthCm,
+          heightCm: processed.heightCm,
+          alignment: 'center'
+        })}<p><br></p>`;
+        document.execCommand('insertHTML', false, figHtml);
+      }
+      updateStatusCounters();
+      scheduleReflowPagination();
+      schedulePersistSmartDoc();
+      showToast('🖼️ Gambar disisipkan! Klik gambar untuk ubah ukuran, posisi & keterangan.', 'success');
+      return true;
+    }
+
+    editable.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+      }
+    });
+
+    editable.addEventListener('drop', async (e) => {
+      const files = [...(e.dataTransfer?.files || [])].filter(f => String(f.type || '').startsWith('image/'));
+      if (files.length > 0) {
+        e.preventDefault();
+        await insertProcessedImagesIntoSmartPage(files);
+      }
+    });
+
+    editable.addEventListener('paste', async (e) => {
+      const pastedImages = extractClipboardImageFiles(e.clipboardData);
       const html = e.clipboardData?.getData('text/html');
       const plain = e.clipboardData?.getData('text/plain');
+
+      if (pastedImages.length > 0 && !(plain && plain.trim() && !html)) {
+        e.preventDefault();
+        try {
+          await insertProcessedImagesIntoSmartPage(pastedImages);
+        } catch (err) {
+          showToast(`Gagal menempel gambar: ${err.message}`, 'error');
+        }
+        return;
+      }
       if ((pastePlainTextMode || e.shiftKey) && plain) {
         e.preventDefault();
         pushUndoSnapshot();
@@ -2846,7 +3240,11 @@ export function renderSmartWordCanvas(container) {
           return;
         }
         e.preventDefault();
-        document.execCommand('insertHTML', false, '&nbsp;&nbsp;&nbsp;&nbsp;');
+        if (e.shiftKey) {
+          document.execCommand('outdent', false, null);
+        } else {
+          document.execCommand('insertHTML', false, '&nbsp;&nbsp;&nbsp;&nbsp;');
+        }
         return;
       }
 
@@ -2951,8 +3349,8 @@ export function renderSmartWordCanvas(container) {
     if (typeof DOMParser === 'undefined') return rawHtml;
     const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
     const allowedTags = new Set([
-      'p', 'div', 'br', 'h1', 'h2', 'h3', 'h4',
-      'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'sub', 'sup',
+      'p', 'div', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'figure', 'figcaption', 'img',
+      'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'mark', 'sub', 'sup',
       'ul', 'ol', 'li', 'table', 'colgroup', 'col', 'thead', 'tbody', 'tr', 'th', 'td', 'span'
     ]);
 
@@ -2968,14 +3366,47 @@ export function renderSmartWordCanvas(container) {
         [...node.childNodes].forEach(c => frag.appendChild(cleanNode(c)));
         return frag;
       }
+      if (tag === 'img') {
+        const src = node.getAttribute('src') || '';
+        if (!/^data:image\/|^https?:\/\//i.test(src)) return document.createTextNode('');
+        const wrap = document.createElement('div');
+        wrap.innerHTML = buildDocImageFigureHtml({
+          src,
+          widthCm: parseFloat(node.getAttribute('data-width-cm') || '9') || 9.0,
+          alignment: 'center'
+        });
+        return wrap.firstElementChild || document.createTextNode('');
+      }
+      if (tag === 'hr') {
+        const hrEl = document.createElement('hr');
+        hrEl.className = 'doc-divider-line';
+        return hrEl;
+      }
       if (tag === 'span') {
-        const frag = document.createDocumentFragment();
-        [...node.childNodes].forEach(c => frag.appendChild(cleanNode(c)));
-        return frag;
+        const keepStyle = [];
+        if (node.style?.color) keepStyle.push(`color: ${node.style.color}`);
+        if (node.style?.backgroundColor && node.style.backgroundColor !== 'transparent') {
+          keepStyle.push(`background-color: ${node.style.backgroundColor}`);
+        }
+        if (node.style?.fontWeight && /^(bold|[789]00)$/i.test(node.style.fontWeight)) {
+          keepStyle.push(`font-weight: bold`);
+        }
+        if (node.style?.fontStyle === 'italic') {
+          keepStyle.push(`font-style: italic`);
+        }
+        if (keepStyle.length === 0) {
+          const frag = document.createDocumentFragment();
+          [...node.childNodes].forEach(c => frag.appendChild(cleanNode(c)));
+          return frag;
+        }
+        const spanEl = document.createElement('span');
+        spanEl.setAttribute('style', keepStyle.join('; '));
+        [...node.childNodes].forEach(c => spanEl.appendChild(cleanNode(c)));
+        return spanEl;
       }
       if (tag === 'div') {
         const hasBlockKids = [...node.childNodes].some(
-          c => c.nodeType === 1 && /^(p|div|table|ul|ol|h[1-6])$/i.test(c.tagName)
+          c => c.nodeType === 1 && /^(p|div|table|ul|ol|h[1-6]|figure|blockquote|hr)$/i.test(c.tagName)
         );
         if (hasBlockKids) {
           const frag = document.createDocumentFragment();
@@ -2987,6 +3418,9 @@ export function renderSmartWordCanvas(container) {
       const align = node.style?.textAlign;
       if (align && ['left', 'center', 'right', 'justify'].includes(align)) {
         el.style.textAlign = align;
+      }
+      if (tag === 'blockquote') {
+        el.className = 'doc-callout-box';
       }
       if (tag === 'td' || tag === 'th') {
         const cs = parseInt(node.getAttribute('colspan') || '1', 10);
@@ -3745,6 +4179,66 @@ export function renderSmartWordCanvas(container) {
     execSmartCommand('insertText', replaced);
   });
 
+  let copiedFormatStyle = null;
+  const painterBtn = container.querySelector('#smart-btn-format-painter');
+  painterBtn?.addEventListener('mousedown', e => e.preventDefault());
+  painterBtn?.addEventListener('click', () => {
+    if (copiedFormatStyle) {
+      copiedFormatStyle = null;
+      painterBtn.classList.remove('active');
+      pagesStack.classList.remove('is-format-painter-cursor');
+      showToast('Mode Sapu Format dimatikan.', 'info');
+      return;
+    }
+    const sel = window.getSelection();
+    const anchorEl = sel?.anchorNode?.nodeType === 1 ? sel.anchorNode : sel?.anchorNode?.parentElement;
+    if (!anchorEl || !pagesStack.contains(anchorEl)) {
+      showToast('Klik atau blok dulu teks sumber yang ingin disalin formatnya.', 'warning');
+      return;
+    }
+    const cs = window.getComputedStyle(anchorEl);
+    copiedFormatStyle = {
+      bold: Number(cs.fontWeight) >= 600 || cs.fontWeight === 'bold',
+      italic: cs.fontStyle === 'italic',
+      underline: cs.textDecorationLine?.includes('underline'),
+      color: cs.color,
+      fontSize: cs.fontSize,
+      fontFamily: cs.fontFamily
+    };
+    painterBtn.classList.add('active');
+    pagesStack.classList.add('is-format-painter-cursor');
+    showToast('🖌️ Format teks disalin! Sekarang blok/sorot teks tujuan.', 'info');
+  });
+
+  pagesStack.addEventListener('mouseup', () => {
+    if (!copiedFormatStyle) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !pagesStack.contains(sel.anchorNode)) return;
+    pushUndoSnapshot();
+    const span = document.createElement('span');
+    span.style.fontWeight = copiedFormatStyle.bold ? 'bold' : 'normal';
+    span.style.fontStyle = copiedFormatStyle.italic ? 'italic' : 'normal';
+    if (copiedFormatStyle.underline) span.style.textDecoration = 'underline';
+    if (copiedFormatStyle.color) span.style.color = copiedFormatStyle.color;
+    if (copiedFormatStyle.fontSize) span.style.fontSize = copiedFormatStyle.fontSize;
+    if (copiedFormatStyle.fontFamily) span.style.fontFamily = copiedFormatStyle.fontFamily;
+    try {
+      const range = sel.getRangeAt(0);
+      const frag = range.extractContents();
+      span.appendChild(frag);
+      range.insertNode(span);
+      sel.removeAllRanges();
+    } catch {
+      document.execCommand('fontName', false, copiedFormatStyle.fontFamily);
+    }
+    copiedFormatStyle = null;
+    painterBtn?.classList.remove('active');
+    pagesStack.classList.remove('is-format-painter-cursor');
+    scheduleReflowPagination();
+    schedulePersistSmartDoc();
+    showToast('✓ Format berhasil disapukan ke teks tujuan!', 'success');
+  });
+
   container.querySelector('#smart-btn-clear-fmt')?.addEventListener('mousedown', e => e.preventDefault());
   container.querySelector('#smart-btn-clear-fmt')?.addEventListener('click', () => execSmartCommand('removeFormat'));
 
@@ -4242,6 +4736,39 @@ export function renderSmartWordCanvas(container) {
     }
   }
 
+  container.querySelectorAll('[data-smart-switch-unit]').forEach((unitBtn) => {
+    unitBtn.addEventListener('click', () => {
+      const nextUnit = unitBtn.dataset.smartSwitchUnit === 'smp' ? 'smp' : 'smk';
+      const st = store.getState();
+      const targetSchool = resolveSchoolProfileForUnit(nextUnit, st.schoolProfile, st.kopGallery || []);
+      const livePages = collectLivePagesData();
+      const nextPages = livePages.map((p, idx) => {
+        if (typeof p?.html !== 'string') return p;
+        let nextHtml = p.html.replace(/>([^<]+)</g, (_, txt) => `>${adaptTextForSchoolUnit(txt, nextUnit)}<`);
+        if (idx === 0 && targetSchool?.kopImage) {
+          nextHtml = nextHtml.replace(
+            /(<img\b[^>]*class=["'][^"']*sheet-kop-image[^"']*["'][^>]*\bsrc=["'])([^"']+)(["'])/i,
+            `$1${targetSchool.kopImage}$3`
+          );
+        }
+        return { ...p, html: nextHtml };
+      });
+      pushUndoSnapshot();
+      smartDoc = {
+        ...(smartDoc || {}),
+        pages: nextPages,
+        targetUnitId: nextUnit,
+        schoolProfile: targetSchool
+      };
+      store.setState({ smartDocument: smartDoc }, false);
+      container.querySelectorAll('[data-smart-switch-unit]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.smartSwitchUnit === nextUnit);
+      });
+      renderAllSmartPages(nextPages);
+      showToast(`Kop, nomor & Kepsek Word Pro diubah ke ${nextUnit === 'smp' ? 'SMP IT Al-Hawari - Cibiuk (Yangyang Budiman, S.Pd.)' : 'SMK IT Al-Hawari (Dian Nurhamdani, S.Pd.)'}.`, 'success');
+    });
+  });
+
   container.querySelector('#smart-btn-quick-ai-apply')?.addEventListener('click', () => {
     const val = container.querySelector('#smart-quick-ai-input').value.trim();
     if (!val) {
@@ -4360,9 +4887,19 @@ export function renderSmartWordCanvas(container) {
             syncGlobalPrintPageStyle(store.getLetterOptions());
             syncSmartRibbonFromOptions(store.getLetterOptions());
           }
+          const swappedPages = explicitUnit && schoolProfile?.kopImage
+            ? (patchResult.pages || []).map((p, idx) => {
+                if (idx !== 0 || typeof p?.html !== 'string') return p;
+                const nextHtml = p.html.replace(
+                  /(<img\b[^>]*class=["'][^"']*sheet-kop-image[^"']*["'][^>]*\bsrc=["'])([^"']+)(["'])/i,
+                  `$1${schoolProfile.kopImage}$3`
+                );
+                return nextHtml === p.html ? p : { ...p, html: nextHtml };
+              })
+            : patchResult.pages;
           smartDoc = {
             ...smartDoc,
-            pages: patchResult.pages,
+            pages: swappedPages,
             meta: patchResult.meta || smartDoc.meta,
             targetUnitId: schoolProfile.unitId,
             schoolProfile,
@@ -4580,17 +5117,19 @@ export function renderSmartWordCanvas(container) {
 
   function openKopGalleryModal() {
     const gallery = store.getKopGallery();
-    const curKop = store.getSchoolProfile().kopImage || DEFAULT_KOP_DATA_URL;
+    const curSmart = store.getState().smartDocument;
+    const curEffective = curSmart?.schoolProfile || store.getEffectiveSchoolForDocument(curSmart || getActiveSmartDocModel()) || store.getSchoolProfile();
+    const curKop = curEffective.kopImage || DEFAULT_KOP_DATA_URL;
     modalRoot.innerHTML = `
       <div class="modal-overlay">
         <div class="modal-box" style="max-width: 680px;">
           <div class="modal-header">
-            <h3>Galeri Kop Surat Sekolah</h3>
+            <h3>Galeri Kop Surat Sekolah (SMP &amp; SMK)</h3>
             <button class="btn-icon" id="smart-modal-close">✕</button>
           </div>
           <div class="modal-body" style="max-height:60vh; overflow-y:auto; display:grid; gap:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-size:12px; color:#475569;">Pilih kop surat resmi atau unggah gambar kop PNG/JPG kustom:</span>
+              <span style="font-size:12px; color:#475569;">Pilih kop surat resmi SMP/SMK atau unggah gambar kop PNG/JPG kustom:</span>
               <button class="btn btn-sm btn-secondary" id="sm-kop-upload-btn">${ICON_UPLOAD} Unggah Kop</button>
             </div>
             ${gallery.map(item => `
@@ -4612,11 +5151,27 @@ export function renderSmartWordCanvas(container) {
     };
     modalRoot.querySelectorAll('[data-pick-kop]').forEach((btn) => {
       btn.onclick = () => {
+        const picked = gallery.find(k => k.id === btn.dataset.pickKop);
+        const pickedUnit = picked?.unitId === 'smp' || /\bsmp\b|kop-smp/i.test(`${picked?.id || ''} ${picked?.name || ''}`) ? 'smp' : 'smk';
+        const targetSchool = {
+          ...resolveSchoolProfileForUnit(pickedUnit, store.getState().schoolProfile, gallery),
+          ...(picked?.dataUrl ? { kopImage: picked.dataUrl } : {})
+        };
+        const curSt = store.getState();
         store.applyKopFromGallery(btn.dataset.pickKop);
+        if (curSt.smartDocument) {
+          store.setState({
+            smartDocument: {
+              ...curSt.smartDocument,
+              targetUnitId: pickedUnit,
+              schoolProfile: targetSchool
+            }
+          }, false);
+        }
         syncGlobalPrintPageStyle(store.getLetterOptions());
-      closeSmartModal();
+        closeSmartModal();
         renderAllSmartPages(collectLivePagesData());
-        showToast('Kop surat resmi berhasil diperbarui.', 'success');
+        showToast(`Kop surat ${pickedUnit.toUpperCase()} berhasil diperbarui.`, 'success');
       };
     });
   }
@@ -4661,11 +5216,14 @@ export function renderSmartWordCanvas(container) {
 
   // Wizard Template Resmi Surat Tugas & SPPD (3 Halaman 1:1 Microsoft Word)
   function openSuratTugasSppdModal() {
-    const school = store.getSchoolProfile();
+    const activeDocModel = getActiveSmartDocModel();
+    const initialSchool = store.getEffectiveSchoolForDocument(activeDocModel) || store.getSchoolProfile();
+    const initialUnit = initialSchool?.unitId === 'smp' ? 'smp' : 'smk';
     const opts = store.getLetterOptions();
     const todayStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
     const nextNum = generateLetterNumber({
       typeCode: 'ST',
+      schoolCode: initialUnit === 'smp' ? 'SMPITA' : 'SMKITA',
       sequence: store.getNextOutgoingSequence()
     });
 
@@ -4679,6 +5237,13 @@ export function renderSmartWordCanvas(container) {
           <div class="modal-body" style="display:grid; gap:10px;">
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
               <div>
+                <label class="form-label">Unit Sekolah / Kop / Kepsek</label>
+                <select id="sppd-wiz-unit" class="form-input">
+                  <option value="smk" ${initialUnit === 'smk' ? 'selected' : ''}>SMK IT Al-Hawari (Dian Nurhamdani, S.Pd.)</option>
+                  <option value="smp" ${initialUnit === 'smp' ? 'selected' : ''}>SMP IT Al-Hawari - Cibiuk (Yangyang Budiman, S.Pd.)</option>
+                </select>
+              </div>
+              <div>
                 <label class="form-label">Paket Halaman Dokumen</label>
                 <select id="sppd-wiz-pkg" class="form-input">
                   <option value="both" selected>Surat Tugas + SPPD Lengkap (3 Halaman)</option>
@@ -4686,6 +5251,8 @@ export function renderSmartWordCanvas(container) {
                   <option value="sppd">SPPD + Halaman Keterangan Saja (2 Halaman)</option>
                 </select>
               </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
               <div>
                 <label class="form-label">Ukuran Kertas Cetak</label>
                 <select id="sppd-wiz-paper" class="form-input">
@@ -4693,13 +5260,24 @@ export function renderSmartWordCanvas(container) {
                   <option value="a4" ${opts.paperSize === 'a4' ? 'selected' : ''}>A4 (21 x 29,7 cm)</option>
                 </select>
               </div>
-            </div>
-            <div>
-              <label class="form-label">Nomor Surat Tugas</label>
-              <input id="sppd-wiz-nomor" class="form-input" value="${escapeHtmlText(nextNum)}" />
+              <div>
+                <label class="form-label">Nomor Surat Tugas</label>
+                <input id="sppd-wiz-nomor" class="form-input" value="${escapeHtmlText(nextNum)}" />
+              </div>
             </div>
             <div>
               <label class="form-label">Daftar Pegawai / Guru yang Ditugaskan (1 baris per orang: Nama | Jabatan)</label>
+              <div style="margin-bottom:6px; padding:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                  <span style="font-size:11.5px; font-weight:700; color:#156c3b;">Pilih Cepat dari Data Guru (${store.getStaffDirectory().length} Guru):</span>
+                  <input id="sppd-wiz-staff-filter" type="search" class="form-input" placeholder="Cari guru..." style="height:26px; width:165px; font-size:11.5px; padding:2px 8px;" />
+                </div>
+                <div id="sppd-wiz-staff-chips" style="display:flex; flex-wrap:wrap; gap:5px; max-height:92px; overflow-y:auto;">
+                  ${store.getStaffDirectory().map(t => `
+                    <button type="button" class="btn btn-sm btn-secondary sppd-pick-teacher-chip" data-name="${escapeHtmlText(t.name)}" data-role="${escapeHtmlText(t.role || 'Guru')}" style="font-size:11px; padding:2px 8px; height:auto;">+ ${escapeHtmlText(t.name)}</button>
+                  `).join('')}
+                </div>
+              </div>
               <textarea id="sppd-wiz-assignees" class="form-input" rows="3">Taufik Dwi Setyo Ramadhan, S.Pd. | Guru
 Siti Laras Maemunah, S.Pd. | Guru</textarea>
             </div>
@@ -4752,7 +5330,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
               </div>
               <div>
                 <label class="form-label">Pemberi Perintah / Penanda Tangan</label>
-                <input id="sppd-wiz-pemberi" class="form-input" value="${escapeHtmlText(school.principalName || 'Dian Nurhadian, S.Pd.')}" />
+                <input id="sppd-wiz-pemberi" class="form-input" value="${escapeHtmlText(initialSchool.principalName || 'Dian Nurhamdani, S.Pd.')}" />
               </div>
             </div>
           </div>
@@ -4764,6 +5342,47 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       </div>`;
     modalRoot.querySelector('#smart-modal-close').onclick = closeSmartModal;
     modalRoot.querySelector('#smart-modal-cancel').onclick = closeSmartModal;
+    const sppdUnitEl = modalRoot.querySelector('#sppd-wiz-unit');
+    const sppdNomorEl = modalRoot.querySelector('#sppd-wiz-nomor');
+    const sppdPemberiEl = modalRoot.querySelector('#sppd-wiz-pemberi');
+    sppdUnitEl?.addEventListener('change', () => {
+      const pickedUnit = sppdUnitEl.value === 'smp' ? 'smp' : 'smk';
+      const st = store.getState();
+      const unitSchool = resolveSchoolProfileForUnit(pickedUnit, st.schoolProfile, st.kopGallery || []);
+      if (sppdPemberiEl) sppdPemberiEl.value = unitSchool.principalName || '';
+      if (sppdNomorEl) {
+        sppdNomorEl.value = generateLetterNumber({
+          typeCode: 'ST',
+          schoolCode: pickedUnit === 'smp' ? 'SMPITA' : 'SMKITA',
+          sequence: store.getNextOutgoingSequence()
+        });
+      }
+    });
+    const sppdAssigneesEl = modalRoot.querySelector('#sppd-wiz-assignees');
+    const sppdStaffFilterEl = modalRoot.querySelector('#sppd-wiz-staff-filter');
+    sppdStaffFilterEl?.addEventListener('input', () => {
+      const q = sppdStaffFilterEl.value.trim().toLowerCase();
+      modalRoot.querySelectorAll('.sppd-pick-teacher-chip').forEach(chip => {
+        const label = (chip.dataset.name || '').toLowerCase();
+        chip.style.display = (!q || label.includes(q)) ? '' : 'none';
+      });
+    });
+    modalRoot.querySelectorAll('.sppd-pick-teacher-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        if (!sppdAssigneesEl) return;
+        const name = chip.dataset.name || '';
+        const role = chip.dataset.role || 'Guru';
+        const line = `${name} | ${role}`;
+        const lines = sppdAssigneesEl.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        const already = lines.some(l => l.toLowerCase().startsWith(name.toLowerCase()));
+        if (!already) {
+          lines.push(line);
+          sppdAssigneesEl.value = lines.join('\n');
+        } else {
+          sppdAssigneesEl.value = lines.filter(l => !l.toLowerCase().startsWith(name.toLowerCase())).join('\n');
+        }
+      });
+    });
     modalRoot.querySelector('#sppd-wiz-apply').onclick = () => {
       const pkg = modalRoot.querySelector('#sppd-wiz-pkg').value;
       const paperSize = modalRoot.querySelector('#sppd-wiz-paper').value || 'f4';
@@ -4789,7 +5408,10 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       };
 
       pushUndoSnapshot();
-      const docModel = buildSuratTugasSppdDocModel(formData, school, {
+      const selectedUnit = modalRoot.querySelector('#sppd-wiz-unit')?.value === 'smp' ? 'smp' : 'smk';
+      const stNow = store.getState();
+      const unitSchool = resolveSchoolProfileForUnit(selectedUnit, stNow.schoolProfile, stNow.kopGallery || []);
+      const docModel = buildSuratTugasSppdDocModel(formData, unitSchool, {
         includeSuratTugas: pkg !== 'sppd',
         includeSppd: pkg !== 'st',
         showKop: curOpts.showKop !== false,
@@ -4797,19 +5419,65 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
         orientation: 'portrait',
         margins: curOpts.margins
       });
-      const converted = docModelToSmartPages(docModel, school);
-      smartDoc = { pages: converted.pages, meta: converted.meta };
+      docModel.targetUnitId = unitSchool.unitId;
+      const converted = docModelToSmartPages(docModel, unitSchool);
+      smartDoc = {
+        pages: converted.pages,
+        meta: converted.meta,
+        targetUnitId: unitSchool.unitId,
+        schoolProfile: unitSchool
+      };
       store.setState({ smartDocument: smartDoc }, false);
       store.setActiveVaultId(null, 'smart');
       syncGlobalPrintPageStyle(store.getLetterOptions());
       closeSmartModal();
       renderAllSmartPages(smartDoc.pages);
       updateSmartVaultBadge?.();
-      showToast('Template Surat Tugas & SPPD berhasil diterapkan 1:1 ke Word Pro!', 'success');
+      showToast(`Template Surat Tugas & SPPD (${unitSchool.unitLabel || unitSchool.schoolName}) berhasil diterapkan 1:1 ke Word Pro!`, 'success');
     };
   }
 
   container.querySelector('#smart-btn-template-sppd')?.addEventListener('click', openSuratTugasSppdModal);
+
+  // Sisipkan Gambar (Upload / Pilih Foto), Garis Pembatas, dan Kotak Sorotan ke Word Pro
+  const bodyImgInputEl = container.querySelector('#smart-body-img-input');
+  container.querySelector('#smart-btn-insert-image')?.addEventListener('mousedown', e => e.preventDefault());
+  container.querySelector('#smart-btn-insert-image')?.addEventListener('click', () => {
+    bodyImgInputEl?.click();
+  });
+  bodyImgInputEl?.addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])].filter(f => String(f.type || '').startsWith('image/'));
+    if (files.length === 0) return;
+    try {
+      let htmlInserted = '';
+      for (const f of files.slice(0, 4)) {
+        const processed = await processEmbeddedImageSource(f, { maxDimensionPx: 1400 });
+        htmlInserted += `${buildDocImageFigureHtml({
+          src: processed.src,
+          widthCm: processed.widthCm,
+          heightCm: processed.heightCm,
+          alignment: 'center'
+        })}<p><br></p>`;
+      }
+      execSmartCommand('insertHTML', htmlInserted);
+      showToast('🖼️ Gambar disisipkan! Klik gambar untuk atur ukuran, posisi & keterangan.', 'success');
+    } catch (err) {
+      showToast(`Gagal menyisipkan gambar: ${err.message}`, 'error');
+    }
+    bodyImgInputEl.value = '';
+  });
+
+  container.querySelector('#smart-btn-insert-divider')?.addEventListener('mousedown', e => e.preventDefault());
+  container.querySelector('#smart-btn-insert-divider')?.addEventListener('click', () => {
+    execSmartCommand('insertHTML', '<hr class="doc-divider-line"><p><br></p>');
+    showToast('➖ Garis pembatas disisipkan.', 'info');
+  });
+
+  container.querySelector('#smart-btn-insert-callout')?.addEventListener('mousedown', e => e.preventDefault());
+  container.querySelector('#smart-btn-insert-callout')?.addEventListener('click', () => {
+    execSmartCommand('insertHTML', '<blockquote class="doc-callout-box"><strong>Catatan / Pengumuman Penting:</strong> Tulis isi keterangan penting di sini...</blockquote><p><br></p>');
+    showToast('📌 Kotak pengumuman/catatan disisipkan.', 'info');
+  });
 
   // Modal Sisipkan Tabel Word / Rincian
   container.querySelector('#smart-btn-insert-table')?.addEventListener('click', () => {
@@ -4891,7 +5559,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
     return pageEls.some((el) => {
       const txt = (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').trim();
       if (txt.length > 0) return true;
-      return Boolean(el.querySelector('table, img, ul, ol'));
+      return Boolean(el.querySelector('table, img, ul, ol, hr, blockquote, figure'));
     });
   }
 
@@ -4935,6 +5603,11 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       targetPerson: snap.tujuan || targetEntry.targetPerson || '-',
       perihal: snap.hal || targetEntry.perihal || targetEntry.title,
       summary: summaryText || targetEntry.summary || 'Dokumen persuratan dari Kanvas Word Pro.',
+      preferSmartCanvas: true,
+      smartPagesSnapshot: {
+        pages: collectLivePagesData(),
+        letterOptions: store.getLetterOptions()
+      },
       document: liveDocModel,
       ...(unlock ? { isLockedTemplate: false, isMasterTemplate: false } : {})
     }, { versionNote });
@@ -5081,6 +5754,11 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       perihal: modalRoot.querySelector('#sm-v-hal').value.trim() || titleVal,
       summary: autoMeta.summary || 'Dokumen persuratan dari Kanvas Word Pro.',
       document: getActiveSmartDocModel(),
+      preferSmartCanvas: true,
+      smartPagesSnapshot: {
+        pages: collectLivePagesData(),
+        letterOptions: store.getLetterOptions()
+      },
       isAiReference: true,
       source: 'created'
     });
@@ -5092,7 +5770,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
         store.updateLetterVaultEntry(matchedDup.id, buildEntryPayload(titleVal));
         store.setActiveVaultId(matchedDup.id, 'smart');
         syncGlobalPrintPageStyle(store.getLetterOptions());
-        closeSmartModal();
+        closeSmartSaveModal();
         if (clearAfterSave) {
           resetSmartCanvasToEmpty(false);
           showToast(`✓ File "${titleVal}" di Gudang diperbarui & kertas dikosongkan!`, 'success');
@@ -5108,7 +5786,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       const created = store.addLetterVaultEntry(buildEntryPayload(titleVal));
       store.setActiveVaultId(created.id, 'smart');
       syncGlobalPrintPageStyle(store.getLetterOptions());
-      closeSmartModal();
+      closeSmartSaveModal();
       if (clearAfterSave) {
         resetSmartCanvasToEmpty(false);
         showToast(`"${titleVal}" tersimpan ke Gudang Surat & kertas siap dipakai ulang!`, 'success');
@@ -5359,7 +6037,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
             clearAfterSave
           });
           syncGlobalPrintPageStyle(store.getLetterOptions());
-      closeSmartModal();
+          closeOutModal();
           if (clearAfterSave) {
             resetSmartCanvasToEmpty(false);
           }
@@ -5380,7 +6058,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
         });
 
         syncGlobalPrintPageStyle(store.getLetterOptions());
-      closeSmartModal();
+        closeOutModal();
         if (clearAfterSave) {
           resetSmartCanvasToEmpty(false);
           showToast(`Tercatat (${recorded.nomorSurat})${authorizeSah ? ' & DISAHKAN' : ''} ke Surat Keluar, kertas dikosongkan!`, 'success');
@@ -5462,6 +6140,26 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
   // Simpan (Save: Ctrl+S) & Save As (Duplikat: Ctrl+Shift+S / F12)
   container.querySelector('#smart-btn-save-vault')?.addEventListener('click', () => performSmartSave({ clearAfterSave: false }));
   container.querySelector('#smart-btn-save-as-vault')?.addEventListener('click', () => openSmartSaveVaultModal({ mode: 'save-as', clearAfterSave: false }));
+  container.querySelector('#smart-btn-to-mail-merge')?.addEventListener('click', async () => {
+    try {
+      const domPages = [...pagesStack.querySelectorAll('.smart-editable-page')].map((el, i) => ({
+        id: smartDoc?.pages?.[i]?.id || `spage-${Date.now()}-${i + 1}`,
+        html: el.innerHTML || '<p><br></p>'
+      }));
+      const latestSmart = {
+        ...(store.getState().smartDocument || smartDoc || {}),
+        pages: domPages.length > 0 ? domPages : (smartDoc?.pages || []),
+        schoolProfile: store.getSchoolProfile()
+      };
+      store.setState({ smartDocument: latestSmart }, false);
+      const { importDocumentToMailMergeSession } = await import('./mailMergeView.js');
+      importDocumentToMailMergeSession({ sourceType: 'wordpro', smartDocument: latestSmart });
+      showToast('✓ Dokumen Word Pro dikirim ke Mail Merge!', 'success');
+      document.querySelector('.nav-tab[data-tab="mail-merge"]')?.click();
+    } catch (err) {
+      showToast(err.message || 'Gagal mengirim ke Mail Merge.', 'error');
+    }
+  });
 
   // =========================================================================
   // CARI & GANTI CEPAT (CTRL+F / CTRL+H) LINTAS HALAMAN WORD PRO

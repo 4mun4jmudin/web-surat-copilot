@@ -43,7 +43,7 @@ function getSignerRoleBadge(role) {
   return 'Disahkan Atas Nama Kepala Sekolah';
 }
 
-function buildVerificationCardHtml(v, { isLocalPreview = false } = {}) {
+export function buildVerificationCardHtml(v, { isLocalPreview = false } = {}) {
   const isSah = v.status === 'sah';
   const isRevoked = v.status === 'revoked';
   const logoSrc = DEFAULT_SCHOOL_PROFILE.logo || store.getState().schoolProfile?.logo || '';
@@ -136,6 +136,18 @@ function buildVerificationCardHtml(v, { isLocalPreview = false } = {}) {
               <strong>${esc(formatDateTimeId(v.issuedAt || v.authorizedAt))}</strong>
             </div>
           </div>
+          ${v.status !== 'revoked' && typeof v.signerSignatureImage === 'string' && v.signerSignatureImage.startsWith('data:image/') ? `
+            <div class="verify-digital-sig-box">
+              <div class="verify-digital-sig-badge">Tanda Tangan Digital Kepala Sekolah</div>
+              <div class="verify-digital-sig-frame">
+                <img src="${esc(v.signerSignatureImage)}" alt="Tanda Tangan Digital ${esc(v.principalName || v.signerName || 'Kepala Sekolah')}" class="verify-digital-sig-img" />
+              </div>
+              <div class="verify-digital-sig-meta">
+                <div class="verify-digital-sig-name">${esc(v.signerRole === 'kepsek_dan_tu' ? (v.principalName || v.signerName || 'Kepala Sekolah') : (v.signerName || v.principalName || 'Kepala Sekolah'))}</div>
+                <div class="verify-digital-sig-title">Kepala ${esc(v.schoolName || 'Sekolah')}${v.signerNip && v.signerNip !== '-' ? ` • NIP/NUPTK: ${esc(v.signerNip)}` : ''}</div>
+              </div>
+            </div>
+          ` : ''}
         </div>
       </div>
 
@@ -160,7 +172,7 @@ function buildVerificationCardHtml(v, { isLocalPreview = false } = {}) {
 
       <div class="verify-footer">
         <span>Sistem Persuratan Digital ${esc(v.schoolName || 'SMK IT Al-Hawari')} • Terverifikasi melalui Barcode QR</span>
-        <a href="${esc(window.location.pathname || '/')}" class="verify-admin-link">Masuk ke Portal Admin TU →</a>
+        <a href="${esc((typeof window !== 'undefined' && window?.location?.pathname) ? window.location.pathname : '/')}" class="verify-admin-link">Masuk ke Portal Admin TU →</a>
       </div>
     </div>
   `;
@@ -223,8 +235,21 @@ export async function renderQrVerificationView(container, verificationId, { loca
   }
 
   if (localEntry) {
-    const school = store.getState().schoolProfile || DEFAULT_SCHOOL_PROFILE;
+    const resolvedSchool = (typeof store.getEffectiveSchoolForDocument === 'function'
+      ? store.getEffectiveSchoolForDocument(localEntry.documentSnapshot || localEntry)
+      : null) || store.getState().schoolProfile || DEFAULT_SCHOOL_PROFILE;
+    const school = {
+      ...resolvedSchool,
+      name: resolvedSchool.schoolName || resolvedSchool.name || 'SMK IT AL-HAWARI'
+    };
+    const localRole = localEntry.signerRole || 'kepala_sekolah';
+    const localSigImg = localEntry.verificationStatus !== 'revoked' && localRole !== 'tata_usaha'
+      && typeof school.principalSignatureImage === 'string' && school.principalSignatureImage.startsWith('data:image/')
+      ? school.principalSignatureImage
+      : '';
     const localRecord = {
+      signerSignatureImage: localSigImg,
+      principalName: school.principalName || '',
       verificationId: localEntry.verificationId,
       status: localEntry.cloudSynced ? (localEntry.verificationStatus || 'sah') : (localEntry.verificationStatus === 'revoked' ? 'revoked' : 'local_only'),
       typeCode: localEntry.typeCode,

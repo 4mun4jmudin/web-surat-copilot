@@ -174,21 +174,28 @@ test('Gudang API: Kunci API AI bawaan sistem terpasang otomatis dan menjadi fall
   const gemEntry = vault.find(v => v.id === 'gemini-auto');
   const groqEntry = vault.find(v => v.id === 'groq-fast');
   const deepseekEntry = vault.find(v => v.id === 'deepseek-v3');
+  const openaiEntry1 = vault.find(v => v.id === 'openai-chatgpt');
+  const openaiEntry2 = vault.find(v => v.id === 'openai-chatgpt-2');
 
   assert.ok(gemEntry?.apiKey.startsWith('AQ.'), 'Kunci bawaan Gemini harus terpasang otomatis');
   assert.ok(groqEntry?.apiKey.startsWith('gsk_'), 'Kunci bawaan Groq harus terpasang otomatis');
   assert.ok(deepseekEntry?.apiKey.startsWith('sk-'), 'Kunci bawaan DeepSeek harus terpasang otomatis');
+  assert.ok(openaiEntry1?.apiKey.startsWith('sk-proj-'), 'Kunci bawaan ChatGPT #1 harus terpasang otomatis');
+  assert.ok(openaiEntry2?.apiKey.startsWith('sk-proj-'), 'Kunci bawaan ChatGPT #2 harus terpasang otomatis');
+  assert.notEqual(openaiEntry1.apiKey, openaiEntry2.apiKey, 'Dua kunci bawaan ChatGPT harus berbeda');
 
   assert.equal(isUsingBuiltinSystemKey(gemEntry), true);
+  assert.equal(isUsingBuiltinSystemKey(openaiEntry1), true);
   assert.equal(isUsingBuiltinSystemKey({ id: 'gemini-auto', apiKey: 'AIzaCustomUserKey123' }), false);
   assert.equal(getBuiltinSystemKey('qwen-openrouter'), '');
 
   const fallbackConfigs = getBuiltinFallbackConfigs();
-  assert.equal(fallbackConfigs.length, 3);
-  assert.deepEqual(fallbackConfigs.map(c => c.id), ['gemini-auto', 'groq-fast', 'deepseek-v3']);
+  assert.equal(fallbackConfigs.length, 5);
+  assert.deepEqual(fallbackConfigs.map(c => c.id), ['gemini-auto', 'groq-fast', 'deepseek-v3', 'openai-chatgpt', 'openai-chatgpt-2']);
 
   // Uji skenario user memilih provider tanpa kunci (Qwen kosong) -> harus otomatis fallback ke API bawaan sistem
-  const { callAiApi } = await import('../js/ai/client.js');
+  const { callAiApi, executeAiRequest } = await import('../js/ai/client.js');
+  const { backfillBuiltinVaultEntries } = await import('../js/state.js');
   const prevActiveId = store.getState().activeApiId;
   const origFetch = globalThis.fetch;
   const calledUrls = [];
@@ -207,6 +214,52 @@ test('Gudang API: Kunci API AI bawaan sistem terpasang otomatis dan menjadi fall
     assert.ok(
       calledUrls.some(u => u.includes('generativelanguage.googleapis.com') && u.includes(encodeURIComponent(gemEntry.apiKey).slice(0, 10)) || u.includes(gemEntry.apiKey)),
       'Harus otomatis menggunakan kunci bawaan sistem saat provider aktif belum memiliki API Key'
+    );
+
+    // Uji backfill ke Gudang API lama -> otomatis menyisipkan ChatGPT bawaan tanpa merusak kunci aktif lama
+    const { items: backfilled, changed } = backfillBuiltinVaultEntries([
+      { id: 'gemini-auto', provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: '', isActive: true }
+    ]);
+    assert.equal(changed, true);
+    assert.ok(backfilled.some(v => v.id === 'openai-chatgpt' && v.apiKey.startsWith('sk-proj-')));
+    assert.ok(backfilled.some(v => v.id === 'openai-chatgpt-2' && v.apiKey.startsWith('sk-proj-')));
+    assert.equal(backfilled.find(v => v.id === 'gemini-auto').isActive, true);
+
+    // Uji eksekusi OpenAI GPT-5 reasoning model (mengabaikan temperature) & GPT-4o-mini (menggunakan temperature)
+    const sentBodies = [];
+    globalThis.fetch = async (_url, opts) => {
+      sentBodies.push(JSON.parse(opts.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"intent":"chat"}' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    await executeAiRequest({
+      config: { id: 'openai-chatgpt', provider: 'openai', model: 'gpt-4o-mini', apiKey: 'sk-proj-test1', baseUrl: 'https://api.openai.com/v1' },
+      prompt: 'Tes',
+      systemPrompt: 'Sys'
+    });
+    await executeAiRequest({
+      config: { id: 'openai-chatgpt-2', provider: 'openai', model: 'gpt-5-nano', apiKey: 'sk-proj-test2', baseUrl: 'https://api.openai.com/v1' },
+      prompt: 'Tes',
+      systemPrompt: 'Sys'
+    });
+    assert.equal(sentBodies[0].temperature, 0.2);
+    assert.equal('temperature' in sentBodies[1], false, 'Model GPT-5 tidak boleh mengirim temperature custom');
+
+    // Uji pesan error 429 OpenAI no credits remaining
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      error: { message: 'You have no credits remaining.', code: 'insufficient_quota' }
+    }), { status: 429, headers: { 'Content-Type': 'application/json' } });
+
+    await assert.rejects(
+      () => executeAiRequest({
+        config: { id: 'openai-chatgpt', provider: 'openai', model: 'gpt-4o-mini', apiKey: 'sk-proj-test1', baseUrl: 'https://api.openai.com/v1' },
+        prompt: 'Tes',
+        systemPrompt: 'Sys'
+      }),
+      /Saldo\/Kredit Akun OPENAI Habis/i
     );
   } finally {
     globalThis.fetch = origFetch;

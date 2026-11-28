@@ -32,7 +32,7 @@ export function formatSequenceNumber(num, padLength = 3) {
 export const LETTER_CLASSIFICATION_CODES = {
   surat_keterangan: '421.3', // Kesiswaan
   surat_undangan: '005',     // Undangan Dinas
-  surat_tugas: '800',        // Kepegawaian / Penugasan
+  surat_tugas: '421.3',      // Penugasan Dinas (421.2 SMP / 421.3 SMK)
   surat_dispensasi: '421.3', // Kesiswaan
   surat_pemberitahuan: '421',// Umum Pendidikan
   surat_permohonan: '028',   // Permohonan
@@ -50,7 +50,7 @@ export const LETTER_TYPE_CODES = {
   TU:  { code: 'TU',  prefix: '421', label: 'Surat Tata Usaha / Administrasi (TU)', defaultPerihal: 'Administrasi Tata Usaha' },
   KEP: { code: 'KEP', prefix: '421', label: 'Surat Kepala Sekolah / SK (KEP)', defaultPerihal: 'Keputusan Kepala Sekolah' },
   KET: { code: 'KET', prefix: '421.3', label: 'Surat Keterangan Siswa/Guru (KET)', defaultPerihal: 'Keterangan Siswa Aktif' },
-  ST:  { code: 'ST',  prefix: '800', label: 'Surat Tugas / Penugasan (ST)', defaultPerihal: 'Penugasan Dinas' },
+  ST:  { code: 'ST',  prefix: '421.3', label: 'Surat Tugas / Penugasan (ST)', defaultPerihal: 'Penugasan Dinas' },
   PGL: { code: 'PGL', prefix: '421.3', label: 'Surat Panggilan Ortu / Siswa (PGL)', defaultPerihal: 'Panggilan Orang Tua / Wali Siswa' },
   PBR: { code: 'PBR', prefix: '421', label: 'Surat Pemberitahuan / Edaran (PBR)', defaultPerihal: 'Pemberitahuan Kegiatan Sekolah' },
   PRM: { code: 'PRM', prefix: '028', label: 'Surat Permohonan (PRM)', defaultPerihal: 'Permohonan Kerjasama / Izin' },
@@ -118,6 +118,35 @@ export function detectLetterTypeCode(text = '') {
 }
 
 /**
+ * Mengambil awalan kode klasifikasi berdasarkan jenis surat dan kode unit sekolah (421.2 SMP / 421.3 SMK untuk ST & KET)
+ */
+export function getUnitAwarePrefix(typeCode = 'KET', schoolCode = 'SMKITA') {
+  const code = String(typeCode || 'KET').toUpperCase();
+  const normalizedSchoolCode = String(schoolCode || 'SMKITA').toUpperCase();
+  if (code === 'KET' || code === 'ST') {
+    if (normalizedSchoolCode === 'SMPITA') return '421.2';
+    if (normalizedSchoolCode === 'SMKITA') return '421.3';
+  }
+  return LETTER_TYPE_CODES[code]?.prefix || '421';
+}
+
+/**
+ * Mengganti awalan kode lama "800" pada Surat Tugas (ST) menjadi 421.2 (SMP) atau 421.3 (SMK)
+ */
+export function normalizeLegacySuratTugasNomor(rawText = '', fallbackUnitId = '') {
+  const input = String(rawText ?? '');
+  if (!input || !/\b800\b/.test(input)) return input;
+  return input.replace(
+    /\b800(\s*\/\s*[^\/\s<>\r\n]+\s*\/\s*ST[.\s\/-]*([A-Z0-9_-]+)[^\s<>\r\n]*)/gi,
+    (full, rest, unitToken) => {
+      const tokenUpper = String(unitToken || '').toUpperCase();
+      const isSmp = tokenUpper.includes('SMP') || String(fallbackUnitId || '').toLowerCase() === 'smp';
+      return `${isSmp ? '421.2' : '421.3'}${rest}`;
+    }
+  );
+}
+
+/**
  * Menyusun nomor surat berurutan resmi sekolah
  * Format baku: "{prefix}/{urut}/{kodeJenis}.{schoolCode}/{bulanRomawi}/{tahun}"
  */
@@ -130,9 +159,7 @@ export function buildOrderedNomorSurat({
   const d = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
   const code = String(typeCode || 'KET').toUpperCase();
   const normalizedSchoolCode = String(schoolCode || 'SMKITA').toUpperCase();
-  const prefix = (code === 'KET' && normalizedSchoolCode === 'SMPITA')
-    ? '421.2'
-    : (LETTER_TYPE_CODES[code]?.prefix || '421');
+  const prefix = getUnitAwarePrefix(code, normalizedSchoolCode);
   const urut = formatSequenceNumber(Math.max(1, Number(sequenceNumber) || 1), 3);
   const romanMonth = toRomanMonth(d.getMonth() + 1);
   const year = d.getFullYear().toString();
@@ -181,10 +208,12 @@ export function formatSmartNomorSurat({
 
   // Normalisasi variasi kode sekolah lama (SMKIT, SMKS.IT-AH, SMKITA, SMPIT, SMPITA, dll) menjadi kode sekolah aktif
   let normalizedSchool = clean.replace(/\b(SMKS\.?IT-?AH|SMK-?IT|SMKIT|SMKITA|SMP\.?IT-?AH|SMP-?IT|SMPIT|SMPITA)\b/gi, schoolCode);
-  if (String(schoolCode).toUpperCase() === 'SMPITA' && typeCode === 'KET') {
-    normalizedSchool = normalizedSchool.replace(/^421\.3(?=\/)/, '421.2');
-  } else if (String(schoolCode).toUpperCase() === 'SMKITA' && typeCode === 'KET') {
-    normalizedSchool = normalizedSchool.replace(/^421\.2(?=\/)/, '421.3');
+  const upperSchool = String(schoolCode || '').toUpperCase();
+  const isStOrKet = typeCode === 'KET' || typeCode === 'ST' || /\b(?:KET|ST)[.\/-]/i.test(normalizedSchool);
+  if (upperSchool === 'SMPITA' && isStOrKet) {
+    normalizedSchool = normalizedSchool.replace(/^(421\.3|800)(?=\s*\/)/, '421.2');
+  } else if (upperSchool === 'SMKITA' && isStOrKet) {
+    normalizedSchool = normalizedSchool.replace(/^(421\.2|800)(?=\s*\/)/, '421.3');
   }
 
   // Cek apakah sudah memiliki format {KODE}.{SCHOOL} atau {KODE}/{SCHOOL}
@@ -231,7 +260,11 @@ export function generateLetterNumber({
   const romanMonth = toRomanMonth(monthNum);
   const paddedMonth = String(monthNum).padStart(2, '0');
   const formattedUrut = formatSequenceNumber(counter, padLength);
-  const letterCode = LETTER_CLASSIFICATION_CODES[templateId] || '421';
+  const normalizedTpl = String(templateId || '').toLowerCase();
+  const isSmpPattern = /\bSMPITA\b|\bSMP\b/i.test(pattern);
+  const letterCode = (normalizedTpl === 'surat_tugas' || normalizedTpl === 'surat_keterangan') && isSmpPattern
+    ? '421.2'
+    : (LETTER_CLASSIFICATION_CODES[templateId] || '421');
   const typeCode = detectLetterTypeCode(templateId);
 
   let result = pattern;

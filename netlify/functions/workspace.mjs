@@ -52,6 +52,50 @@ import {
   getNextIncomingSequence,
   sortIncomingLetters
 } from '../../js/letters/incoming.js';
+import { sanitizeSignatureDataUrl } from '../../js/letters/signatureMedia.js';
+import {
+  resolveSchoolProfileForUnit,
+  detectTargetUnitFromText,
+  normalizeSchoolProfileNaming
+} from '../../js/letters/schoolProfile.js';
+import { getDefaultKopGalleryForUnit } from '../../js/letters/defaultKop.js';
+
+function resolveOutgoingLetterUnit({ entry = null, payload = null, schoolProfile = null, fallbackUnitId = 'smk' } = {}) {
+  const explicit = String(
+    entry?.unitId ||
+    entry?.targetUnitId ||
+    entry?.documentSnapshot?.targetUnitId ||
+    payload?.unitId ||
+    ''
+  ).toLowerCase();
+  if (explicit === 'smp' || explicit === 'smk') return explicit;
+  const hay = [
+    payload?.schoolName || '',
+    payload?.nomorSurat || '',
+    payload?.principalName || '',
+    entry?.nomorSurat || '',
+    entry?.title || '',
+    entry?.signerName || '',
+    schoolProfile?.unitId === 'smp' ? 'smp' : ''
+  ].join(' ');
+  const detected = detectTargetUnitFromText(hay, null);
+  return detected || (fallbackUnitId === 'smp' ? 'smp' : 'smk');
+}
+
+async function resolveEffectiveUnitSchool(wsStore, workspaceUnitId, targetUnitId, storedWorkspaceSchool, bodySchoolProfile, defaults) {
+  const cleanUnit = targetUnitId === 'smp' ? 'smp' : 'smk';
+  const baseSource = storedWorkspaceSchool || bodySchoolProfile || defaults.schoolProfile;
+  let resolved = resolveSchoolProfileForUnit(cleanUnit, baseSource);
+  if (cleanUnit === 'smp' && !resolved.principalSignatureImage && workspaceUnitId !== 'smp' && wsStore) {
+    try {
+      const legacySmpSchool = await getUnitBlob(wsStore, 'smp', BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' });
+      if (legacySmpSchool) {
+        resolved = resolveSchoolProfileForUnit('smp', legacySmpSchool);
+      }
+    } catch {}
+  }
+  return resolved;
+}
 
 export const config = {
   path: ['/api/workspace', '/api/workspace/:action']
@@ -78,8 +122,13 @@ function syncNomorSequence(nomorSurat = '', claimedSeq = 1) {
 
 function buildPublicVerificationRecord(payload = {}, actorUser = null, delegated = false) {
   const nowIso = new Date().toISOString();
+  const signerRole = String(payload.signerRole || 'kepala_sekolah').slice(0, 40);
+  const schoolName = String(payload.schoolName || 'SMK IT AL-HAWARI').slice(0, 160);
+  const unitId = payload.unitId === 'smp' || /\bsmp\b/i.test(schoolName) ? 'smp' : 'smk';
+  const rawSig = signerRole === 'tata_usaha' ? '' : (payload.signerSignatureImage || '');
   return {
     verificationId: String(payload.verificationId || '').trim(),
+    unitId,
     status: 'sah',
     sequenceNumber: Number(payload.sequenceNumber) || 0,
     year: String(payload.year || ''),
@@ -90,13 +139,15 @@ function buildPublicVerificationRecord(payload = {}, actorUser = null, delegated
     perihal: String(payload.perihal || payload.title || '-').slice(0, 220),
     recipientName: String(payload.recipientName || '-').slice(0, 180),
     tanggalSurat: String(payload.tanggalSurat || '-').slice(0, 80),
-    schoolName: String(payload.schoolName || 'SMK IT AL-HAWARI').slice(0, 160),
+    schoolName,
     schoolNpsn: String(payload.schoolNpsn || '').slice(0, 40),
     schoolAddress: String(payload.schoolAddress || '').slice(0, 240),
-    signerRole: String(payload.signerRole || 'kepala_sekolah').slice(0, 40),
+    signerRole,
     signerTitle: String(payload.signerTitle || 'Kepala Sekolah').slice(0, 120),
     signerName: String(payload.signerName || 'Kepala Sekolah').slice(0, 140),
+    principalName: String(payload.principalName || '').slice(0, 140),
     signerNip: String(payload.signerNip || '-').slice(0, 60),
+    signerSignatureImage: sanitizeSignatureDataUrl(rawSig),
     verificationStatement: String(payload.verificationStatement || '').slice(0, 400),
     details: Array.isArray(payload.details)
       ? payload.details.slice(0, 14).map(d => ({
@@ -162,8 +213,9 @@ async function handleLogin(body, wsStore, env) {
   }, 200);
 }
 
-async function handleBootstrap(user, unitId, wsStore, env) {
+async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' } = {}) {
   const defaults = getUnitDefaultsSnapshot(unitId);
+  const shouldMergeLegacySmp = unitId === 'smk' && !explicitUnit;
   const [
     storedSchoolProfile,
     storedKopGallery,
@@ -176,7 +228,12 @@ async function handleBootstrap(user, unitId, wsStore, env) {
     users,
     driveCfg,
     syncMeta,
-    privateWorkspace
+    privateWorkspace,
+    legacySmpProfile,
+    legacySmpKop,
+    legacySmpVault,
+    legacySmpOutgoing,
+    legacySmpIncoming
   ] = await Promise.all([
     getUnitBlob(wsStore, unitId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' }),
     getUnitBlob(wsStore, unitId, BLOB_KEYS.KOP_GALLERY, { type: 'json' }),
@@ -189,20 +246,78 @@ async function handleBootstrap(user, unitId, wsStore, env) {
     user.role === 'admin' ? ensureInitialUsers(wsStore, env) : Promise.resolve(null),
     getDriveConfigSafe(wsStore, env),
     getSyncMeta(wsStore, unitId),
-    getPrivateWorkspace(wsStore, unitId, user.id)
+    getPrivateWorkspace(wsStore, unitId, user.id),
+    shouldMergeLegacySmp ? getUnitBlob(wsStore, 'smp', BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' }) : Promise.resolve(null),
+    shouldMergeLegacySmp ? getUnitBlob(wsStore, 'smp', BLOB_KEYS.KOP_GALLERY, { type: 'json' }) : Promise.resolve(null),
+    shouldMergeLegacySmp ? getUnitBlob(wsStore, 'smp', BLOB_KEYS.LETTER_VAULT, { type: 'json' }) : Promise.resolve(null),
+    shouldMergeLegacySmp ? getUnitBlob(wsStore, 'smp', BLOB_KEYS.OUTGOING_LIST, { type: 'json' }) : Promise.resolve(null),
+    shouldMergeLegacySmp ? getUnitBlob(wsStore, 'smp', BLOB_KEYS.INCOMING_LIST, { type: 'json' }) : Promise.resolve(null)
   ]);
 
-  const schoolProfile = storedSchoolProfile || defaults.schoolProfile;
-  const kopGallery = (Array.isArray(storedKopGallery) && storedKopGallery.length > 0)
+  let schoolProfile = storedSchoolProfile || defaults.schoolProfile;
+  if (shouldMergeLegacySmp && legacySmpProfile && typeof legacySmpProfile === 'object') {
+    const {
+      smpProfile: _dropNestedSmp,
+      smkProfile: _dropNestedSmk,
+      ...cleanLegacySmp
+    } = legacySmpProfile;
+    const prevSmp = (schoolProfile.smpProfile && typeof schoolProfile.smpProfile === 'object')
+      ? schoolProfile.smpProfile
+      : {};
+    const mergedSmp = {
+      ...cleanLegacySmp,
+      ...prevSmp,
+      principalSignatureImage: prevSmp.principalSignatureImage || schoolProfile.smpPrincipalSignatureImage || cleanLegacySmp.principalSignatureImage || '',
+      signatureUpdatedAt: prevSmp.signatureUpdatedAt || schoolProfile.smpSignatureUpdatedAt || cleanLegacySmp.signatureUpdatedAt || '',
+      kopImage: prevSmp.kopImage || cleanLegacySmp.kopImage || ''
+    };
+    schoolProfile = normalizeSchoolProfileNaming({
+      ...schoolProfile,
+      smpProfile: mergedSmp,
+      smpPrincipalSignatureImage: mergedSmp.principalSignatureImage,
+      smpSignatureUpdatedAt: mergedSmp.signatureUpdatedAt
+    });
+  }
+
+  const baseKopList = (Array.isArray(storedKopGallery) && storedKopGallery.length > 0)
     ? storedKopGallery
     : defaults.kopGallery;
+  const unifiedDefaults = getDefaultKopGalleryForUnit(unitId);
+  const kopGallery = mergeCollectionById(
+    baseKopList,
+    [...(Array.isArray(legacySmpKop) ? legacySmpKop : []), ...unifiedDefaults]
+  );
+
+  const mergedVault = shouldMergeLegacySmp
+    ? (() => {
+        const primary = Array.isArray(letterVault) ? letterVault : [];
+        const smpOnly = Array.isArray(legacySmpVault)
+          ? legacySmpVault.filter(v => v && !String(v.id || '').startsWith('vault-ref-')).map(v => ({ ...v, unitId: v.unitId || 'smp' }))
+          : [];
+        if (primary.length === 0 && smpOnly.length === 0) return null;
+        return mergeCollectionById(primary, smpOnly);
+      })()
+    : (Array.isArray(letterVault) ? letterVault : null);
 
   const activeUsersSummary = user.role === 'admin'
     ? (users || []).map(sanitizePublicUser)
     : undefined;
 
-  const sortedOutgoing = Array.isArray(outgoingList) ? sortOutgoingList(outgoingList) : [];
-  const sortedIncoming = Array.isArray(incomingList) ? sortIncomingLetters(incomingList, 'newest') : [];
+  const rawOutgoing = shouldMergeLegacySmp
+    ? mergeCollectionById(
+        Array.isArray(outgoingList) ? outgoingList : [],
+        (Array.isArray(legacySmpOutgoing) ? legacySmpOutgoing : []).map(i => ({ ...i, unitId: i?.unitId || 'smp' }))
+      )
+    : (Array.isArray(outgoingList) ? outgoingList : []);
+  const rawIncoming = shouldMergeLegacySmp
+    ? mergeCollectionById(
+        Array.isArray(incomingList) ? incomingList : [],
+        (Array.isArray(legacySmpIncoming) ? legacySmpIncoming : []).map(i => ({ ...i, unitId: i?.unitId || 'smp' }))
+      )
+    : (Array.isArray(incomingList) ? incomingList : []);
+
+  const sortedOutgoing = sortOutgoingList(rawOutgoing);
+  const sortedIncoming = sortIncomingLetters(rawIncoming, 'newest');
   const pendingAccCount = sortedOutgoing.filter(i => i?.verificationStatus === 'pending_acc' || i?.accStatus === 'pending').length;
 
   return jsonResponse({
@@ -220,7 +335,7 @@ async function handleBootstrap(user, unitId, wsStore, env) {
       unitId,
       schoolProfile,
       kopGallery,
-      letterVault: Array.isArray(letterVault) ? letterVault : null,
+      letterVault: mergedVault,
       apiVault: apiVault?.items ? apiVault : null,
       agendaBook: Array.isArray(agendaBook) ? agendaBook : null,
       outgoingLetters: sortedOutgoing,
@@ -414,18 +529,32 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
   let cloudSynced = false;
   let verificationRecord = null;
   const payload = body.verificationPayload ? { ...body.verificationPayload } : null;
+  const letterUnitId = resolveOutgoingLetterUnit({
+    entry,
+    payload,
+    schoolProfile: body.schoolProfile,
+    fallbackUnitId: unitId
+  });
+  const storedWorkspaceSchool = await getUnitBlob(wsStore, unitId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' });
+  const effectiveUnitSchool = await resolveEffectiveUnitSchool(wsStore, unitId, letterUnitId, storedWorkspaceSchool, body.schoolProfile, defaults);
 
   if (authorizeSah && payload?.verificationId) {
     payload.sequenceNumber = claimedSeq;
     payload.nomorSurat = finalNomor;
-    if (!payload.schoolName) payload.schoolName = defaults.schoolProfile.schoolName;
+    payload.unitId = letterUnitId;
+    if (!payload.schoolName) payload.schoolName = effectiveUnitSchool.schoolName;
+    if (!payload.schoolNpsn && effectiveUnitSchool.npsn) payload.schoolNpsn = effectiveUnitSchool.npsn;
+    if (!payload.principalName) payload.principalName = effectiveUnitSchool.principalName;
+    if (!payload.signerSignatureImage && (payload.signerRole || requestedSignerRole) !== 'tata_usaha') {
+      payload.signerSignatureImage = sanitizeSignatureDataUrl(effectiveUnitSchool?.principalSignatureImage || '');
+    }
     if (Array.isArray(payload.details)) {
       payload.details = payload.details.map(d => (
         d?.label === 'Nomor Surat Resmi' ? { ...d, value: finalNomor } : d
       ));
     }
     const pubRec = buildPublicVerificationRecord(payload, user, roleCheck.delegated);
-    pubRec.unitId = unitId;
+    pubRec.unitId = letterUnitId;
     await verifyStore.setJSON(pubRec.verificationId, pubRec, { onlyIfNew: true });
     verificationRecord = stripVerificationSecrets(pubRec);
     cloudSynced = true;
@@ -433,7 +562,7 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
 
   const finalItem = {
     ...entry,
-    unitId,
+    unitId: letterUnitId,
     id: entry.id || `out-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
     sequenceNumber: claimedSeq,
     year,
@@ -520,15 +649,30 @@ async function handleAuthorizeOutgoing(user, unitId, body, wsStore, verifyStore,
   if (!payload.verificationId) {
     return jsonResponse({ ok: false, error: 'Payload verifikasi QR tidak valid.' }, 400);
   }
-  if (!payload.schoolName) payload.schoolName = defaults.schoolProfile.schoolName;
+  const letterUnitId = resolveOutgoingLetterUnit({
+    entry: target,
+    payload,
+    schoolProfile: body.schoolProfile,
+    fallbackUnitId: unitId
+  });
+  const storedSchool = await getUnitBlob(wsStore, unitId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' });
+  const effectiveUnitSchool = await resolveEffectiveUnitSchool(wsStore, unitId, letterUnitId, storedSchool, body.schoolProfile, defaults);
+
+  payload.unitId = letterUnitId;
+  if (!payload.schoolName) payload.schoolName = effectiveUnitSchool.schoolName;
+  if (!payload.schoolNpsn && effectiveUnitSchool.npsn) payload.schoolNpsn = effectiveUnitSchool.npsn;
+  if (!payload.principalName) payload.principalName = effectiveUnitSchool.principalName;
+  if (!payload.signerSignatureImage && (payload.signerRole || requestedRole) !== 'tata_usaha') {
+    payload.signerSignatureImage = sanitizeSignatureDataUrl(effectiveUnitSchool?.principalSignatureImage || '');
+  }
 
   const pubRec = buildPublicVerificationRecord(payload, user, roleCheck.delegated);
-  pubRec.unitId = unitId;
+  pubRec.unitId = letterUnitId;
   await verifyStore.setJSON(pubRec.verificationId, pubRec);
 
   const updatedItem = {
     ...target,
-    unitId,
+    unitId: letterUnitId,
     signerRole: payload.signerRole || requestedRole,
     signerTitle: payload.signerTitle || target.signerTitle,
     signerName: payload.signerName || target.signerName,
@@ -1109,7 +1253,13 @@ async function handleApproveAcc(user, unitId, body, wsStore, verifyStore, env, f
     return jsonResponse({ ok: false, error: 'Surat antrean ACC tidak ditemukan.' }, 404);
   }
 
-  const school = storedSchool || body.schoolProfile || defaults.schoolProfile;
+  const letterUnitId = resolveOutgoingLetterUnit({
+    entry: target,
+    payload: body.verificationPayload || null,
+    schoolProfile: body.schoolProfile,
+    fallbackUnitId: unitId
+  });
+  const school = await resolveEffectiveUnitSchool(wsStore, unitId, letterUnitId, storedSchool, body.schoolProfile, defaults);
   const finalSignerRole = String(body.signerRole || target.signerRole || 'kepala_sekolah').trim();
 
   const payload = body.verificationPayload?.verificationId
@@ -1118,7 +1268,7 @@ async function handleApproveAcc(user, unitId, body, wsStore, verifyStore, env, f
         const vId = target.verificationId || buildVerificationId(target.typeCode || 'TU', target.year);
         const vUrl = target.verificationUrl || buildVerificationUrl(vId, body.verificationOrigin || undefined);
         return buildVerificationPayload({
-          entry: target,
+          entry: { ...target, unitId: letterUnitId },
           school,
           signerRole: finalSignerRole,
           verificationId: vId,
@@ -1126,11 +1276,19 @@ async function handleApproveAcc(user, unitId, body, wsStore, verifyStore, env, f
           verificationUrl: vUrl
         });
       })();
-  if (!payload.schoolName) payload.schoolName = school.schoolName || defaults.schoolProfile.schoolName;
+  payload.unitId = letterUnitId;
+  if (!payload.schoolName) payload.schoolName = school.schoolName;
+  if (!payload.schoolNpsn && school.npsn) payload.schoolNpsn = school.npsn;
+  if (!payload.signerSignatureImage && (payload.signerRole || finalSignerRole) !== 'tata_usaha') {
+    payload.signerSignatureImage = sanitizeSignatureDataUrl(school?.principalSignatureImage || '');
+  }
+  if (!payload.principalName) {
+    payload.principalName = school?.principalName;
+  }
 
   const qrDataUrl = body.qrDataUrl || generateQrPngDataUrl(payload.verificationUrl);
   const pubRec = buildPublicVerificationRecord(payload, user, false);
-  pubRec.unitId = unitId;
+  pubRec.unitId = letterUnitId;
   await verifyStore.setJSON(pubRec.verificationId, pubRec);
 
   let updatedSnapshot = target.documentSnapshot ? JSON.parse(JSON.stringify(target.documentSnapshot)) : null;
@@ -1319,6 +1477,79 @@ async function handleCancelAcc(user, unitId, body, wsStore) {
   return jsonResponse({ ok: true, unitId, item: updatedItem, syncRev: syncMeta.rev }, 200);
 }
 
+function detectGasDriveErrorFlags(gasRes) {
+  const errStr = String(gasRes?.error || gasRes?.data?.error || '');
+  const driveFileId = String(gasRes?.data?.driveFileId || gasRes?.data?.fileId || '').trim();
+  const driveUrl = String(gasRes?.data?.driveUrl || gasRes?.data?.fileUrl || gasRes?.data?.webViewLink || gasRes?.data?.url || '').trim();
+  const driveDownloadUrl = String(gasRes?.data?.driveDownloadUrl || gasRes?.data?.downloadUrl || '').trim();
+  const needGasUpdate = /aksi tidak dikenali|unknown action|not recognized|unsupported action/i.test(errStr)
+    || (Boolean(gasRes?.ok) && !driveFileId && !driveUrl);
+  const driveQuotaExceeded = Boolean(gasRes?.quotaExceeded || gasRes?.data?.quotaExceeded)
+    || /limit exceeded:\s*drive|service invoked too many times|quota|rate limit/i.test(errStr);
+  return {
+    driveFileId,
+    driveUrl,
+    driveDownloadUrl,
+    needGasUpdate,
+    driveQuotaExceeded,
+    errStr
+  };
+}
+
+const SERVER_MAX_INCOMING_BASE64_LEN = 14_500_000; // ~10.4 MB biner (batas maksimal 10 MB)
+const SERVER_INCOMING_CHUNK_LIMIT = 3_800_000;    // Batas aman satu respons JSON Netlify (< 6 MB)
+const SERVER_INCOMING_CHUNK_SIZE = 2_800_000;
+
+async function handleUploadIncomingChunk(user, unitId, body, wsStore) {
+  const uploadId = String(body.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const chunkIndex = Number(body.chunkIndex);
+  const totalChunks = Number(body.totalChunks);
+  const chunkData = String(body.chunkData || '');
+
+  if (!uploadId || !Number.isInteger(chunkIndex) || chunkIndex < 0 || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 12) {
+    return jsonResponse({ ok: false, error: 'Parameter upload chunk tidak valid.' }, 400);
+  }
+  if (!chunkData || chunkData.length > 4_500_000) {
+    return jsonResponse({ ok: false, error: 'Ukuran potongan berkas tidak valid.' }, 400);
+  }
+
+  await setUnitBlob(wsStore, unitId, `${BLOB_KEYS.INCOMING_FILE_PREFIX}chunk_${uploadId}_${chunkIndex}`, {
+    chunkIndex,
+    chunkData,
+    uploadedBy: user.username,
+    uploadedAt: new Date().toISOString()
+  });
+
+  return jsonResponse({ ok: true, uploadId, chunkIndex, totalChunks }, 200);
+}
+
+async function resolveIncomingBase64FromBodyOrChunks(unitId, body, wsStore) {
+  const direct = String(body.fileBase64 || '').trim();
+  if (direct) return direct;
+
+  const uploadId = String(body.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const totalChunks = Number(body.totalChunks) || 0;
+  if (!uploadId || totalChunks < 1 || totalChunks > 12) return '';
+
+  const parts = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const key = `${BLOB_KEYS.INCOMING_FILE_PREFIX}chunk_${uploadId}_${i}`;
+    const chunkRec = await getUnitBlob(wsStore, unitId, key, { type: 'json' });
+    if (!chunkRec?.chunkData) {
+      throw new Error(`Bagian berkas ke-${i + 1}/${totalChunks} tidak ditemukan di server. Silakan unggah ulang.`);
+    }
+    parts.push(chunkRec.chunkData);
+  }
+
+  // Bersihkan potongan sementara setelah digabung utuh
+  for (let i = 0; i < totalChunks; i++) {
+    const key = `${BLOB_KEYS.INCOMING_FILE_PREFIX}chunk_${uploadId}_${i}`;
+    try { await deleteUnitBlob(wsStore, unitId, key); } catch {}
+  }
+
+  return parts.join('');
+}
+
 /**
  * Mencatat Surat Masuk baru (Gambar / PDF / Foto Kamera), menyimpan cadangan berkas di server,
  * dan langsung mengunggah berkas ke Google Drive melalui Apps Script Bridge (`archive_incoming`).
@@ -1331,12 +1562,17 @@ async function handleRecordIncoming(user, unitId, body, wsStore, env, fetchImpl)
     return jsonResponse({ ok: false, error: 'Nama / Judul Surat Masuk wajib diisi.' }, 400);
   }
 
-  const fileBase64 = String(body.fileBase64 || '').trim();
+  let fileBase64 = '';
+  try {
+    fileBase64 = await resolveIncomingBase64FromBodyOrChunks(unitId, body, wsStore);
+  } catch (chunkErr) {
+    return jsonResponse({ ok: false, error: chunkErr?.message || 'Gagal menggabungkan bagian berkas.' }, 400);
+  }
   if (!fileBase64) {
     return jsonResponse({ ok: false, error: 'Berkas surat (Gambar, PDF, atau Foto) wajib dilampirkan.' }, 400);
   }
-  if (fileBase64.length > 5_600_000) {
-    return jsonResponse({ ok: false, error: 'Ukuran berkas melebihi batas unggah (maksimal ~3,8 MB).' }, 400);
+  if (fileBase64.length > SERVER_MAX_INCOMING_BASE64_LEN) {
+    return jsonResponse({ ok: false, error: 'Ukuran berkas melebihi batas unggah maksimal 10 MB.' }, 400);
   }
 
   const existingList = (await getUnitBlob(wsStore, unitId, BLOB_KEYS.INCOMING_LIST, { type: 'json' })) || [];
@@ -1411,11 +1647,14 @@ async function handleRecordIncoming(user, unitId, body, wsStore, env, fetchImpl)
     actorUsername: user.username
   }, fetchImpl);
 
-  const driveFileId = String(gasRes?.data?.driveFileId || gasRes?.data?.fileId || '').trim();
-  const driveUrl = String(gasRes?.data?.driveUrl || gasRes?.data?.fileUrl || gasRes?.data?.webViewLink || gasRes?.data?.url || '').trim();
-  const driveDownloadUrl = String(gasRes?.data?.driveDownloadUrl || gasRes?.data?.downloadUrl || '').trim();
-  const needGasUpdate = /aksi tidak dikenali|unknown action|not recognized|unsupported action/i.test(String(gasRes?.error || ''))
-    || (gasRes.ok && !driveFileId && !driveUrl);
+  const {
+    driveFileId,
+    driveUrl,
+    driveDownloadUrl,
+    needGasUpdate,
+    driveQuotaExceeded,
+    errStr
+  } = detectGasDriveErrorFlags(gasRes);
 
   if (gasRes.ok && (driveFileId || driveUrl)) {
     finalItem.driveSynced = true;
@@ -1426,7 +1665,9 @@ async function handleRecordIncoming(user, unitId, body, wsStore, env, fetchImpl)
   } else {
     finalItem.driveSynced = false;
     finalItem.driveError = needGasUpdate
-      ? 'Script Google Apps Script (Code.gs) belum memiliki handler archive_incoming. Klik "Script Drive" untuk salin kodenya.'
+      ? 'Google Apps Script (Code.gs) belum memiliki handler archive_incoming. Silakan perbarui Web App Apps Script lalu Deploy Versi Baru.'
+      : driveQuotaExceeded
+      ? `Kuota Google Drive Apps Script sedang penuh sementara (${errStr || 'Limit Exceeded: Drive'}). Berkas tetap aman tersimpan di Server Cloud.`
       : (gasRes.error || 'Bridge Google Drive belum merespons.');
   }
 
@@ -1445,6 +1686,7 @@ async function handleRecordIncoming(user, unitId, body, wsStore, env, fetchImpl)
     driveSync: {
       ok: finalItem.driveSynced,
       needGasUpdate,
+      driveQuotaExceeded,
       url: finalItem.driveUrl,
       error: finalItem.driveError
     }
@@ -1463,6 +1705,43 @@ async function handleGetIncomingFile(unitId, url, wsStore) {
   if (!fileRecord || !fileRecord.fileBase64) {
     return jsonResponse({ ok: false, error: 'Berkas lampiran Surat Masuk tidak ditemukan di penyimpanan cloud.' }, 404);
   }
+
+  const chunkIdxParam = url.searchParams.get('chunkIndex');
+  const chunkSizeParam = Number(url.searchParams.get('chunkSize')) || SERVER_INCOMING_CHUNK_SIZE;
+  const fullB64 = String(fileRecord.fileBase64);
+  const safeChunkSize = Math.min(3_500_000, Math.max(500_000, chunkSizeParam));
+
+  if (chunkIdxParam !== null) {
+    const chunkIndex = Math.max(0, parseInt(chunkIdxParam, 10) || 0);
+    const totalChunks = Math.ceil(fullB64.length / safeChunkSize);
+    if (chunkIndex >= totalChunks) {
+      return jsonResponse({ ok: false, error: 'Indeks potongan berkas di luar jangkauan.' }, 400);
+    }
+    return jsonResponse({
+      ok: true,
+      unitId,
+      id: fileRecord.id,
+      chunkIndex,
+      totalChunks,
+      chunkData: fullB64.slice(chunkIndex * safeChunkSize, (chunkIndex + 1) * safeChunkSize)
+    }, 200);
+  }
+
+  if (fullB64.length > SERVER_INCOMING_CHUNK_LIMIT) {
+    return jsonResponse({
+      ok: true,
+      unitId,
+      id: fileRecord.id,
+      fileName: fileRecord.fileName,
+      mimeType: fileRecord.mimeType,
+      fileKind: fileRecord.fileKind,
+      chunked: true,
+      chunkSize: safeChunkSize,
+      totalChunks: Math.ceil(fullB64.length / safeChunkSize),
+      totalSizeChars: fullB64.length
+    }, 200);
+  }
+
   return jsonResponse({
     ok: true,
     unitId,
@@ -1490,7 +1769,12 @@ async function handleSyncIncomingDrive(user, unitId, body, wsStore, env, fetchIm
     return jsonResponse({ ok: false, error: 'Catatan Surat Masuk tidak ditemukan.' }, 404);
   }
 
-  let fileBase64 = String(body.fileBase64 || '').trim();
+  let fileBase64 = '';
+  try {
+    fileBase64 = await resolveIncomingBase64FromBodyOrChunks(unitId, body, wsStore);
+  } catch (chunkErr) {
+    return jsonResponse({ ok: false, error: chunkErr?.message || 'Gagal menggabungkan bagian berkas.' }, 400);
+  }
   let fileName = target.fileName;
   let mimeType = target.mimeType;
 
@@ -1505,6 +1789,9 @@ async function handleSyncIncomingDrive(user, unitId, body, wsStore, env, fetchIm
   if (!fileBase64) {
     return jsonResponse({ ok: false, error: 'Berkas biner Surat Masuk tidak tersedia untuk diunggah ulang ke Drive.' }, 404);
   }
+  if (fileBase64.length > SERVER_MAX_INCOMING_BASE64_LEN) {
+    return jsonResponse({ ok: false, error: 'Ukuran berkas melebihi batas maksimal 10 MB.' }, 400);
+  }
 
   const gasRes = await callGasBridge(wsStore, env, 'archive_incoming', {
     unitId,
@@ -1516,19 +1803,30 @@ async function handleSyncIncomingDrive(user, unitId, body, wsStore, env, fetchIm
     actorUsername: user.username
   }, fetchImpl);
 
-  const driveFileId = String(gasRes?.data?.driveFileId || gasRes?.data?.fileId || '').trim();
-  const driveUrl = String(gasRes?.data?.driveUrl || gasRes?.data?.fileUrl || gasRes?.data?.webViewLink || gasRes?.data?.url || '').trim();
-  const driveDownloadUrl = String(gasRes?.data?.driveDownloadUrl || gasRes?.data?.downloadUrl || '').trim();
-  const needGasUpdate = /aksi tidak dikenali|unknown action|not recognized|unsupported action/i.test(String(gasRes?.error || ''))
-    || (gasRes.ok && !driveFileId && !driveUrl);
+  const {
+    driveFileId,
+    driveUrl,
+    driveDownloadUrl,
+    needGasUpdate,
+    driveQuotaExceeded,
+    errStr
+  } = detectGasDriveErrorFlags(gasRes);
 
   if (!gasRes.ok || (!driveFileId && !driveUrl)) {
     const errMsg = needGasUpdate
       ? 'Google Apps Script (Code.gs) belum mendukung archive_incoming. Salin handler archive_incoming ke script.google.com lalu Deploy Versi Baru.'
+      : driveQuotaExceeded
+      ? `Kuota Google Drive Apps Script sedang terbatas (${errStr || 'Limit Exceeded: Drive'}). File tetap aman di Server Cloud — coba Kirim ke Drive lagi setelah beberapa saat atau perbarui Script Drive hemat kuota.`
       : (gasRes.error || 'Google Drive Bridge belum mengembalikan ID file untuk archive_incoming.');
     const updatedErrList = list.map(i => (i.id === id ? { ...i, driveSynced: false, driveError: errMsg } : i));
     await setUnitBlob(wsStore, unitId, BLOB_KEYS.INCOMING_LIST, updatedErrList);
-    return jsonResponse({ ok: false, needGasUpdate, error: errMsg, item: updatedErrList.find(i => i.id === id) }, 502);
+    return jsonResponse({
+      ok: false,
+      needGasUpdate,
+      driveQuotaExceeded,
+      error: errMsg,
+      item: updatedErrList.find(i => i.id === id)
+    }, driveQuotaExceeded ? 429 : 502);
   }
 
   const updatedItem = {
@@ -1664,7 +1962,8 @@ export async function handleWorkspaceRequest(req, options = {}) {
       }, 200);
     }
     if (action === 'bootstrap') {
-      return handleBootstrap(user, unitId, wsStore, env);
+      const explicitUnitParam = url.searchParams.get('unit') || url.searchParams.get('unitId') || '';
+      return handleBootstrap(user, unitId, wsStore, env, { explicitUnit: explicitUnitParam });
     }
     if (action === 'poll_updates') {
       return handlePollUpdates(user, unitId, url, wsStore, env);
@@ -1722,6 +2021,8 @@ export async function handleWorkspaceRequest(req, options = {}) {
         return handleConfigureDrive(user, body, wsStore, env, fetchImpl);
       case 'sync_drive':
         return handleSyncDrive(user, unitId, body, wsStore, env, fetchImpl);
+      case 'upload_incoming_chunk':
+        return handleUploadIncomingChunk(user, unitId, body, wsStore);
       case 'record_incoming':
         return handleRecordIncoming(user, unitId, body, wsStore, env, fetchImpl);
       case 'sync_incoming_drive':

@@ -1,8 +1,10 @@
 /**
- * Google Apps Script Backend Bridge — AI DocBuilder SMKS IT Al-Hawari
- * Mengelola penyimpanan file .docx, arsip kop, dan Google Sheet master otomatis
- * di Google Drive (tuancraf1@gmail.com) atas permintaan terautentikasi dari Netlify Functions.
+ * Google Apps Script Backend Bridge — AI DocBuilder Al-Hawari
+ * Mengelola penyimpanan file .docx, arsip Surat Masuk, arsip kop, dan Google Sheet master
+ * di Google Drive (tuancraf1@gmail.com) dengan cache ID folder & eksekusi hemat kuota DriveApp.
  */
+
+var BRIDGE_VERSION = '2026.11.28-quota-safe';
 
 var DEFAULT_FOLDER_IDS = {
   ROOT: '19nFdoJ4VOEgFmUe_heAFxoFEt-9U9Crw',
@@ -18,6 +20,32 @@ var MONTH_NAMES_ID = [
   '09_September', '10_Oktober', '11_November', '12_Desember'
 ];
 
+var SHEET_SPECS = {
+  Surat_Keluar: [
+    'ID', 'Tahun', 'No Urut', 'Kode Jenis', 'Nomor Surat',
+    'Judul Surat', 'Perihal', 'Penerima / Atas Nama', 'Tanggal Surat',
+    'Peran Penandatangan', 'Nama Penandatangan', 'Status QR', 'ID Verifikasi',
+    'Dicatat Oleh', 'Waktu Catat', 'Drive File ID', 'Drive Link'
+  ],
+  Gudang_Surat: [
+    'ID', 'Judul', 'Nomor Contoh', 'Kategori', 'Perihal',
+    'Acuan AI', 'Diperbarui', 'Drive File ID', 'Drive Link'
+  ],
+  Log_Verifikasi: [
+    'Waktu', 'Aksi', 'ID Verifikasi', 'Nomor Surat', 'Judul',
+    'Status', 'Peran Sah', 'Oleh Akun', 'Keterangan'
+  ],
+  Kop_Galeri: [
+    'ID', 'Nama Kop', 'Kategori', 'Drive Image ID', 'Drive Image Link', 'Diperbarui'
+  ],
+  Surat_Masuk: [
+    'ID', 'Tahun', 'No Urut', 'Kode Surat', 'Nama / Judul Surat',
+    'Nomor Asli', 'Asal / Pengirim', 'Tanggal Surat', 'Kategori',
+    'Jenis Berkas', 'Nama File', 'Ukuran (Bytes)', 'Catatan',
+    'Dicatat Oleh', 'Waktu Terima', 'Drive File ID', 'Drive Link'
+  ]
+};
+
 function jsonOut(payload) {
   return ContentService
     .createTextOutput(JSON.stringify(payload))
@@ -27,6 +55,14 @@ function jsonOut(payload) {
 function getScriptProp(key, fallback) {
   var val = PropertiesService.getScriptProperties().getProperty(key);
   return val ? String(val).trim() : (fallback || '');
+}
+
+function driveFolderUrlFromId(id) {
+  return id ? ('https://drive.google.com/drive/folders/' + id) : '';
+}
+
+function driveFileUrlFromId(id) {
+  return id ? ('https://drive.google.com/file/d/' + id + '/view') : '';
 }
 
 /**
@@ -47,63 +83,130 @@ function getOrCreateFolderByName(parentFolder, folderName) {
   return parentFolder.createFolder(folderName);
 }
 
-function resolveFolderByIdOrName(propId, defaultId, parentFolder, fallbackName) {
-  var candidates = [propId, defaultId];
-  for (var i = 0; i < candidates.length; i++) {
-    if (candidates[i]) {
-      try {
-        var f = DriveApp.getFolderById(candidates[i]);
-        if (f && !f.isTrashed()) return f;
-      } catch (e) {}
-    }
+/**
+ * Mengambil folder secara hemat kuota dengan menyimpan ID hasilnya ke PropertiesService & CacheService
+ * agar request berikutnya cukup 1x getFolderById tanpa pencarian berulang.
+ */
+function resolveCachedFolder(props, propKey, defaultId, parentResolverFn, fallbackName, verifyNotTrashed) {
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) {}
+  var propVal = props.getProperty(propKey);
+  var cacheVal = cache ? cache.get('PROP_' + propKey) : '';
+  var candidateId = String(cacheVal || propVal || defaultId || '').trim();
+
+  if (candidateId) {
+    try {
+      var f = DriveApp.getFolderById(candidateId);
+      if (f && (!verifyNotTrashed || !f.isTrashed())) {
+        if (!propVal) props.setProperty(propKey, candidateId);
+        if (cache && !cacheVal) cache.put('PROP_' + propKey, candidateId, 21600);
+        return f;
+      }
+    } catch (e) {}
   }
-  if (parentFolder && fallbackName) {
-    return getOrCreateFolderByName(parentFolder, fallbackName);
-  }
-  return DriveApp.getRootFolder();
+
+  var parent = typeof parentResolverFn === 'function' ? parentResolverFn() : DriveApp.getRootFolder();
+  var resolved = fallbackName ? getOrCreateFolderByName(parent, fallbackName) : DriveApp.getRootFolder();
+  var resolvedId = resolved.getId();
+  props.setProperty(propKey, resolvedId);
+  if (cache) cache.put('PROP_' + propKey, resolvedId, 21600);
+  return resolved;
 }
 
-function ensureDriveStructureAndSheet() {
-  var props = PropertiesService.getScriptProperties();
-  var rootFolder = resolveFolderByIdOrName(
-    props.getProperty('DRIVE_ROOT_FOLDER_ID'),
+function getRootFolderFast(props, verifyNotTrashed) {
+  return resolveCachedFolder(
+    props,
+    'DRIVE_ROOT_FOLDER_ID',
     DEFAULT_FOLDER_IDS.ROOT,
-    DriveApp.getRootFolder(),
-    'Persuratan SMKS IT Al-Hawari'
+    null,
+    'Persuratan SMKS IT Al-Hawari',
+    verifyNotTrashed
   );
-  props.setProperty('DRIVE_ROOT_FOLDER_ID', rootFolder.getId());
+}
 
-  var dbFolder = resolveFolderByIdOrName(
-    props.getProperty('DRIVE_DB_FOLDER_ID'),
-    DEFAULT_FOLDER_IDS.DATABASE,
-    rootFolder,
-    '00_Database_Persuratan'
+function getSubFolderFast(props, propKey, defaultId, folderName, verifyNotTrashed) {
+  return resolveCachedFolder(
+    props,
+    propKey,
+    defaultId,
+    function () { return getRootFolderFast(props, verifyNotTrashed); },
+    folderName,
+    verifyNotTrashed
   );
-  var outFolder = resolveFolderByIdOrName(
-    props.getProperty('DRIVE_OUTGOING_FOLDER_ID'),
-    DEFAULT_FOLDER_IDS.SURAT_KELUAR,
-    rootFolder,
-    '01_Surat_Keluar'
-  );
-  var vaultFolder = resolveFolderByIdOrName(
-    props.getProperty('DRIVE_VAULT_FOLDER_ID'),
-    DEFAULT_FOLDER_IDS.GUDANG_SURAT,
-    rootFolder,
-    '02_Gudang_Surat_Template'
-  );
-  var kopFolder = resolveFolderByIdOrName(
-    props.getProperty('DRIVE_KOP_FOLDER_ID'),
-    DEFAULT_FOLDER_IDS.KOP_LOGO,
-    rootFolder,
-    '03_Kop_dan_Logo'
-  );
-  var incomingFolder = resolveFolderByIdOrName(
-    props.getProperty('DRIVE_INCOMING_FOLDER_ID'),
-    '',
-    rootFolder,
-    '04_Surat_Masuk'
-  );
+}
 
+function resolveCachedChildFolder(props, parentFolder, parentId, childName) {
+  var safeName = String(childName || '').replace(/[^a-zA-Z0-9_]/g, '_');
+  var cacheKey = 'FLD_' + parentId + '_' + safeName;
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) {}
+
+  var cachedId = (cache && cache.get(cacheKey)) || props.getProperty(cacheKey) || '';
+  if (cachedId) {
+    try {
+      var existing = DriveApp.getFolderById(cachedId);
+      if (existing) {
+        if (cache) cache.put(cacheKey, cachedId, 21600);
+        return { folder: existing, id: cachedId };
+      }
+    } catch (e) {}
+  }
+
+  var child = getOrCreateFolderByName(parentFolder, childName);
+  var childId = child.getId();
+  try { props.setProperty(cacheKey, childId); } catch (e) {}
+  if (cache) cache.put(cacheKey, childId, 21600);
+  return { folder: child, id: childId };
+}
+
+function resolveOutgoingMonthFolder(parentFolder, parentFolderId, yearVal, dateIsoOrText, props) {
+  var y = String(yearVal || new Date().getFullYear()).replace(/[^0-9]/g, '').slice(0, 4) || String(new Date().getFullYear());
+  var mIdx = new Date().getMonth();
+  if (dateIsoOrText) {
+    var d = new Date(dateIsoOrText);
+    if (!isNaN(d.getTime())) mIdx = d.getMonth();
+  }
+  var monthName = MONTH_NAMES_ID[mIdx] || MONTH_NAMES_ID[0];
+
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) {}
+  var directKey = 'YM_' + parentFolderId + '_' + y + '_' + monthName;
+  var directId = (cache && cache.get(directKey)) || props.getProperty(directKey) || '';
+  if (directId) {
+    try {
+      var directFolder = DriveApp.getFolderById(directId);
+      if (directFolder) {
+        if (cache) cache.put(directKey, directId, 21600);
+        return { folder: directFolder, id: directId, url: driveFolderUrlFromId(directId) };
+      }
+    } catch (e) {}
+  }
+
+  var yearRes = resolveCachedChildFolder(props, parentFolder, parentFolderId, y);
+  var monthRes = resolveCachedChildFolder(props, yearRes.folder, yearRes.id, monthName);
+  try { props.setProperty(directKey, monthRes.id); } catch (e) {}
+  if (cache) cache.put(directKey, monthRes.id, 21600);
+  return { folder: monthRes.folder, id: monthRes.id, url: driveFolderUrlFromId(monthRes.id) };
+}
+
+function ensureSingleSheetTab(ss, name) {
+  var headers = SHEET_SPECS[name];
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  if (headers && sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length)
+      .setFontWeight('bold')
+      .setBackground('#156c3b')
+      .setFontColor('#ffffff');
+  }
+  return sheet;
+}
+
+function getSpreadsheetFast(props) {
   var sheetId = props.getProperty('MASTER_SHEET_ID');
   var ss = null;
   if (sheetId) {
@@ -114,28 +217,53 @@ function ensureDriveStructureAndSheet() {
     }
   }
   if (!ss) {
+    var dbFolder = getSubFolderFast(props, 'DRIVE_DB_FOLDER_ID', DEFAULT_FOLDER_IDS.DATABASE, '00_Database_Persuratan', false);
     var existingSheets = dbFolder.getFilesByName('DB_Persuratan_SMKS_IT_AlHawari');
     if (existingSheets.hasNext()) {
       ss = SpreadsheetApp.openById(existingSheets.next().getId());
     } else {
       ss = SpreadsheetApp.create('DB_Persuratan_SMKS_IT_AlHawari');
-      var ssFile = DriveApp.getFileById(ss.getId());
-      ssFile.moveTo(dbFolder);
+      DriveApp.getFileById(ss.getId()).moveTo(dbFolder);
     }
     props.setProperty('MASTER_SHEET_ID', ss.getId());
   }
+  return ss;
+}
 
+function ensureSheetTabs(ss) {
+  var names = Object.keys(SHEET_SPECS);
+  for (var i = 0; i < names.length; i++) {
+    ensureSingleSheetTab(ss, names[i]);
+  }
+  var defaultSheet = ss.getSheetByName('Sheet1');
+  if (defaultSheet && ss.getSheets().length > 1 && defaultSheet.getLastRow() <= 1) {
+    try { ss.deleteSheet(defaultSheet); } catch (e) {}
+  }
+}
+
+function ensureDriveStructureAndSheet() {
+  var props = PropertiesService.getScriptProperties();
+  var rootFolder = getRootFolderFast(props, true);
+  var dbFolder = getSubFolderFast(props, 'DRIVE_DB_FOLDER_ID', DEFAULT_FOLDER_IDS.DATABASE, '00_Database_Persuratan', true);
+  var outFolder = getSubFolderFast(props, 'DRIVE_OUTGOING_FOLDER_ID', DEFAULT_FOLDER_IDS.SURAT_KELUAR, '01_Surat_Keluar', true);
+  var vaultFolder = getSubFolderFast(props, 'DRIVE_VAULT_FOLDER_ID', DEFAULT_FOLDER_IDS.GUDANG_SURAT, '02_Gudang_Surat_Template', true);
+  var kopFolder = getSubFolderFast(props, 'DRIVE_KOP_FOLDER_ID', DEFAULT_FOLDER_IDS.KOP_LOGO, '03_Kop_dan_Logo', true);
+  var incomingFolder = getSubFolderFast(props, 'DRIVE_INCOMING_FOLDER_ID', '', '04_Surat_Masuk', true);
+
+  var ss = getSpreadsheetFast(props);
   ensureSheetTabs(ss);
 
+  var rootId = rootFolder.getId();
+  var sheetId = ss.getId();
   return {
-    rootFolderId: rootFolder.getId(),
-    rootFolderUrl: rootFolder.getUrl(),
+    rootFolderId: rootId,
+    rootFolderUrl: driveFolderUrlFromId(rootId),
     dbFolderId: dbFolder.getId(),
     outgoingFolderId: outFolder.getId(),
     vaultFolderId: vaultFolder.getId(),
     kopFolderId: kopFolder.getId(),
     incomingFolderId: incomingFolder.getId(),
-    sheetId: ss.getId(),
+    sheetId: sheetId,
     sheetUrl: ss.getUrl(),
     rootFolder: rootFolder,
     dbFolder: dbFolder,
@@ -145,70 +273,6 @@ function ensureDriveStructureAndSheet() {
     incomingFolder: incomingFolder,
     spreadsheet: ss
   };
-}
-
-function ensureSheetTabs(ss) {
-  var specs = [
-    {
-      name: 'Surat_Keluar',
-      headers: [
-        'ID', 'Tahun', 'No Urut', 'Kode Jenis', 'Nomor Surat',
-        'Judul Surat', 'Perihal', 'Penerima / Atas Nama', 'Tanggal Surat',
-        'Peran Penandatangan', 'Nama Penandatangan', 'Status QR', 'ID Verifikasi',
-        'Dicatat Oleh', 'Waktu Catat', 'Drive File ID', 'Drive Link'
-      ]
-    },
-    {
-      name: 'Gudang_Surat',
-      headers: [
-        'ID', 'Judul', 'Nomor Contoh', 'Kategori', 'Perihal',
-        'Acuan AI', 'Diperbarui', 'Drive File ID', 'Drive Link'
-      ]
-    },
-    {
-      name: 'Log_Verifikasi',
-      headers: [
-        'Waktu', 'Aksi', 'ID Verifikasi', 'Nomor Surat', 'Judul',
-        'Status', 'Peran Sah', 'Oleh Akun', 'Keterangan'
-      ]
-    },
-    {
-      name: 'Kop_Galeri',
-      headers: [
-        'ID', 'Nama Kop', 'Kategori', 'Drive Image ID', 'Drive Image Link', 'Diperbarui'
-      ]
-    },
-    {
-      name: 'Surat_Masuk',
-      headers: [
-        'ID', 'Tahun', 'No Urut', 'Kode Surat', 'Nama / Judul Surat',
-        'Nomor Asli', 'Asal / Pengirim', 'Tanggal Surat', 'Kategori',
-        'Jenis Berkas', 'Nama File', 'Ukuran (Bytes)', 'Catatan',
-        'Dicatat Oleh', 'Waktu Terima', 'Drive File ID', 'Drive Link'
-      ]
-    }
-  ];
-
-  for (var i = 0; i < specs.length; i++) {
-    var spec = specs[i];
-    var sheet = ss.getSheetByName(spec.name);
-    if (!sheet) {
-      sheet = ss.insertSheet(spec.name);
-    }
-    if (sheet.getLastRow() === 0) {
-      sheet.getRange(1, 1, 1, spec.headers.length).setValues([spec.headers]);
-      sheet.setFrozenRows(1);
-      sheet.getRange(1, 1, 1, spec.headers.length)
-        .setFontWeight('bold')
-        .setBackground('#156c3b')
-        .setFontColor('#ffffff');
-    }
-  }
-
-  var defaultSheet = ss.getSheetByName('Sheet1');
-  if (defaultSheet && ss.getSheets().length > 1 && defaultSheet.getLastRow() <= 1) {
-    try { ss.deleteSheet(defaultSheet); } catch (e) {}
-  }
 }
 
 function upsertSheetRow(sheet, idValue, rowArray) {
@@ -226,32 +290,26 @@ function upsertSheetRow(sheet, idValue, rowArray) {
 }
 
 function upsertDriveFile(folder, fileName, bytesOrText, mimeType, existingFileId) {
-  var blob = typeof bytesOrText === 'string'
-    ? Utilities.newBlob(bytesOrText, mimeType, fileName)
-    : Utilities.newBlob(bytesOrText, mimeType, fileName);
+  var blob = Utilities.newBlob(bytesOrText, mimeType, fileName);
 
   if (existingFileId) {
     try {
-      var oldFile = DriveApp.getFileById(existingFileId);
-      if (oldFile && !oldFile.isTrashed()) {
-        oldFile.setName(fileName);
-        oldFile.setTrashed(true);
-      }
+      DriveApp.getFileById(existingFileId).setTrashed(true);
     } catch (e) {}
-  }
-
-  var existing = folder.getFilesByName(fileName);
-  while (existing.hasNext()) {
-    var f = existing.next();
-    try { f.setTrashed(true); } catch (e) {}
+  } else {
+    var existing = folder.getFilesByName(fileName);
+    while (existing.hasNext()) {
+      try { existing.next().setTrashed(true); } catch (e) {}
+    }
   }
 
   var created = folder.createFile(blob);
+  var fileId = created.getId();
   return {
-    id: created.getId(),
-    name: created.getName(),
-    url: created.getUrl(),
-    downloadUrl: 'https://drive.google.com/uc?export=download&id=' + created.getId()
+    id: fileId,
+    name: fileName,
+    url: driveFileUrlFromId(fileId),
+    downloadUrl: 'https://drive.google.com/uc?export=download&id=' + fileId
   };
 }
 
@@ -264,24 +322,12 @@ function sanitizeFileSlug(value, fallback) {
   return cleaned || 'dokumen';
 }
 
-function resolveOutgoingMonthFolder(outRootFolder, yearVal, dateIsoOrText) {
-  var y = String(yearVal || new Date().getFullYear()).replace(/[^0-9]/g, '').slice(0, 4) || String(new Date().getFullYear());
-  var yearFolder = getOrCreateFolderByName(outRootFolder, y);
-
-  var mIdx = new Date().getMonth();
-  if (dateIsoOrText) {
-    var d = new Date(dateIsoOrText);
-    if (!isNaN(d.getTime())) mIdx = d.getMonth();
-  }
-  var monthName = MONTH_NAMES_ID[mIdx] || MONTH_NAMES_ID[0];
-  return getOrCreateFolderByName(yearFolder, monthName);
-}
-
 function doGet(e) {
   var secretConfigured = Boolean(getScriptProp('GAS_WEBHOOK_SECRET', ''));
   return jsonOut({
     ok: true,
     service: 'AI DocBuilder SMKS IT Al-Hawari — Drive Backend',
+    version: BRIDGE_VERSION,
     secretConfigured: secretConfigured,
     timestamp: new Date().toISOString()
   });
@@ -313,6 +359,7 @@ function doPost(e) {
       return jsonOut({
         ok: true,
         action: 'initialize_bridge',
+        version: BRIDGE_VERSION,
         rootFolderId: initCtx.rootFolderId,
         rootFolderUrl: initCtx.rootFolderUrl,
         sheetId: initCtx.sheetId,
@@ -326,12 +373,12 @@ function doPost(e) {
       return jsonOut({ ok: false, status: 403, error: 'Unauthorized: secret bridge Google Drive tidak cocok.' });
     }
 
-    var ctx = ensureDriveStructureAndSheet();
-
     if (action === 'ping' || action === 'setup') {
+      var ctx = ensureDriveStructureAndSheet();
       return jsonOut({
         ok: true,
         action: action,
+        version: BRIDGE_VERSION,
         rootFolderId: ctx.rootFolderId,
         rootFolderUrl: ctx.rootFolderUrl,
         sheetId: ctx.sheetId,
@@ -340,9 +387,55 @@ function doPost(e) {
       });
     }
 
+    if (action === 'delete_incoming') {
+      if (body.driveFileId) {
+        try { DriveApp.getFileById(String(body.driveFileId)).setTrashed(true); } catch (delErr) {}
+      }
+      return jsonOut({ ok: true, syncedAt: new Date().toISOString() });
+    }
+
+    if (action === 'update_outgoing_status') {
+      var ssSt = getSpreadsheetFast(props);
+      var upd = body.item || {};
+      var sheetSt = ensureSingleSheetTab(ssSt, 'Surat_Keluar');
+      upsertSheetRow(sheetSt, upd.id || upd.verificationId, [
+        String(upd.id || ''),
+        String(upd.year || ''),
+        Number(upd.sequenceNumber || 0),
+        String(upd.typeCode || 'DINAS'),
+        String(upd.nomorSurat || '-'),
+        String(upd.title || '-'),
+        String(upd.perihal || '-'),
+        String(upd.recipientName || '-'),
+        String(upd.tanggalSurat || '-'),
+        String(upd.signerRole || 'kepala_sekolah'),
+        String(upd.signerName || '-'),
+        String(upd.verificationStatus || 'unverified').toUpperCase(),
+        String(upd.verificationId || '-'),
+        String(upd.recordedBy || '-'),
+        String(upd.recordedAt || ''),
+        String(upd.driveDocxFileId || upd.driveJsonFileId || ''),
+        String(upd.driveDocxUrl || upd.driveJsonUrl || '')
+      ]);
+      var logSt = ensureSingleSheetTab(ssSt, 'Log_Verifikasi');
+      logSt.appendRow([
+        new Date().toISOString(),
+        String(body.statusAction || 'UBAH_STATUS'),
+        String(upd.verificationId || ''),
+        String(upd.nomorSurat || '-'),
+        String(upd.title || '-'),
+        String(upd.verificationStatus || '').toUpperCase(),
+        String(upd.signerRole || ''),
+        String(body.actorUsername || '-'),
+        String(upd.revokedReason || body.note || '')
+      ]);
+      return jsonOut({ ok: true, sheetUrl: ssSt.getUrl(), syncedAt: new Date().toISOString() });
+    }
+
     if (action === 'archive_outgoing') {
       var item = body.item || {};
-      var targetFolder = resolveOutgoingMonthFolder(ctx.outFolder, item.year, item.recordedAt || item.authorizedAt);
+      var outRoot = getSubFolderFast(props, 'DRIVE_OUTGOING_FOLDER_ID', DEFAULT_FOLDER_IDS.SURAT_KELUAR, '01_Surat_Keluar', false);
+      var outTarget = resolveOutgoingMonthFolder(outRoot, outRoot.getId(), item.year, item.recordedAt || item.authorizedAt, props);
       var seqPad = String(item.sequenceNumber || 0);
       while (seqPad.length < 3) seqPad = '0' + seqPad;
       var baseSlug = seqPad + '_' + sanitizeFileSlug(item.typeCode || 'SURAT', 'SURAT') + '_' + sanitizeFileSlug(item.recipientName || item.title, 'Dokumen');
@@ -351,7 +444,7 @@ function doPost(e) {
       if (body.docxBase64) {
         var docxBytes = Utilities.base64Decode(String(body.docxBase64));
         docxResult = upsertDriveFile(
-          targetFolder,
+          outTarget.folder,
           baseSlug + '.docx',
           docxBytes,
           'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -362,14 +455,15 @@ function doPost(e) {
       var snapshotCopy = JSON.parse(JSON.stringify(item));
       delete snapshotCopy.manageToken;
       var jsonResult = upsertDriveFile(
-        targetFolder,
+        outTarget.folder,
         baseSlug + '.json',
         JSON.stringify(snapshotCopy, null, 2),
         'application/json',
         item.driveJsonFileId || ''
       );
 
-      var sheetOut = ctx.spreadsheet.getSheetByName('Surat_Keluar');
+      var ssOut = getSpreadsheetFast(props);
+      var sheetOut = ensureSingleSheetTab(ssOut, 'Surat_Keluar');
       upsertSheetRow(sheetOut, item.id || baseSlug, [
         String(item.id || ''),
         String(item.year || ''),
@@ -391,7 +485,7 @@ function doPost(e) {
       ]);
 
       if (item.verificationId) {
-        var logSheet = ctx.spreadsheet.getSheetByName('Log_Verifikasi');
+        var logSheet = ensureSingleSheetTab(ssOut, 'Log_Verifikasi');
         logSheet.appendRow([
           new Date().toISOString(),
           'CATAT / ARSIP',
@@ -411,57 +505,21 @@ function doPost(e) {
         driveDocxUrl: docxResult ? docxResult.url : (item.driveDocxUrl || ''),
         driveJsonFileId: jsonResult.id,
         driveJsonUrl: jsonResult.url,
-        driveFolderUrl: targetFolder.getUrl(),
-        sheetUrl: ctx.sheetUrl,
+        driveFolderUrl: outTarget.url,
+        sheetUrl: ssOut.getUrl(),
         syncedAt: new Date().toISOString()
       });
     }
 
-    if (action === 'update_outgoing_status') {
-      var upd = body.item || {};
-      var sheetSt = ctx.spreadsheet.getSheetByName('Surat_Keluar');
-      upsertSheetRow(sheetSt, upd.id || upd.verificationId, [
-        String(upd.id || ''),
-        String(upd.year || ''),
-        Number(upd.sequenceNumber || 0),
-        String(upd.typeCode || 'DINAS'),
-        String(upd.nomorSurat || '-'),
-        String(upd.title || '-'),
-        String(upd.perihal || '-'),
-        String(upd.recipientName || '-'),
-        String(upd.tanggalSurat || '-'),
-        String(upd.signerRole || 'kepala_sekolah'),
-        String(upd.signerName || '-'),
-        String(upd.verificationStatus || 'unverified').toUpperCase(),
-        String(upd.verificationId || '-'),
-        String(upd.recordedBy || '-'),
-        String(upd.recordedAt || ''),
-        String(upd.driveDocxFileId || upd.driveJsonFileId || ''),
-        String(upd.driveDocxUrl || upd.driveJsonUrl || '')
-      ]);
-      var logSt = ctx.spreadsheet.getSheetByName('Log_Verifikasi');
-      logSt.appendRow([
-        new Date().toISOString(),
-        String(body.statusAction || 'UBAH_STATUS'),
-        String(upd.verificationId || ''),
-        String(upd.nomorSurat || '-'),
-        String(upd.title || '-'),
-        String(upd.verificationStatus || '').toUpperCase(),
-        String(upd.signerRole || ''),
-        String(body.actorUsername || '-'),
-        String(upd.revokedReason || body.note || '')
-      ]);
-      return jsonOut({ ok: true, sheetUrl: ctx.sheetUrl, syncedAt: new Date().toISOString() });
-    }
-
     if (action === 'archive_vault') {
       var vItem = body.item || {};
+      var vaultFolder = getSubFolderFast(props, 'DRIVE_VAULT_FOLDER_ID', DEFAULT_FOLDER_IDS.GUDANG_SURAT, '02_Gudang_Surat_Template', false);
       var vSlug = sanitizeFileSlug(vItem.title || vItem.id, 'Template_Surat') + '_' + String(vItem.id || '').slice(-6);
       var vDocxRes = null;
       if (body.docxBase64) {
         var vBytes = Utilities.base64Decode(String(body.docxBase64));
         vDocxRes = upsertDriveFile(
-          ctx.vaultFolder,
+          vaultFolder,
           vSlug + '.docx',
           vBytes,
           'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -469,21 +527,22 @@ function doPost(e) {
         );
       }
       var vJsonRes = upsertDriveFile(
-        ctx.vaultFolder,
+        vaultFolder,
         vSlug + '.json',
         JSON.stringify(vItem, null, 2),
         'application/json',
-        vItem.driveJsonFileId || ''
+        ''
       );
-      var sheetVault = ctx.spreadsheet.getSheetByName('Gudang_Surat');
+      var ssVault = getSpreadsheetFast(props);
+      var sheetVault = ensureSingleSheetTab(ssVault, 'Gudang_Surat');
       upsertSheetRow(sheetVault, vItem.id || vSlug, [
         String(vItem.id || ''),
-        String(vItem.title || '-'),
+        String(vItem.title || 'Template'),
         String(vItem.nomorSurat || '-'),
-        String(vItem.category || 'Surat Dinas'),
+        String(vItem.category || 'Lainnya'),
         String(vItem.perihal || '-'),
-        vItem.isAiReference ? 'YA' : 'TIDAK',
-        String(vItem.updatedAt || new Date().toISOString()),
+        vItem.isAiReference !== false ? 'AKTIF' : 'NONAKTIF',
+        new Date().toISOString(),
         vDocxRes ? vDocxRes.id : vJsonRes.id,
         vDocxRes ? vDocxRes.url : vJsonRes.url
       ]);
@@ -491,8 +550,6 @@ function doPost(e) {
         ok: true,
         driveFileId: vDocxRes ? vDocxRes.id : vJsonRes.id,
         driveUrl: vDocxRes ? vDocxRes.url : vJsonRes.url,
-        driveJsonFileId: vJsonRes.id,
-        sheetUrl: ctx.sheetUrl,
         syncedAt: new Date().toISOString()
       });
     }
@@ -501,19 +558,21 @@ function doPost(e) {
       var kop = body.item || {};
       var kopRes = null;
       if (kop.dataUrl && String(kop.dataUrl).indexOf('base64,') !== -1) {
+        var kopFolder = getSubFolderFast(props, 'DRIVE_KOP_FOLDER_ID', DEFAULT_FOLDER_IDS.KOP_LOGO, '03_Kop_dan_Logo', false);
         var parts = String(kop.dataUrl).split('base64,');
         var mimeMatch = parts[0].match(/data:([^;]+);/);
         var mime = mimeMatch ? mimeMatch[1] : 'image/png';
         var ext = mime.indexOf('jpeg') !== -1 || mime.indexOf('jpg') !== -1 ? '.jpg' : '.png';
         var kBytes = Utilities.base64Decode(parts[1]);
         kopRes = upsertDriveFile(
-          ctx.kopFolder,
+          kopFolder,
           sanitizeFileSlug(kop.name || kop.id, 'kop_surat') + ext,
           kBytes,
           mime,
           kop.driveFileId || ''
         );
-        var sheetKop = ctx.spreadsheet.getSheetByName('Kop_Galeri');
+        var ssKop = getSpreadsheetFast(props);
+        var sheetKop = ensureSingleSheetTab(ssKop, 'Kop_Galeri');
         upsertSheetRow(sheetKop, kop.id || kop.name, [
           String(kop.id || ''),
           String(kop.name || 'Kop Surat'),
@@ -533,26 +592,29 @@ function doPost(e) {
 
     if (action === 'backup_snapshot') {
       var snapshotPayload = body.snapshot || {};
+      var dbFolder = getSubFolderFast(props, 'DRIVE_DB_FOLDER_ID', DEFAULT_FOLDER_IDS.DATABASE, '00_Database_Persuratan', false);
       var backupRes = upsertDriveFile(
-        ctx.dbFolder,
+        dbFolder,
         'workspace_backup_latest.json',
         JSON.stringify(snapshotPayload, null, 2),
         'application/json',
         ''
       );
+      var ssBk = getSpreadsheetFast(props);
       return jsonOut({
         ok: true,
         backupFileId: backupRes.id,
         backupFileUrl: backupRes.url,
-        rootFolderUrl: ctx.rootFolderUrl,
-        sheetUrl: ctx.sheetUrl,
+        rootFolderUrl: driveFolderUrlFromId(getScriptProp('DRIVE_ROOT_FOLDER_ID', DEFAULT_FOLDER_IDS.ROOT)),
+        sheetUrl: ssBk.getUrl(),
         syncedAt: new Date().toISOString()
       });
     }
 
     if (action === 'archive_incoming') {
       var inItem = body.item || {};
-      var inFolder = resolveOutgoingMonthFolder(ctx.incomingFolder, inItem.year, inItem.receivedAt || inItem.createdAt);
+      var incomingFolder = getSubFolderFast(props, 'DRIVE_INCOMING_FOLDER_ID', '', '04_Surat_Masuk', false);
+      var inTarget = resolveOutgoingMonthFolder(incomingFolder, incomingFolder.getId(), inItem.year, inItem.receivedAt || inItem.createdAt, props);
       var inMime = String(body.mimeType || inItem.mimeType || 'application/octet-stream');
       var kodeSlug = sanitizeFileSlug(inItem.kodeSurat || 'SM', 'SM');
       var namaSlug = sanitizeFileSlug(inItem.namaSurat || 'Surat_Masuk', 'Surat_Masuk');
@@ -562,56 +624,52 @@ function doPost(e) {
       var inFileName = kodeSlug + '_' + namaSlug + ext;
 
       var inBytes = Utilities.base64Decode(String(body.fileBase64 || ''));
-      var inRes = upsertDriveFile(inFolder, inFileName, inBytes, inMime, inItem.driveFileId || '');
-      try {
-        DriveApp.getFileById(inRes.id).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      } catch (shareErr) {}
+      var inRes = upsertDriveFile(inTarget.folder, inFileName, inBytes, inMime, inItem.driveFileId || '');
 
-      var sheetIn = ctx.spreadsheet.getSheetByName('Surat_Masuk');
-      if (sheetIn) {
-        upsertSheetRow(sheetIn, inItem.id || inFileName, [
-          String(inItem.id || ''),
-          String(inItem.year || ''),
-          Number(inItem.sequenceNumber || 0),
-          String(inItem.kodeSurat || '-'),
-          String(inItem.namaSurat || '-'),
-          String(inItem.nomorSuratAsli || '-'),
-          String(inItem.pengirim || '-'),
-          String(inItem.tanggalSurat || '-'),
-          String(inItem.kategori || 'Lainnya'),
-          String(inItem.fileKind || 'image'),
-          inRes.name,
-          Number(inItem.fileSizeBytes || 0),
-          String(inItem.catatan || ''),
-          String(inItem.createdBy || body.actorUsername || '-'),
-          String(inItem.receivedAt || new Date().toISOString()),
-          inRes.id,
-          inRes.url
-        ]);
-      }
+      var ssIn = getSpreadsheetFast(props);
+      var sheetIn = ensureSingleSheetTab(ssIn, 'Surat_Masuk');
+      upsertSheetRow(sheetIn, inItem.id || inFileName, [
+        String(inItem.id || ''),
+        String(inItem.year || ''),
+        Number(inItem.sequenceNumber || 0),
+        String(inItem.kodeSurat || '-'),
+        String(inItem.namaSurat || '-'),
+        String(inItem.nomorSuratAsli || '-'),
+        String(inItem.pengirim || '-'),
+        String(inItem.tanggalSurat || '-'),
+        String(inItem.kategori || 'Lainnya'),
+        String(inItem.fileKind || 'image'),
+        inRes.name,
+        Number(inItem.fileSizeBytes || 0),
+        String(inItem.catatan || ''),
+        String(inItem.createdBy || body.actorUsername || '-'),
+        String(inItem.receivedAt || new Date().toISOString()),
+        inRes.id,
+        inRes.url
+      ]);
 
       return jsonOut({
         ok: true,
+        version: BRIDGE_VERSION,
         driveFileId: inRes.id,
         driveUrl: inRes.url,
         driveDownloadUrl: inRes.downloadUrl,
-        driveFolderUrl: inFolder.getUrl(),
-        rootFolderUrl: ctx.rootFolderUrl,
-        sheetUrl: ctx.sheetUrl,
+        driveFolderUrl: inTarget.url,
+        rootFolderUrl: driveFolderUrlFromId(getScriptProp('DRIVE_ROOT_FOLDER_ID', DEFAULT_FOLDER_IDS.ROOT)),
+        sheetUrl: ssIn.getUrl(),
         syncedAt: new Date().toISOString()
       });
     }
 
-    if (action === 'delete_incoming') {
-      if (body.driveFileId) {
-        try { DriveApp.getFileById(String(body.driveFileId)).setTrashed(true); } catch (delErr) {}
-      }
-      return jsonOut({ ok: true, syncedAt: new Date().toISOString() });
-    }
-
     return jsonOut({ ok: false, error: 'Aksi tidak dikenali: ' + action });
   } catch (err) {
-    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+    var msg = String(err && err.message ? err.message : err);
+    var isQuota = /limit exceeded|service invoked too many times|quota|rate limit/i.test(msg);
+    return jsonOut({
+      ok: false,
+      quotaExceeded: isQuota,
+      error: msg
+    });
   } finally {
     lock.releaseLock();
   }

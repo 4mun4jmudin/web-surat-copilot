@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import {
   CHAT_FOLDERS,
   DIRECT_CANVAS_SYSTEM_SUFFIX,
+  CONSULTATIVE_CHAT_SYSTEM_SUFFIX,
+  SMART_CONSULT_SYSTEM_SUFFIX,
   isDirectExecutionCommand,
+  isExplicitDraftNowCommand,
   createChatSession,
   createChatMessage,
   deriveChatTitleFromMessage,
@@ -164,4 +167,55 @@ test('StateStore: manajemen sesi chat multi-turn (create, append, pin, archive, 
 
   store.deleteChatSessionPermanent(created.id);
   assert.equal(store.getChatSessions().some(s => s.id === created.id), false);
+});
+
+test('chatEngine: mode konsultasi, rencana kerangka (letterOutline), & tombol cepat (quickReplies)', () => {
+  assert.ok(CONSULTATIVE_CHAT_SYSTEM_SUFFIX.includes('intent": "chat"'));
+  assert.ok(SMART_CONSULT_SYSTEM_SUFFIX.includes('quickReplies'));
+
+  const consultPrompt = buildChatCopilotUserPrompt({
+    userMessage: 'Saya mau buat surat undangan dulu, kira-kira poin apa ya?',
+    executionMode: 'consult'
+  });
+  assert.ok(consultPrompt.includes('MODE NGOBROL & RANCANG DULU AKTIF'));
+
+  const smartPrompt = buildChatCopilotUserPrompt({
+    userMessage: 'Buatkan surat undangan',
+    executionMode: 'smart_consult'
+  });
+  assert.ok(smartPrompt.includes('MODE CERDAS ADAPTIF AKTIF'));
+
+  // Saat mode 'consult' dan AI terlanjur memberi letterDraft tanpa perintah eksplisit "langsung buatkan",
+  // tetap dipertahankan sebagai diskusi + outline terstruktur agar tidak menimpa editor mendadak.
+  const consultNormalized = normalizeAiChatResponse({
+    intent: 'create_letter',
+    reply: 'Mari kita bahas dulu kerangka undangannya ya.',
+    quickReplies: ['Untuk Unit SMK', 'Untuk Unit SMP', 'Untuk Unit SMK', 'Besok 08.00 WIB'],
+    letterDraft: {
+      letterTitle: 'SURAT UNDANGAN RAPAT',
+      kodeJenisSurat: 'UND',
+      targetUnit: 'smk',
+      tujuan: 'Yth. Bapak/Ibu Guru',
+      blocks: [{ type: 'paragraph', text: 'Mengharap kehadiran Bapak/Ibu dalam rapat evaluasi semester.' }]
+    }
+  }, { userMessage: 'Saya mau diskusi undangan rapat guru', executionMode: 'consult' });
+
+  assert.equal(consultNormalized.intent, 'chat');
+  assert.equal(consultNormalized.letterDraft, null);
+  assert.ok(consultNormalized.letterOutline);
+  assert.equal(consultNormalized.letterOutline.letterTitle, 'SURAT UNDANGAN RAPAT');
+  assert.deepEqual(consultNormalized.quickReplies, ['Untuk Unit SMK', 'Untuk Unit SMP', 'Besok 08.00 WIB']);
+
+  // Ketika user eksplisit menekan/mengirim perintah "langsung buatkan draf sekarang", harus eksekusi walau mode consult
+  assert.equal(isExplicitDraftNowCommand('Silakan langsung buatkan draf lengkap sekarang sesuai kerangka'), true);
+  const explicitDraft = normalizeAiChatResponse({
+    intent: 'create_letter',
+    reply: 'Draf lengkap dibuat.',
+    letterDraft: {
+      letterTitle: 'SURAT UNDANGAN RAPAT',
+      blocks: [{ type: 'paragraph', text: 'Dengan hormat,' }]
+    }
+  }, { userMessage: 'Silakan langsung buatkan draf lengkap sekarang', executionMode: 'consult' });
+  assert.equal(explicitDraft.intent, 'create_letter');
+  assert.ok(explicitDraft.letterDraft);
 });

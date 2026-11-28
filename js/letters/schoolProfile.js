@@ -3,8 +3,10 @@
  * Menyimpan definisi resmi unit SMP IT Al-Hawari - Cibiuk & SMK IT Al-Hawari serta helper isolasi & adaptasi unit.
  */
 
-import { DEFAULT_KOP_DATA_URL, DEFAULT_SMP_KOP_DATA_URL } from './defaultKop.js';
+import { DEFAULT_KOP_DATA_URL, DEFAULT_SMP_KOP_DATA_URL, sanitizeSvgKopDataUrl } from './defaultKop.js';
 import { formatSmartNomorSurat } from './numbering.js';
+import { sanitizeSignatureDataUrl } from './signatureMedia.js';
+import { DEFAULT_TEACHERS, mergeStaffDirectoryWithDefaults, normalizeStaffDirectory } from './staffDirectory.js';
 
 export const VALID_UNIT_IDS = Object.freeze(['smk', 'smp']);
 
@@ -39,6 +41,13 @@ export const SCHOOL_UNITS = Object.freeze({
     tuNip: '-',
     tuRank: 'Tata Usaha SMK IT Al-Hawari',
     tuTitle: 'Kepala Tata Usaha',
+    adminFinanceLead: 'Hormat kami',
+    adminFinanceTitle: 'Bagian Administrasi',
+    adminFinanceName: 'Tanti Nurkomalasari, S.Pd',
+    adminFinanceSignatureImage: '',
+    adminFinanceSignatureUpdatedAt: '',
+    principalSignatureImage: '',
+    signatureUpdatedAt: '',
     numberingPattern: '421.3/{urut}/SMKITA/{bulanRomawi}/{tahun}',
     majors: [
       'Desain Komunikasi Visual (DKV)',
@@ -77,6 +86,13 @@ export const SCHOOL_UNITS = Object.freeze({
     tuNip: '-',
     tuRank: 'Tata Usaha SMP IT Al-Hawari - Cibiuk',
     tuTitle: 'Kepala Tata Usaha',
+    adminFinanceLead: 'Hormat kami',
+    adminFinanceTitle: 'Bagian Administrasi',
+    adminFinanceName: 'Yoga Yudistira',
+    adminFinanceSignatureImage: '',
+    adminFinanceSignatureUpdatedAt: '',
+    principalSignatureImage: '',
+    signatureUpdatedAt: '',
     numberingPattern: '421.2/{urut}/SMPITA/{bulanRomawi}/{tahun}',
     majors: [
       'Kelas VII',
@@ -124,28 +140,112 @@ export function normalizeSmkText(value) {
   return value.replace(/\bSMKS\b/g, 'SMK').replace(/\bsmks\b/g, 'smk');
 }
 
-export function normalizeSchoolProfileNaming(profile) {
-  if (!profile || typeof profile !== 'object') return profile;
-  const isSmp = profile.unitId === 'smp' || /\bsmp\b/i.test(String(profile.schoolName || ''));
+export function resolveStaffDirectoryForProfile(profile = {}) {
+  if (profile?.staffDirectoryCustomized && Array.isArray(profile.staffDirectory)) {
+    return normalizeStaffDirectory(profile.staffDirectory);
+  }
+  return mergeStaffDirectoryWithDefaults(profile?.staffDirectory, DEFAULT_TEACHERS);
+}
+
+function normalizeSingleUnitProfile(cleanProfile, unitId = 'smk') {
+  const isSmp = unitId === 'smp';
+  const cleanSigImg = sanitizeSignatureDataUrl(cleanProfile.principalSignatureImage || '');
+  const cleanSigAt = typeof cleanProfile.signatureUpdatedAt === 'string' ? cleanProfile.signatureUpdatedAt : '';
+  const cleanAdminSigImg = sanitizeSignatureDataUrl(cleanProfile.adminFinanceSignatureImage || '');
+  const cleanAdminSigAt = typeof cleanProfile.adminFinanceSignatureUpdatedAt === 'string' ? cleanProfile.adminFinanceSignatureUpdatedAt : '';
+  let kopImg = cleanProfile.kopImage;
+  if (typeof kopImg === 'string' && kopImg.startsWith('data:image/svg+xml')) {
+    if (!isSmp) {
+      kopImg = kopImg.replace(/SMKS(?=(%20|\s))/g, 'SMK');
+    }
+    kopImg = sanitizeSvgKopDataUrl(kopImg);
+  }
   if (isSmp) {
     return {
-      ...profile,
+      ...cleanProfile,
       unitId: 'smp',
-      schoolCode: profile.schoolCode || 'SMPITA'
+      schoolCode: cleanProfile.schoolCode || 'SMPITA',
+      principalSignatureImage: cleanSigImg,
+      signatureUpdatedAt: cleanSigAt,
+      adminFinanceSignatureImage: cleanAdminSigImg,
+      adminFinanceSignatureUpdatedAt: cleanAdminSigAt,
+      ...(kopImg !== undefined ? { kopImage: kopImg } : {})
     };
   }
-  let kopImg = profile.kopImage;
-  if (typeof kopImg === 'string' && kopImg.startsWith('data:image/svg+xml')) {
-    kopImg = kopImg.replace(/SMKS(?=(%20|\s))/g, 'SMK');
-  }
   return {
-    ...profile,
-    unitId: profile.unitId || 'smk',
-    schoolCode: profile.schoolCode || 'SMKITA',
-    schoolName: normalizeSmkText(profile.schoolName),
-    principalRank: normalizeSmkText(profile.principalRank),
-    tuRank: normalizeSmkText(profile.tuRank),
+    ...cleanProfile,
+    unitId: cleanProfile.unitId || 'smk',
+    schoolCode: cleanProfile.schoolCode || 'SMKITA',
+    schoolName: normalizeSmkText(cleanProfile.schoolName),
+    principalRank: normalizeSmkText(cleanProfile.principalRank),
+    tuRank: normalizeSmkText(cleanProfile.tuRank),
+    principalSignatureImage: cleanSigImg,
+    signatureUpdatedAt: cleanSigAt,
+    adminFinanceSignatureImage: cleanAdminSigImg,
+    adminFinanceSignatureUpdatedAt: cleanAdminSigAt,
     ...(kopImg !== undefined ? { kopImage: kopImg } : {})
+  };
+}
+
+export function normalizeSchoolProfileNaming(profile) {
+  if (!profile || typeof profile !== 'object') return profile;
+  const {
+    staffDirectory: _omitStaff,
+    staffDirectoryCustomized: _omitCustom,
+    smpProfile: rawSmpProfile,
+    smkProfile: rawSmkProfile,
+    smpPrincipalSignatureImage: rawSmpSig,
+    smpSignatureUpdatedAt: rawSmpSigAt,
+    smpAdminFinanceSignatureImage: rawSmpAdminSig,
+    smpAdminFinanceSignatureUpdatedAt: rawSmpAdminSigAt,
+    ...cleanProfile
+  } = profile;
+
+  const isSmpRoot = cleanProfile.unitId === 'smp' || /\bsmp\b/i.test(String(cleanProfile.schoolName || ''));
+  const normalizedRoot = normalizeSingleUnitProfile(cleanProfile, isSmpRoot ? 'smp' : 'smk');
+
+  const mergedSmpRaw = (rawSmpProfile && typeof rawSmpProfile === 'object')
+    ? { ...rawSmpProfile }
+    : null;
+  const cleanTopSmpSig = sanitizeSignatureDataUrl(rawSmpSig || '');
+  const effectiveSmpSig = sanitizeSignatureDataUrl(mergedSmpRaw?.principalSignatureImage || '') || cleanTopSmpSig;
+  const effectiveSmpSigAt = String(mergedSmpRaw?.signatureUpdatedAt || rawSmpSigAt || '');
+  const cleanTopSmpAdminSig = sanitizeSignatureDataUrl(rawSmpAdminSig || '');
+  const effectiveSmpAdminSig = sanitizeSignatureDataUrl(mergedSmpRaw?.adminFinanceSignatureImage || '') || cleanTopSmpAdminSig;
+  const effectiveSmpAdminSigAt = String(mergedSmpRaw?.adminFinanceSignatureUpdatedAt || rawSmpAdminSigAt || '');
+
+  const extraUnified = {};
+  if (!isSmpRoot) {
+    if (mergedSmpRaw || effectiveSmpSig || effectiveSmpSigAt || effectiveSmpAdminSig || effectiveSmpAdminSigAt) {
+      const normalizedSmp = normalizeSingleUnitProfile({
+        ...getDefaultSchoolProfileForUnit('smp'),
+        ...(mergedSmpRaw || {}),
+        ...(effectiveSmpSig ? { principalSignatureImage: effectiveSmpSig } : { principalSignatureImage: '' }),
+        ...(effectiveSmpSigAt ? { signatureUpdatedAt: effectiveSmpSigAt } : { signatureUpdatedAt: '' }),
+        ...(effectiveSmpAdminSig ? { adminFinanceSignatureImage: effectiveSmpAdminSig } : { adminFinanceSignatureImage: '' }),
+        ...(effectiveSmpAdminSigAt ? { adminFinanceSignatureUpdatedAt: effectiveSmpAdminSigAt } : { adminFinanceSignatureUpdatedAt: '' })
+      }, 'smp');
+      delete normalizedSmp.smpProfile;
+      delete normalizedSmp.smkProfile;
+      extraUnified.smpProfile = normalizedSmp;
+    }
+    extraUnified.smpPrincipalSignatureImage = effectiveSmpSig;
+    extraUnified.smpSignatureUpdatedAt = effectiveSmpSigAt;
+    extraUnified.smpAdminFinanceSignatureImage = effectiveSmpAdminSig;
+    extraUnified.smpAdminFinanceSignatureUpdatedAt = effectiveSmpAdminSigAt;
+  } else if (rawSmkProfile && typeof rawSmkProfile === 'object') {
+    const normalizedSmk = normalizeSingleUnitProfile({
+      ...getDefaultSchoolProfileForUnit('smk'),
+      ...rawSmkProfile
+    }, 'smk');
+    delete normalizedSmk.smpProfile;
+    delete normalizedSmk.smkProfile;
+    extraUnified.smkProfile = normalizedSmk;
+  }
+
+  return {
+    ...normalizedRoot,
+    ...extraUnified
   };
 }
 
@@ -184,32 +284,67 @@ export function detectTargetUnitFromText(text = '', fallbackUnitId = null) {
 export function resolveSchoolProfileForUnit(targetUnitId = 'smk', activeSchoolProfile = null, kopGallery = []) {
   const unitId = normalizeUnitId(targetUnitId);
   const base = getDefaultSchoolProfileForUnit(unitId);
-  const activeMatchesUnit = Boolean(
-    activeSchoolProfile &&
-    typeof activeSchoolProfile === 'object' &&
-    normalizeUnitId(activeSchoolProfile.unitId || (/\bsmp\b/i.test(String(activeSchoolProfile.schoolName || '')) ? 'smp' : 'smk')) === unitId
-  );
+  const activeRootUnit = activeSchoolProfile && typeof activeSchoolProfile === 'object'
+    ? normalizeUnitId(activeSchoolProfile.unitId || (/\bsmp\b/i.test(String(activeSchoolProfile.schoolName || '')) ? 'smp' : 'smk'))
+    : 'smk';
+
+  let customSource = null;
+  if (activeSchoolProfile && typeof activeSchoolProfile === 'object') {
+    if (activeRootUnit === unitId) {
+      const {
+        smpProfile: _dropSmp,
+        smkProfile: _dropSmk,
+        smpPrincipalSignatureImage: _dropSmpSig,
+        smpSignatureUpdatedAt: _dropSmpAt,
+        smpAdminFinanceSignatureImage: _dropSmpAdminSig,
+        smpAdminFinanceSignatureUpdatedAt: _dropSmpAdminAt,
+        ...directFields
+      } = activeSchoolProfile;
+      customSource = directFields;
+    } else if (unitId === 'smp' && (activeSchoolProfile.smpProfile || activeSchoolProfile.smpPrincipalSignatureImage || activeSchoolProfile.smpSignatureUpdatedAt || activeSchoolProfile.smpAdminFinanceSignatureImage)) {
+      const sub = activeSchoolProfile.smpProfile && typeof activeSchoolProfile.smpProfile === 'object'
+        ? activeSchoolProfile.smpProfile
+        : {};
+      customSource = {
+        ...sub,
+        ...(sub.principalSignatureImage || activeSchoolProfile.smpPrincipalSignatureImage
+          ? { principalSignatureImage: sub.principalSignatureImage || activeSchoolProfile.smpPrincipalSignatureImage }
+          : {}),
+        ...(sub.signatureUpdatedAt || activeSchoolProfile.smpSignatureUpdatedAt
+          ? { signatureUpdatedAt: sub.signatureUpdatedAt || activeSchoolProfile.smpSignatureUpdatedAt }
+          : {}),
+        ...(sub.adminFinanceSignatureImage || activeSchoolProfile.smpAdminFinanceSignatureImage
+          ? { adminFinanceSignatureImage: sub.adminFinanceSignatureImage || activeSchoolProfile.smpAdminFinanceSignatureImage }
+          : {}),
+        ...(sub.adminFinanceSignatureUpdatedAt || activeSchoolProfile.smpAdminFinanceSignatureUpdatedAt
+          ? { adminFinanceSignatureUpdatedAt: sub.adminFinanceSignatureUpdatedAt || activeSchoolProfile.smpAdminFinanceSignatureUpdatedAt }
+          : {})
+      };
+    } else if (unitId === 'smk' && activeSchoolProfile.smkProfile && typeof activeSchoolProfile.smkProfile === 'object') {
+      customSource = { ...activeSchoolProfile.smkProfile };
+    }
+  }
 
   let resolvedKop = unitId === 'smp' ? DEFAULT_SMP_KOP_DATA_URL : DEFAULT_KOP_DATA_URL;
-  if (activeMatchesUnit && activeSchoolProfile.kopImage) {
-    resolvedKop = activeSchoolProfile.kopImage;
+  if (customSource?.kopImage) {
+    resolvedKop = customSource.kopImage;
   } else if (Array.isArray(kopGallery) && kopGallery.length > 0) {
-    const unitNeedle = unitId === 'smp' ? /\bsmp\b/i : /\bsmk\b/i;
-    const matchedKop = kopGallery.find(k => k?.dataUrl && unitNeedle.test(String(k.name || k.id || '')));
+    const unitNeedle = unitId === 'smp' ? /\bsmp\b|kop-smp/i : /\bsmk\b|kop-dinas|kop-yayasan|kop-komite|kop-osis-mpk/i;
+    const matchedKop = kopGallery.find(k => k?.dataUrl && (k.unitId === unitId || unitNeedle.test(String(k.name || k.id || ''))));
     if (matchedKop?.dataUrl) {
       resolvedKop = matchedKop.dataUrl;
     }
   }
 
-  const merged = activeMatchesUnit
-    ? normalizeSchoolProfileNaming({ ...base, ...activeSchoolProfile, unitId })
-    : normalizeSchoolProfileNaming({ ...base, unitId });
+  const merged = customSource
+    ? normalizeSingleUnitProfile({ ...base, ...customSource, unitId }, unitId)
+    : normalizeSingleUnitProfile({ ...base, unitId }, unitId);
 
   return {
     ...merged,
     unitId,
     schoolCode: merged.schoolCode || (unitId === 'smp' ? 'SMPITA' : 'SMKITA'),
-    kopImage: resolvedKop
+    kopImage: sanitizeSvgKopDataUrl(resolvedKop)
   };
 }
 
@@ -223,19 +358,39 @@ export function resolveDocumentSchoolProfile(docOrItem = null, fallbackSchoolPro
   }
   const embeddedProfile = docOrItem.letterData?.schoolProfile || docOrItem.schoolProfile || (docOrItem.blocks || []).find(b => b?.type === 'letterKop')?.school || null;
   const sigBlock = (docOrItem.blocks || []).find(b => b?.type === 'letterSignature') || null;
-  const detectedUnit = docOrItem.targetUnitId
+  const detectedUnit = normalizeUnitId(
+    docOrItem.targetUnitId
+    || docOrItem.unitId
     || embeddedProfile?.unitId
     || detectTargetUnitFromText(
       [
         embeddedProfile?.schoolName || '',
         docOrItem.nomorSurat || docOrItem.letterData?.formData?.nomorSurat || '',
+        docOrItem.title || docOrItem.meta?.title || '',
         sigBlock?.name || docOrItem.signerName || ''
       ].join(' '),
       null
     )
-    || normalizeUnitId(fallbackSchoolProfile?.unitId || 'smk');
+    || fallbackSchoolProfile?.unitId
+    || 'smk'
+  );
 
-  return resolveSchoolProfileForUnit(detectedUnit, embeddedProfile || fallbackSchoolProfile, kopGallery);
+  const unitResolvedFallback = resolveSchoolProfileForUnit(detectedUnit, fallbackSchoolProfile, kopGallery);
+  const embeddedUnitMatches = !embeddedProfile
+    || normalizeUnitId(embeddedProfile.unitId || detectTargetUnitFromText(embeddedProfile.schoolName || '', detectedUnit)) === detectedUnit;
+
+  const mergedHint = embeddedProfile && embeddedUnitMatches
+    ? {
+        ...unitResolvedFallback,
+        ...embeddedProfile,
+        unitId: detectedUnit,
+        kopImage: embeddedProfile.kopImage || unitResolvedFallback.kopImage,
+        principalSignatureImage: sanitizeSignatureDataUrl(embeddedProfile.principalSignatureImage || '') || unitResolvedFallback.principalSignatureImage || '',
+        signatureUpdatedAt: embeddedProfile.signatureUpdatedAt || unitResolvedFallback.signatureUpdatedAt || ''
+      }
+    : unitResolvedFallback;
+
+  return resolveSchoolProfileForUnit(detectedUnit, mergedHint, kopGallery);
 }
 
 /**
@@ -260,7 +415,7 @@ export function adaptTextForSchoolUnit(text = '', targetUnitId = 'smk') {
       .replace(/\b69758993\b/g, smp.npsn)
       .replace(/smkitalhawari@gmail\.com/gi, smp.email)
       .replace(/Kp\.?\s*Curug\s*RT\.?\s*0?2\s*\/?\s*RW\.?\s*0?6\s*,?\s*Desa\s*Cipareuan\s*,?\s*Kec\.?\s*Cibiuk/gi, smp.address)
-      .replace(/\b421\.3(?=\/[^\s]*KET\.SMPITA)/g, '421.2');
+      .replace(/\b(?:421\.3|800)(?=\s*\/[^\/\n]*\/\s*(?:KET|ST)\.SMPITA)/gi, '421.2');
   }
 
   return raw
@@ -273,7 +428,7 @@ export function adaptTextForSchoolUnit(text = '', targetUnitId = 'smk') {
     .replace(/\b20279898\b/g, smk.npsn)
     .replace(/smpit_alhawari09@yahoo\.co\.id/gi, smk.email)
     .replace(/Jl\.?\s*Raya\s*Cibiuk\s*,?\s*Desa\s*Cipareuan\s*,?\s*Kec\.?\s*Cibiuk/gi, smk.address)
-    .replace(/\b421\.2(?=\/[^\s]*KET\.SMKITA)/g, '421.3');
+    .replace(/\b(?:421\.2|800)(?=\s*\/[^\/\n]*\/\s*(?:KET|ST)\.SMKITA)/gi, '421.3');
 }
 
 function adaptTextArrayDeep(value, targetUnitId) {
@@ -282,7 +437,7 @@ function adaptTextArrayDeep(value, targetUnitId) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      if (k === 'image' || k === 'qrImage' || k === 'kopImage' || k === 'logo' || k === 'qrDataUrl') {
+      if (k === 'image' || k === 'qrImage' || k === 'kopImage' || k === 'logo' || k === 'qrDataUrl' || k === 'principalSignatureImage' || k === 'signerSignatureImage' || k === 'tuSignatureImage' || k === 'adminFinanceSignatureImage' || k === 'leftSignatureImage') {
         out[k] = v;
       } else {
         out[k] = adaptTextArrayDeep(v, targetUnitId);

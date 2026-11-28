@@ -5,6 +5,7 @@
  */
 
 import { getStore } from '@netlify/blobs';
+import { sanitizeSignatureDataUrl } from '../../js/letters/signatureMedia.js';
 
 const STORE_NAME = 'letter-verifications';
 const VALID_ID_RE = /^[A-Za-z0-9_-]{6,80}$/;
@@ -34,6 +35,9 @@ async function sha256Hex(value) {
 function sanitizePublicRecord(record) {
   if (!record || typeof record !== 'object') return null;
   const { manageHash, ...publicData } = record;
+  if (publicData.status === 'revoked') {
+    delete publicData.signerSignatureImage;
+  }
   return publicData;
 }
 
@@ -67,7 +71,40 @@ export async function handleVerifyRequest(req, context = {}, storeFactory = defa
       return jsonResponse({ ok: false, status: 'not_found', error: 'Data pengesahan surat tidak ditemukan.' }, 404);
     }
 
-    return jsonResponse({ ok: true, verification: sanitizePublicRecord(record) }, 200);
+    const sanitized = sanitizePublicRecord(record);
+    if (sanitized && sanitized.status === 'revoked') {
+      delete sanitized.signerSignatureImage;
+    } else if (sanitized && sanitized.status === 'sah' && !sanitized.signerSignatureImage && sanitized.signerRole !== 'tata_usaha') {
+      try {
+        const [{ defaultWorkspaceStoreFactory, getUnitBlob, BLOB_KEYS }, { sanitizeSignatureDataUrl }, { resolveSchoolProfileForUnit }] = await Promise.all([
+          import('./_lib/workspaceStore.mjs'),
+          import('../../js/letters/signatureMedia.js'),
+          import('../../js/letters/schoolProfile.js')
+        ]);
+        const unitId = sanitized.unitId === 'smp' || /\bsmp\b|SMPITA|Yangyang\s*Budiman|20279898/i.test(`${sanitized.schoolName || ''} ${sanitized.nomorSurat || ''} ${sanitized.principalName || ''}`) ? 'smp' : 'smk';
+        const wsStore = typeof context?.wsStoreFactory === 'function' ? context.wsStoreFactory() : defaultWorkspaceStoreFactory();
+        const [wsUnitProfile, wsUnifiedProfile] = await Promise.all([
+          wsStore ? getUnitBlob(wsStore, unitId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' }) : null,
+          (wsStore && unitId === 'smp') ? getUnitBlob(wsStore, 'smk', BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' }) : null
+        ]);
+        const resolvedSmpFromUnified = unitId === 'smp' && wsUnifiedProfile
+          ? resolveSchoolProfileForUnit('smp', wsUnifiedProfile)
+          : null;
+        const resolvedUnit = resolveSchoolProfileForUnit(unitId, wsUnitProfile || resolvedSmpFromUnified || null);
+        const sigImg = sanitizeSignatureDataUrl(
+          wsUnitProfile?.principalSignatureImage ||
+          resolvedUnit?.principalSignatureImage ||
+          resolvedSmpFromUnified?.principalSignatureImage ||
+          ''
+        );
+        if (sigImg) sanitized.signerSignatureImage = sigImg;
+        if (!sanitized.principalName && (wsUnitProfile?.principalName || resolvedUnit?.principalName)) {
+          sanitized.principalName = wsUnitProfile?.principalName || resolvedUnit?.principalName;
+        }
+      } catch {}
+    }
+
+    return jsonResponse({ ok: true, verification: sanitized }, 200);
   }
 
   if (method === 'POST') {
@@ -78,55 +115,90 @@ export async function handleVerifyRequest(req, context = {}, storeFactory = defa
       return jsonResponse({ ok: false, error: 'Payload JSON tidak valid.' }, 400);
     }
 
-    const verificationId = String(body?.verificationId || '').trim();
-    const manageToken = String(body?.manageToken || '').trim();
-    if (!VALID_ID_RE.test(verificationId) || manageToken.length < 12) {
-      return jsonResponse({ ok: false, error: 'ID verifikasi atau token pengelolaan tidak valid.' }, 400);
-    }
+    const buildVerifiedRecord = async (item) => {
+      const vId = String(item?.verificationId || '').trim();
+      const mToken = String(item?.manageToken || '').trim();
+      if (!VALID_ID_RE.test(vId) || mToken.length < 12) {
+        return { error: 'ID verifikasi atau token pengelolaan tidak valid.' };
+      }
 
-    const nowIso = new Date().toISOString();
-    const manageHash = await sha256Hex(manageToken);
+      const nowIso = new Date().toISOString();
+      const manageHash = await sha256Hex(mToken);
 
-    const record = {
-      verificationId,
-      status: 'sah',
-      sequenceNumber: Number(body.sequenceNumber) || 0,
-      year: String(body.year || ''),
-      typeCode: String(body.typeCode || 'DINAS').toUpperCase().slice(0, 20),
-      typeLabel: String(body.typeLabel || 'Surat Dinas Sekolah').slice(0, 120),
-      nomorSurat: String(body.nomorSurat || '-').slice(0, 120),
-      title: String(body.title || 'SURAT DINAS').slice(0, 180),
-      perihal: String(body.perihal || body.title || '-').slice(0, 220),
-      recipientName: String(body.recipientName || '-').slice(0, 180),
-      tanggalSurat: String(body.tanggalSurat || '-').slice(0, 80),
-      schoolName: String(body.schoolName || 'SMK IT AL-HAWARI').slice(0, 160),
-      schoolNpsn: String(body.schoolNpsn || '').slice(0, 40),
-      schoolAddress: String(body.schoolAddress || '').slice(0, 240),
-      signerRole: String(body.signerRole || 'kepala_sekolah').slice(0, 40),
-      signerTitle: String(body.signerTitle || 'Kepala Sekolah').slice(0, 120),
-      signerName: String(body.signerName || 'Kepala Sekolah').slice(0, 140),
-      signerNip: String(body.signerNip || '-').slice(0, 60),
-      verificationStatement: String(body.verificationStatement || '').slice(0, 400),
-      details: Array.isArray(body.details)
-        ? body.details.slice(0, 14).map(d => ({
-            label: String(d?.label || '').slice(0, 80),
-            value: String(d?.value || '').slice(0, 200)
-          }))
-        : [],
-      summary: String(body.summary || '').slice(0, 320),
-      issuedAt: nowIso,
-      updatedAt: nowIso,
-      revokedAt: null,
-      revokedReason: '',
-      manageHash
+      const signerRole = String(item.signerRole || 'kepala_sekolah').slice(0, 40);
+      const schoolName = String(item.schoolName || 'SMK IT AL-HAWARI').slice(0, 160);
+      const unitId = item.unitId === 'smp' || /\bsmp\b/i.test(schoolName) ? 'smp' : 'smk';
+      const rawSig = signerRole === 'tata_usaha' ? '' : (item.signerSignatureImage || '');
+
+      return {
+        record: {
+          verificationId: vId,
+          unitId,
+          status: 'sah',
+          sequenceNumber: Number(item.sequenceNumber) || 0,
+          year: String(item.year || ''),
+          typeCode: String(item.typeCode || 'DINAS').toUpperCase().slice(0, 20),
+          typeLabel: String(item.typeLabel || 'Surat Dinas Sekolah').slice(0, 120),
+          nomorSurat: String(item.nomorSurat || '-').slice(0, 120),
+          title: String(item.title || 'SURAT DINAS').slice(0, 180),
+          perihal: String(item.perihal || item.title || '-').slice(0, 220),
+          recipientName: String(item.recipientName || '-').slice(0, 180),
+          tanggalSurat: String(item.tanggalSurat || '-').slice(0, 80),
+          schoolName,
+          schoolNpsn: String(item.schoolNpsn || '').slice(0, 40),
+          schoolAddress: String(item.schoolAddress || '').slice(0, 240),
+          signerRole,
+          signerTitle: String(item.signerTitle || 'Kepala Sekolah').slice(0, 120),
+          signerName: String(item.signerName || 'Kepala Sekolah').slice(0, 140),
+          principalName: String(item.principalName || '').slice(0, 140),
+          signerNip: String(item.signerNip || '-').slice(0, 60),
+          signerSignatureImage: sanitizeSignatureDataUrl(rawSig),
+          verificationStatement: String(item.verificationStatement || '').slice(0, 400),
+          details: Array.isArray(item.details)
+            ? item.details.slice(0, 14).map(d => ({
+                label: String(d?.label || '').slice(0, 80),
+                value: String(d?.value || '').slice(0, 200)
+              }))
+            : [],
+          summary: String(item.summary || '').slice(0, 320),
+          issuedAt: nowIso,
+          updatedAt: nowIso,
+          revokedAt: null,
+          revokedReason: '',
+          manageHash
+        }
+      };
     };
 
-    const writeResult = await store.setJSON(verificationId, record, { onlyIfNew: true });
+    if (Array.isArray(body?.items)) {
+      const items = body.items.slice(0, 100);
+      if (items.length === 0) {
+        return jsonResponse({ ok: false, error: 'Daftar batch verifikasi kosong.' }, 400);
+      }
+      const prepared = await Promise.all(items.map(buildVerifiedRecord));
+      const validRecords = prepared.filter(p => p.record).map(p => p.record);
+      if (validRecords.length === 0) {
+        return jsonResponse({ ok: false, error: prepared[0]?.error || 'Payload batch tidak valid.' }, 400);
+      }
+      await Promise.all(validRecords.map(rec => store.setJSON(rec.verificationId, rec, { onlyIfNew: true })));
+      return jsonResponse({
+        ok: true,
+        count: validRecords.length,
+        items: validRecords.map(sanitizePublicRecord)
+      }, 201);
+    }
+
+    const built = await buildVerifiedRecord(body);
+    if (built.error) {
+      return jsonResponse({ ok: false, error: built.error }, 400);
+    }
+
+    const writeResult = await store.setJSON(built.record.verificationId, built.record, { onlyIfNew: true });
     if (writeResult && writeResult.modified === false) {
       return jsonResponse({ ok: false, error: 'Kode verifikasi sudah terdaftar sebelumnya.' }, 409);
     }
 
-    return jsonResponse({ ok: true, verification: sanitizePublicRecord(record) }, 201);
+    return jsonResponse({ ok: true, verification: sanitizePublicRecord(built.record) }, 201);
   }
 
   if (method === 'PATCH') {

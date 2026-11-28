@@ -4,12 +4,82 @@
  */
 
 import { store } from '../state.js';
-import { DEFAULT_SCHOOL_PROFILE, getDefaultSchoolProfileForUnit } from '../letters/schoolProfile.js';
-import { DEFAULT_KOP_DATA_URL, getDefaultKopGalleryForUnit } from '../letters/defaultKop.js';
+import { DEFAULT_SCHOOL_PROFILE, getDefaultSchoolProfileForUnit, resolveSchoolProfileForUnit } from '../letters/schoolProfile.js';
+import { DEFAULT_KOP_DATA_URL, getDefaultKopGalleryForUnit, sanitizeSvgKopDataUrl } from '../letters/defaultKop.js';
+import { processSignatureImageFile, sanitizeSignatureDataUrl } from '../letters/signatureMedia.js';
+import { matchTeachersInText } from '../letters/staffDirectory.js';
+import { buildSuratTugasSppdDocModel } from '../letters/templates/suratTugasSppd.js';
+import { docModelToSmartPages } from './smartWordCanvas.js';
 import { showToast } from './notification.js';
 import { uiIcon } from './icons.js';
 
 let activeSchoolSubTab = 'profil';
+let editingSchoolUnitId = '';
+let staffSearchQuery = '';
+let editingStaffId = '';
+
+function renderDigitalSignatureCardHtml({
+  kind = 'principal',
+  unitId,
+  badgeTitle,
+  subtitle,
+  signerName,
+  sigUrl,
+  noteHtml = '',
+  cleanDefault = true
+}) {
+  const isSmpUnit = unitId === 'smp';
+  const idPrefix = kind === 'adminFinance' ? 'admin-sig' : 'principal-sig';
+  const defaultNote = `Otomatis muncul di halaman detil Scan QR untuk surat unit <strong>${isSmpUnit ? 'SMP' : 'SMK'}</strong>.`;
+  return `
+    <div class="sig-upload-box" data-sig-kind="${kind}" data-sig-unit="${unitId}">
+      <div class="sig-upload-header">
+        <div>
+          <div class="sig-upload-title">
+            ${uiIcon('shieldCheck', 14)}
+            <span>${escapeHtml(badgeTitle)}</span>
+          </div>
+          <div class="sig-upload-subtitle">${subtitle}</div>
+        </div>
+        <span class="status-chip ${sigUrl ? 'status-chip-green' : 'status-chip-amber'}" style="font-size: 11px; font-weight: 700; flex-shrink: 0;">
+          ${sigUrl ? `${uiIcon('check', 11)}<span>Tersimpan Permanen</span>` : 'Belum Diunggah'}
+        </span>
+      </div>
+
+      <div class="sig-upload-body">
+        <div class="sig-preview-stage">
+          ${sigUrl
+            ? `<img id="preview-${idPrefix}-${unitId}" src="${sigUrl}" alt="Tanda Tangan Digital ${escapeHtml(badgeTitle)}" class="sig-preview-img">`
+            : `<div class="sig-preview-empty">Belum ada gambar TTD ${isSmpUnit ? 'SMP' : 'SMK'}</div>`}
+          <div class="sig-preview-caption">${escapeHtml(signerName)}</div>
+        </div>
+
+        <div class="sig-upload-controls">
+          <input type="file" id="input-${idPrefix}-file-${unitId}" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button type="button" id="btn-upload-${idPrefix}-${unitId}" class="btn btn-sm ${isSmpUnit ? 'btn-secondary' : 'btn-primary'}" ${isSmpUnit ? 'style="background:#0f766e;color:#fff;border-color:#0f766e;"' : ''}>
+              ${uiIcon('upload', 13)}
+              <span>${sigUrl ? 'Ganti Gambar TTD' : 'Upload Gambar TTD'}</span>
+            </button>
+            ${sigUrl ? `
+              <button type="button" id="btn-remove-${idPrefix}-${unitId}" class="btn btn-sm btn-secondary" style="border-color:#fca5a5; color:#b91c1c;">
+                ${uiIcon('trash', 13)}
+                <span>Hapus TTD</span>
+              </button>
+            ` : ''}
+          </div>
+          <label class="sig-clean-bg-toggle">
+            <input type="checkbox" id="chk-${idPrefix}-clean-${unitId}" ${cleanDefault ? 'checked' : ''}>
+            <span>Hapus latar putih otomatis (transparan PNG)</span>
+          </label>
+          <div style="font-size: 11px; color: #64748b; line-height: 1.45;">
+            ${noteHtml || defaultNote}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
 
 const SVG_LAYERS = (size = 24) => uiIcon('layers', size);
 const SVG_BLDG_15 = uiIcon('building', 15);
@@ -59,12 +129,24 @@ function iconSelect({ label, name, value, icon, options }) {
 export function renderSchoolProfileView(container) {
   if (!container) return;
 
-  const activeUnitId = store.getActiveUnitId();
+  const rootSchool = store.getState().schoolProfile || DEFAULT_SCHOOL_PROFILE;
+  if (!editingSchoolUnitId) {
+    editingSchoolUnitId = store.getActiveUnitId() === 'smp' ? 'smp' : 'smk';
+  }
+  const activeUnitId = editingSchoolUnitId === 'smp' ? 'smp' : 'smk';
   const unitDefault = getDefaultSchoolProfileForUnit(activeUnitId);
-  const school = store.getState().schoolProfile || unitDefault;
-  const isSmp = activeUnitId === 'smp' || school.unitId === 'smp';
   const kopGallery = store.getKopGallery();
-  const activeKopUrl = school.kopImage || kopGallery[0]?.dataUrl || getDefaultKopGalleryForUnit(activeUnitId)[0]?.dataUrl || DEFAULT_KOP_DATA_URL;
+  const school = resolveSchoolProfileForUnit(activeUnitId, rootSchool, kopGallery);
+  const smkSchool = resolveSchoolProfileForUnit('smk', rootSchool, kopGallery);
+  const smpSchool = resolveSchoolProfileForUnit('smp', rootSchool, kopGallery);
+  const isSmp = activeUnitId === 'smp';
+  const activeKopUrl = sanitizeSvgKopDataUrl(
+    school.kopImage || getDefaultKopGalleryForUnit(activeUnitId)[0]?.dataUrl || DEFAULT_KOP_DATA_URL
+  );
+  const smkSigUrl = sanitizeSignatureDataUrl(smkSchool.principalSignatureImage || '');
+  const smpSigUrl = sanitizeSignatureDataUrl(smpSchool.principalSignatureImage || '');
+  const smkAdminSigUrl = sanitizeSignatureDataUrl(smkSchool.adminFinanceSignatureImage || '');
+  const smpAdminSigUrl = sanitizeSignatureDataUrl(smpSchool.adminFinanceSignatureImage || '');
 
   const accreditationOptions = [
     'Swasta / Akreditasi B',
@@ -84,6 +166,18 @@ export function renderSchoolProfileView(container) {
     const allowed = tabsCsv.split(' ');
     return allowed.includes(activeSchoolSubTab) ? '' : 'hidden';
   };
+  const staffList = store.getStaffDirectory();
+  const filteredStaff = (() => {
+    const q = staffSearchQuery.trim().toLowerCase();
+    if (!q) return staffList;
+    const smartRes = matchTeachersInText(q, staffList, { includeAmbiguous: true });
+    const smartIds = new Set(smartRes.matches.map(m => m.teacher.id));
+    smartRes.ambiguousGroups.forEach(g => g.candidates.forEach(c => smartIds.add(c.id)));
+    return staffList.filter(t =>
+      smartIds.has(t.id)
+      || `${t.name} ${t.role} ${t.unitHint}`.toLowerCase().includes(q)
+    );
+  })();
 
   container.innerHTML = `
     <div class="view-atmosphere">
@@ -102,6 +196,22 @@ export function renderSchoolProfileView(container) {
           </div>
         </div>
 
+        <!-- PENGALIH UNIT EDIT PROFIL (SMK & SMP TERPADU) -->
+        <div class="school-unit-editor-bar">
+          <div style="font-size:12.5px; color:#334155; font-weight:600; display:flex; align-items:center; gap:7px;">
+            ${SVG_CAP_15}
+            <span>Unit Sekolah yang Diedit (Identitas, TU &amp; Kop):</span>
+          </div>
+          <div class="school-unit-pills">
+            <button type="button" class="school-unit-pill ${!isSmp ? 'is-active' : ''}" data-edit-school-unit="smk">
+              🏫 SMK IT Al-Hawari (${escapeHtml(smkSchool.principalName)})
+            </button>
+            <button type="button" class="school-unit-pill is-smp ${isSmp ? 'is-active' : ''}" data-edit-school-unit="smp">
+              🏫 SMP IT Al-Hawari - Cibiuk (${escapeHtml(smpSchool.principalName)})
+            </button>
+          </div>
+        </div>
+
         <!-- SUB-TAB PILLS -->
         <div class="filter-pills-bar" style="justify-content: flex-start; margin-bottom: 18px;">
           <button type="button" class="pill-tab btn-school-subtab ${activeSchoolSubTab === 'profil' ? 'active' : ''}" data-subtab="profil">
@@ -116,12 +226,126 @@ export function renderSchoolProfileView(container) {
           <button type="button" class="pill-tab btn-school-subtab ${activeSchoolSubTab === 'pejabat' ? 'active' : ''}" data-subtab="pejabat">
             ${SVG_USER_15} <span>Pejabat Penandatangan</span>
           </button>
+          <button type="button" class="pill-tab btn-school-subtab ${activeSchoolSubTab === 'guru' ? 'active' : ''}" data-subtab="guru">
+            ${uiIcon('users', 15)} <span>Data Guru (${staffList.length})</span>
+          </button>
           <button type="button" class="pill-tab btn-school-subtab ${activeSchoolSubTab === 'penomoran' ? 'active' : ''}" data-subtab="penomoran">
             ${SVG_HASH_15} <span>Format Penomoran</span>
           </button>
         </div>
 
-        <form id="form-school-profile">
+        <!-- PANEL DATA GURU & PTK -->
+        <div id="staff-directory-panel" class="${activeSchoolSubTab === 'guru' ? '' : 'hidden'}">
+          <div class="ui-card" style="padding: 18px 20px; margin-bottom: 18px;">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:14px;">
+              <div>
+                <h3 style="font-size:16px; font-weight:800; color:#0f172a; margin:0 0 4px 0; display:flex; align-items:center; gap:8px;">
+                  <span style="color:#156c3b; display:inline-flex;">${uiIcon('users', 18)}</span>
+                  <span>Direktori Resmi Data Guru &amp; Kepala Sekolah (${staffList.length} Orang)</span>
+                </h3>
+                <p style="font-size:12.5px; color:#475569; margin:0; line-height:1.5;">
+                  Seluruh nama guru di bawah ini otomatis dibaca oleh <strong>AI Asisten</strong> &amp; <strong>Copilot</strong>. Menyebut nama panggilan/sepotong (mis. <em>"pak cecep"</em>, <em>"bu yola"</em>, atau <em>"taofik"</em>) otomatis dilengkapi gelar resminya.
+                </p>
+              </div>
+              <button type="button" id="btn-reset-staff-default" class="btn btn-sm btn-secondary">
+                ${uiIcon('reset', 13)} <span>Reset ke Daftar Awal (27)</span>
+              </button>
+            </div>
+
+            <!-- Form Tambah / Cari Guru -->
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:14px;">
+              <div>
+                <label style="font-size:11.5px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Nama Lengkap &amp; Gelar *</label>
+                <input type="text" id="input-new-staff-name" class="form-input" placeholder="Mis. Ahmad Fauzi, S.Pd." style="height:36px;" />
+              </div>
+              <div>
+                <label style="font-size:11.5px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Jabatan</label>
+                <input type="text" id="input-new-staff-role" class="form-input" value="Guru" placeholder="Guru / Kepala Sekolah" style="height:36px;" />
+              </div>
+              <div>
+                <label style="font-size:11.5px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Unit Tugas</label>
+                <select id="select-new-staff-unit" class="form-input" style="height:36px;">
+                  <option value="yayasan">Yayasan (SMP &amp; SMK)</option>
+                  <option value="smk">SMK IT Al-Hawari</option>
+                  <option value="smp">SMP IT Al-Hawari</option>
+                </select>
+              </div>
+              <div style="display:flex; align-items:flex-end;">
+                <button type="button" id="btn-add-staff-member" class="btn btn-primary" style="width:100%; height:36px;">
+                  ${uiIcon('plus', 14)} <span>Tambah Guru</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Pencarian -->
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+              <div style="flex:1; min-width:220px; position:relative;">
+                <input type="search" id="input-search-staff" class="form-input" value="${escapeHtml(staffSearchQuery)}" placeholder="Cari guru (bisa ketik panggilan/potongan nama mis. 'arkan', 'desy', 'taofik')..." style="height:38px;" />
+              </div>
+              <span style="font-size:12px; color:#64748b; font-weight:600;">Menampilkan ${filteredStaff.length} dari ${staffList.length} guru</span>
+            </div>
+
+            <!-- Tabel Data Guru -->
+            <div class="responsive-table-wrap">
+              <table class="enterprise-table responsive-data-table">
+                <thead>
+                  <tr>
+                    <th style="width:54px;">No</th>
+                    <th>Nama Lengkap &amp; Gelar</th>
+                    <th style="width:185px;">Jabatan</th>
+                    <th style="width:120px;">Unit</th>
+                    <th style="width:320px; min-width:305px; text-align:right;">Aksi Cepat</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredStaff.length === 0 ? `
+                    <tr><td colspan="5" style="text-align:center; padding:24px; color:#64748b;">Tidak ada guru yang cocok dengan pencarian "${escapeHtml(staffSearchQuery)}".</td></tr>
+                  ` : filteredStaff.map((t, idx) => {
+                    const isEditing = editingStaffId === t.id;
+                    const unitBadge = t.unitHint === 'smp'
+                      ? '<span class="status-chip status-chip-blue" style="font-size:10.5px;">SMP</span>'
+                      : t.unitHint === 'smk'
+                      ? '<span class="status-chip status-chip-green" style="font-size:10.5px;">SMK</span>'
+                      : '<span class="status-chip" style="font-size:10.5px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;">Yayasan</span>';
+                    return `
+                      <tr data-staff-row="${escapeHtml(t.id)}">
+                        <td data-label="No" style="font-weight:700; color:#64748b;">${idx + 1}</td>
+                        <td data-label="Nama">
+                          ${isEditing
+                            ? `<input type="text" class="form-input staff-edit-name-input" data-id="${escapeHtml(t.id)}" value="${escapeHtml(t.name)}" style="height:32px; font-size:12.5px;" />`
+                            : `<strong style="color:#0f172a; font-size:13px;">${escapeHtml(t.name)}</strong>`
+                          }
+                        </td>
+                        <td data-label="Jabatan">
+                          ${isEditing
+                            ? `<input type="text" class="form-input staff-edit-role-input" data-id="${escapeHtml(t.id)}" value="${escapeHtml(t.role)}" style="height:32px; font-size:12.5px;" />`
+                            : `<span style="color:#334155; font-size:12.5px;">${escapeHtml(t.role)}</span>`
+                          }
+                        </td>
+                        <td data-label="Unit">${unitBadge}</td>
+                        <td data-label="Aksi" style="text-align:right; white-space:nowrap;">
+                          <div style="display:inline-flex; flex-wrap:nowrap; gap:5px; justify-content:flex-end; align-items:center;">
+                            ${isEditing ? `
+                              <button type="button" class="btn btn-sm btn-primary btn-save-staff-edit" data-id="${escapeHtml(t.id)}">Simpan</button>
+                              <button type="button" class="btn btn-sm btn-secondary btn-cancel-staff-edit">Batal</button>
+                            ` : `
+                              <button type="button" class="btn btn-sm btn-primary btn-quick-st-teacher" data-id="${escapeHtml(t.id)}" title="Langsung buat Surat Tugas untuk guru ini">+ Surat Tugas</button>
+                              <button type="button" class="btn btn-sm btn-secondary btn-quick-ai-teacher" data-id="${escapeHtml(t.id)}" title="Buat surat atau cek via AI Asisten">✨ Surat AI</button>
+                              <button type="button" class="btn btn-sm btn-secondary btn-edit-staff" data-id="${escapeHtml(t.id)}" title="Ubah nama/jabatan">✎</button>
+                              <button type="button" class="btn btn-sm btn-danger btn-del-staff" data-id="${escapeHtml(t.id)}" title="Hapus guru">🗑</button>
+                            `}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <form id="form-school-profile" class="${activeSchoolSubTab === 'guru' ? 'hidden' : ''}">
           <div class="school-two-col">
 
             <!-- KOLOM KIRI: FORM DATA SEKOLAH -->
@@ -208,19 +432,64 @@ export function renderSchoolProfileView(container) {
                 </h3>
 
                 <div style="font-size: 12px; font-weight: 700; color: #15803d; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.03em;">1. Kepala Sekolah</div>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 14px; margin-bottom: 16px;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 14px; margin-bottom: 14px;">
                   ${iconInput({ label: 'Nama Lengkap &amp; Gelar', name: 'principalName', value: school.principalName || unitDefault.principalName, icon: SVG_USER_15 })}
                   ${iconInput({ label: "NIP / NUPTK (Isi '-' jika swasta)", name: 'principalNip', value: school.principalNip || '-', icon: SVG_BARCODE_15 })}
                   ${iconInput({ label: 'Pangkat / Keterangan', name: 'principalRank', value: school.principalRank || unitDefault.principalRank, icon: SVG_AWARD_15 })}
                   ${iconInput({ label: 'Jabatan Resmi', name: 'principalTitle', value: school.principalTitle || unitDefault.principalTitle, icon: SVG_CAP_15 })}
                 </div>
 
-                <div style="border-top: 1px dashed #e2e8f0; padding-top: 14px; font-size: 12px; font-weight: 700; color: #0369a1; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.03em;">2. Tata Usaha (TU) — Opsi Pengesahan Barcode QR</div>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 14px;">
+                <!-- PENGATURAN TANDA TANGAN DIGITAL KEPALA SEKOLAH (SMK & SMP) -->
+                <div class="dual-sig-grid">
+                  ${renderDigitalSignatureCardHtml({
+                    kind: 'principal',
+                    unitId: 'smk',
+                    badgeTitle: '1. TTD Digital Kepala Sekolah SMK IT Al-Hawari',
+                    subtitle: 'Tersimpan permanen &amp; tampil di halaman detil Scan QR untuk seluruh surat resmi unit <strong>SMK</strong>.',
+                    signerName: smkSchool.principalName || 'Dian Nurhamdani, S.Pd.',
+                    sigUrl: smkSigUrl
+                  })}
+                  ${renderDigitalSignatureCardHtml({
+                    kind: 'principal',
+                    unitId: 'smp',
+                    badgeTitle: '2. TTD Digital Kepala Sekolah SMP IT Al-Hawari',
+                    subtitle: 'Tersimpan permanen &amp; tampil di halaman detil Scan QR untuk seluruh surat resmi unit <strong>SMP</strong>.',
+                    signerName: smpSchool.principalName || 'Yangyang Budiman, S.Pd.',
+                    sigUrl: smpSigUrl
+                  })}
+                </div>
+
+                <div style="border-top: 1px dashed #e2e8f0; padding-top: 14px; font-size: 12px; font-weight: 700; color: #0369a1; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.03em;">2. Tata Usaha (TU) &amp; Administrasi Keuangan (TTD Sebelah Kiri)</div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 14px; margin-bottom: 14px;">
                   ${iconInput({ label: 'Nama Kepala / Staf TU', name: 'tuName', value: school.tuName || unitDefault.tuName, icon: SVG_USER_15 })}
                   ${iconInput({ label: "NIP / NUPTK TU (Isi '-' jika swasta)", name: 'tuNip', value: school.tuNip || '-', icon: SVG_BARCODE_15 })}
                   ${iconInput({ label: 'Keterangan Unit TU', name: 'tuRank', value: school.tuRank || unitDefault.tuRank, icon: SVG_AWARD_15 })}
                   ${iconInput({ label: 'Jabatan Resmi TU', name: 'tuTitle', value: school.tuTitle || unitDefault.tuTitle, icon: SVG_CAP_15 })}
+                  ${iconInput({ label: 'Salam Pembuka Kiri (mis. Hormat kami)', name: 'adminFinanceLead', value: school.adminFinanceLead || unitDefault.adminFinanceLead || 'Hormat kami', icon: SVG_DOC_15 })}
+                  ${iconInput({ label: 'Jabatan Administrasi Keuangan', name: 'adminFinanceTitle', value: school.adminFinanceTitle || unitDefault.adminFinanceTitle || 'Bagian Administrasi', icon: SVG_CAP_15 })}
+                  ${iconInput({ label: 'Nama Penanda Tangan Admin Keuangan', name: 'adminFinanceName', value: school.adminFinanceName || unitDefault.adminFinanceName || school.tuName || '', icon: SVG_USER_15, full: true })}
+                </div>
+
+                <!-- TTD DIGITAL ADMINISTRASI KEUANGAN (SMK & SMP) -->
+                <div class="dual-sig-grid">
+                  ${renderDigitalSignatureCardHtml({
+                    kind: 'adminFinance',
+                    unitId: 'smk',
+                    badgeTitle: '1. TTD Digital Administrasi Keuangan SMK',
+                    subtitle: 'Tanda tangan basah digital untuk ditempel langsung di sebelah kiri tanda tangan Kepala Sekolah (Mail Merge / Tagihan SMK).',
+                    signerName: smkSchool.adminFinanceName || smkSchool.tuName || 'Tanti Nurkomalasari, S.Pd',
+                    sigUrl: smkAdminSigUrl,
+                    noteHtml: 'Ditempel langsung di sisi kiri surat resmi/tagihan unit <strong>SMK</strong> (bisa diaktifkan/dinonaktifkan per surat).'
+                  })}
+                  ${renderDigitalSignatureCardHtml({
+                    kind: 'adminFinance',
+                    unitId: 'smp',
+                    badgeTitle: '2. TTD Digital Administrasi Keuangan SMP',
+                    subtitle: 'Tanda tangan basah digital untuk ditempel langsung di sebelah kiri tanda tangan Kepala Sekolah (Mail Merge / Tagihan SMP).',
+                    signerName: smpSchool.adminFinanceName || smpSchool.tuName || 'Yoga Yudistira',
+                    sigUrl: smpAdminSigUrl,
+                    noteHtml: 'Ditempel langsung di sisi kiri surat resmi/tagihan unit <strong>SMP</strong> (bisa diaktifkan/dinonaktifkan per surat).'
+                  })}
                 </div>
               </div>
 
@@ -281,11 +550,12 @@ export function renderSchoolProfileView(container) {
                 </div>
                 <div class="kop-template-grid">
                   ${kopGallery.map(k => {
-                    const isActive = (school.kopImage || '') === k.dataUrl || (!school.kopImage && k.isDefault);
+                    const safeUrl = sanitizeSvgKopDataUrl(k.dataUrl || '');
+                    const isActive = sanitizeSvgKopDataUrl(school.kopImage || '') === safeUrl || (!school.kopImage && k.isDefault);
                     return `
                       <button type="button" class="kop-template-tile btn-apply-school-kop ${isActive ? 'is-active' : ''}" data-id="${k.id}" title="${escapeHtml(k.name)}">
                         ${isActive ? `<span class="kop-check-badge">${uiIcon('check', 11)}</span>` : ''}
-                        <img src="${k.dataUrl}" alt="${escapeHtml(k.name)}" style="width: 100%; height: 42px; object-fit: contain; display: block;">
+                        <img src="${safeUrl}" alt="${escapeHtml(k.name)}" style="width: 100%; height: 42px; object-fit: contain; display: block;">
                         <div style="font-size: 9.5px; font-weight: 600; color: #475569; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                           ${escapeHtml(k.category || k.name)}
                         </div>
@@ -346,11 +616,156 @@ export function renderSchoolProfileView(container) {
     </div>
   `;
 
+  // Unit editor toggle inside Profil Sekolah (SMK <-> SMP)
+  container.querySelectorAll('[data-edit-school-unit]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      editingSchoolUnitId = btn.dataset.editSchoolUnit === 'smp' ? 'smp' : 'smk';
+      renderSchoolProfileView(container);
+    });
+  });
+
   // Sub-tab switching without losing unsaved input values in DOM!
   container.querySelectorAll('.btn-school-subtab').forEach(btn => {
     btn.addEventListener('click', () => {
       activeSchoolSubTab = btn.dataset.subtab || 'profil';
       renderSchoolProfileView(container);
+    });
+  });
+
+  // Panel Data Guru & PTK handlers
+  const searchInput = container.querySelector('#input-search-staff');
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      const selStart = searchInput.selectionStart;
+      staffSearchQuery = searchInput.value;
+      renderSchoolProfileView(container);
+      const nextSearch = container.querySelector('#input-search-staff');
+      if (nextSearch) {
+        nextSearch.focus();
+        try { nextSearch.setSelectionRange(selStart, selStart); } catch {}
+      }
+    });
+  }
+
+  container.querySelector('#btn-add-staff-member')?.addEventListener('click', () => {
+    const nameEl = container.querySelector('#input-new-staff-name');
+    const roleEl = container.querySelector('#input-new-staff-role');
+    const unitEl = container.querySelector('#select-new-staff-unit');
+    const nameVal = String(nameEl?.value || '').trim();
+    if (!nameVal) {
+      showToast('Masukkan nama lengkap guru terlebih dahulu.', 'warning');
+      return;
+    }
+    store.addStaffMember({
+      name: nameVal,
+      role: String(roleEl?.value || 'Guru').trim() || 'Guru',
+      unitHint: unitEl?.value || 'yayasan'
+    });
+    showToast(`✓ Guru "${nameVal}" ditambahkan ke data sekolah & siap dikenali AI.`, 'success');
+    renderSchoolProfileView(container);
+  });
+
+  container.querySelector('#btn-reset-staff-default')?.addEventListener('click', () => {
+    if (confirm('Kembalikan daftar guru ke 27 data awal resmi Al-Hawari?')) {
+      store.resetStaffDirectory();
+      editingStaffId = '';
+      staffSearchQuery = '';
+      showToast('✓ Daftar 27 guru bawaan berhasil dipulihkan.', 'info');
+      renderSchoolProfileView(container);
+    }
+  });
+
+  container.querySelectorAll('.btn-edit-staff').forEach(btn => {
+    btn.addEventListener('click', () => {
+      editingStaffId = btn.dataset.id || '';
+      renderSchoolProfileView(container);
+    });
+  });
+  container.querySelectorAll('.btn-cancel-staff-edit').forEach(btn => {
+    btn.addEventListener('click', () => {
+      editingStaffId = '';
+      renderSchoolProfileView(container);
+    });
+  });
+  container.querySelectorAll('.btn-save-staff-edit').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      const row = container.querySelector(`[data-staff-row="${CSS.escape(id)}"]`);
+      const nextName = String(row?.querySelector('.staff-edit-name-input')?.value || '').trim();
+      const nextRole = String(row?.querySelector('.staff-edit-role-input')?.value || 'Guru').trim();
+      if (!nextName) {
+        showToast('Nama guru tidak boleh kosong.', 'warning');
+        return;
+      }
+      store.updateStaffMember(id, { name: nextName, role: nextRole });
+      editingStaffId = '';
+      showToast(`✓ Data guru "${nextName}" diperbarui.`, 'success');
+      renderSchoolProfileView(container);
+    });
+  });
+  container.querySelectorAll('.btn-del-staff').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      const target = staffList.find(t => t.id === id);
+      if (!target) return;
+      if (confirm(`Hapus "${target.name}" dari daftar guru sekolah?`)) {
+        store.removeStaffMember(id);
+        showToast(`Data "${target.name}" dihapus dari direktori.`, 'info');
+        renderSchoolProfileView(container);
+      }
+    });
+  });
+
+  // Aksi cepat buat Surat Tugas langsung atas nama guru terpilih
+  container.querySelectorAll('.btn-quick-st-teacher').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const teacher = staffList.find(t => t.id === btn.dataset.id);
+      if (!teacher) return;
+      const targetUnit = (teacher.unitHint === 'smp' || teacher.unitHint === 'smk') ? teacher.unitHint : activeUnitId;
+      const targetSchool = resolveSchoolProfileForUnit(targetUnit, store.getSchoolProfile(), store.getKopGallery());
+      const curOpts = store.getLetterOptions();
+      const docModel = buildSuratTugasSppdDocModel({
+        assignees: [{ nama: teacher.name, jabatan: teacher.role || 'Guru' }],
+        maksudTugas: '[Isi maksud penugasan]',
+        tujuanLokasi: '[Lokasi Tujuan]'
+      }, targetSchool, {
+        ...curOpts,
+        includeSuratTugas: true,
+        includeSppd: true,
+        paperSize: curOpts.paperSize || 'f4'
+      });
+      const converted = docModelToSmartPages(docModel, targetSchool);
+      store.setState({
+        document: docModel,
+        smartDocument: {
+          pages: converted.pages,
+          meta: converted.meta,
+          targetUnitId: targetUnit,
+          schoolProfile: targetSchool
+        }
+      }, true);
+      showToast(`✓ Draf Surat Tugas atas nama ${teacher.name} siap di Word Pro!`, 'success');
+      const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
+      if (smartTab) smartTab.click();
+    });
+  });
+
+  // Aksi cepat buka AI Asisten dengan nama guru terpilih
+  container.querySelectorAll('.btn-quick-ai-teacher').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const teacher = staffList.find(t => t.id === btn.dataset.id);
+      if (!teacher) return;
+      const aiTab = document.querySelector('.nav-tab[data-tab="ai-chat"]');
+      if (aiTab) aiTab.click();
+      setTimeout(() => {
+        const inputEl = document.querySelector('.aichat-page-shell [data-chat-input="1"]') || document.querySelector('[data-chat-input="1"]');
+        if (inputEl) {
+          inputEl.value = `Buatkan surat resmi atas nama guru ${teacher.name} (${teacher.role}) untuk keperluan `;
+          inputEl.focus();
+          inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+        }
+      }, 120);
+      showToast(`Prompt surat untuk ${teacher.name} disiapkan di AI Asisten.`, 'info');
     });
   });
 
@@ -360,14 +775,14 @@ export function renderSchoolProfileView(container) {
       const id = btn.dataset.id;
       const kop = store.getKopGallery().find(k => k.id === id);
       if (kop) {
-        store.updateSchoolProfile({ kopImage: kop.dataUrl });
-        showToast(`Kop aktif diatur ke: ${kop.name}`, 'success');
+        store.updateSchoolProfile({ kopImage: kop.dataUrl }, activeUnitId);
+        showToast(`Kop aktif ${isSmp ? 'SMP' : 'SMK'} diatur ke: ${kop.name}`, 'success');
         renderSchoolProfileView(container);
       }
     });
   });
 
-  // Reset ke default unit aktif (SMP atau SMK)
+  // Reset ke default unit yang sedang diedit (SMP atau SMK)
   const btnReset = container.querySelector('#btn-reset-school-default');
   if (btnReset) {
     btnReset.addEventListener('click', () => {
@@ -375,33 +790,106 @@ export function renderSchoolProfileView(container) {
       if (confirm(`Kembalikan data profil sekolah dan kop surat ke pengaturan awal bawaan ${unitLabel}?`)) {
         const defaultCopy = getDefaultSchoolProfileForUnit(activeUnitId);
         defaultCopy.kopImage = getDefaultKopGalleryForUnit(activeUnitId)[0]?.dataUrl || DEFAULT_KOP_DATA_URL;
+        defaultCopy.principalSignatureImage = '';
+        defaultCopy.signatureUpdatedAt = '';
+        defaultCopy.adminFinanceSignatureImage = '';
+        defaultCopy.adminFinanceSignatureUpdatedAt = '';
         defaultCopy.showKopLeftLogo = true;
         defaultCopy.showKopRightLogo = true;
         defaultCopy.showKopContact = true;
-        store.updateSchoolProfile(defaultCopy);
+        store.updateSchoolProfile(defaultCopy, activeUnitId);
         renderSchoolProfileView(container);
         showToast(`Profil ${unitLabel} dikembalikan ke pengaturan default.`, 'info');
       }
     });
   }
 
-  // Form submit handling
+  // Helper membaca input teks yang sedang diketik agar upload TTD tidak menghapus ketikan belum tersimpan
+  const collectFormFieldsDraft = (formEl) => {
+    if (!formEl) return {};
+    const fd = new FormData(formEl);
+    const patch = {};
+    for (const [key, val] of fd.entries()) {
+      if (key === 'showKopLeftLogo' || key === 'showKopRightLogo' || key === 'showKopContact') continue;
+      patch[key] = typeof val === 'string' ? val.trim() : val;
+    }
+    patch.showKopLeftLogo = !!formEl.querySelector('input[name="showKopLeftLogo"]')?.checked;
+    patch.showKopRightLogo = !!formEl.querySelector('input[name="showKopRightLogo"]')?.checked;
+    patch.showKopContact = !!formEl.querySelector('input[name="showKopContact"]')?.checked;
+    return patch;
+  };
+
+  // Upload & Simpan Permanen Gambar TTD Digital (Kepsek & Administrasi Keuangan SMK/SMP)
   const form = container.querySelector('#form-school-profile');
+  const bindSignatureUploader = (kind, unitKey) => {
+    const unitLabel = unitKey === 'smp' ? 'SMP IT Al-Hawari - Cibiuk' : 'SMK IT Al-Hawari';
+    const isAdminKind = kind === 'adminFinance';
+    const idPrefix = isAdminKind ? 'admin-sig' : 'principal-sig';
+    const imgField = isAdminKind ? 'adminFinanceSignatureImage' : 'principalSignatureImage';
+    const timeField = isAdminKind ? 'adminFinanceSignatureUpdatedAt' : 'signatureUpdatedAt';
+    const roleLabel = isAdminKind ? 'Administrasi Keuangan' : 'Kepala Sekolah';
+
+    const sigInputEl = container.querySelector(`#input-${idPrefix}-file-${unitKey}`);
+    const btnUploadSig = container.querySelector(`#btn-upload-${idPrefix}-${unitKey}`);
+    const btnRemoveSig = container.querySelector(`#btn-remove-${idPrefix}-${unitKey}`);
+    const chkCleanBg = container.querySelector(`#chk-${idPrefix}-clean-${unitKey}`);
+
+    if (btnUploadSig && sigInputEl) {
+      btnUploadSig.addEventListener('click', () => sigInputEl.click());
+      sigInputEl.addEventListener('change', async (ev) => {
+        const file = ev.target.files?.[0];
+        ev.target.value = '';
+        if (!file) return;
+        const origHtml = btnUploadSig.innerHTML;
+        btnUploadSig.disabled = true;
+        btnUploadSig.innerHTML = `${uiIcon('loader', 13, 'spin-icon')}<span>Memproses TTD...</span>`;
+        try {
+          const processed = await processSignatureImageFile(file, {
+            removeWhiteBg: chkCleanBg ? Boolean(chkCleanBg.checked) : true
+          });
+          const draftPatch = unitKey === activeUnitId ? collectFormFieldsDraft(form) : {};
+          store.updateSchoolProfile({
+            ...draftPatch,
+            [imgField]: processed.dataUrl,
+            [timeField]: new Date().toISOString()
+          }, unitKey);
+          showToast(`✓ TTD Digital ${roleLabel} ${unitLabel} (${processed.sizeLabel}) tersimpan permanen!`, 'success');
+          renderSchoolProfileView(container);
+        } catch (err) {
+          btnUploadSig.disabled = false;
+          btnUploadSig.innerHTML = origHtml;
+          showToast(err?.message || `Gagal mengunggah gambar TTD ${roleLabel} ${unitLabel}.`, 'error');
+        }
+      });
+    }
+
+    if (btnRemoveSig) {
+      btnRemoveSig.addEventListener('click', () => {
+        if (!confirm(`Hapus gambar tanda tangan digital ${roleLabel} ${unitLabel}?`)) return;
+        const draftPatch = unitKey === activeUnitId ? collectFormFieldsDraft(form) : {};
+        store.updateSchoolProfile({
+          ...draftPatch,
+          [imgField]: '',
+          [timeField]: ''
+        }, unitKey);
+        showToast(`Tanda tangan digital ${roleLabel} ${unitLabel} dihapus.`, 'info');
+        renderSchoolProfileView(container);
+      });
+    }
+  };
+
+  bindSignatureUploader('principal', 'smk');
+  bindSignatureUploader('principal', 'smp');
+  bindSignatureUploader('adminFinance', 'smk');
+  bindSignatureUploader('adminFinance', 'smp');
+
+  // Form submit handling
   form.onsubmit = (e) => {
     e.preventDefault();
-    const formData = new FormData(form);
-    const updated = {};
-    for (const [key, val] of formData.entries()) {
-      if (key === 'showKopLeftLogo' || key === 'showKopRightLogo' || key === 'showKopContact') continue;
-      updated[key] = typeof val === 'string' ? val.trim() : val;
-    }
-    updated.showKopLeftLogo = !!form.querySelector('input[name="showKopLeftLogo"]')?.checked;
-    updated.showKopRightLogo = !!form.querySelector('input[name="showKopRightLogo"]')?.checked;
-    updated.showKopContact = !!form.querySelector('input[name="showKopContact"]')?.checked;
-
-    store.updateSchoolProfile(updated);
+    const updated = collectFormFieldsDraft(form);
+    store.updateSchoolProfile(updated, activeUnitId);
     renderSchoolProfileView(container);
-    showToast('Profil sekolah dan kop surat berhasil disimpan permanen.', 'success');
+    showToast(`Profil ${isSmp ? 'SMP IT Al-Hawari - Cibiuk' : 'SMK IT Al-Hawari'} dan kop surat berhasil disimpan permanen.`, 'success');
   };
 }
 

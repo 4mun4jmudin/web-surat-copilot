@@ -3,7 +3,7 @@
  * Menyediakan caching offline untuk antarmuka, aset Word (.docx) generator, dan pustaka lokal.
  */
 
-const CACHE_NAME = 'ai-docbuilder-pwa-v42-20261123';
+const CACHE_NAME = 'ai-docbuilder-pwa-v61-20261128';
 
 const PRECACHE_ASSETS = [
   './',
@@ -29,6 +29,8 @@ const PRECACHE_ASSETS = [
   './vendor/jszip.min.js',
   './vendor/docx-preview.min.js',
   './vendor/docx-preview.min.mjs',
+  './vendor/pdf.min.mjs',
+  './vendor/pdf.worker.min.mjs',
   './vendor/qrcode.mjs',
   './vendor/qrcode_UTF8.mjs',
   './js/main.js',
@@ -57,9 +59,13 @@ const PRECACHE_ASSETS = [
   './js/letters/agenda.js',
   './js/letters/builder.js',
   './js/letters/defaultKop.js',
+  './js/letters/fileCompressor.js',
+  './js/letters/imageMedia.js',
   './js/letters/incoming.js',
+  './js/letters/mailMerge.js',
   './js/letters/numbering.js',
   './js/letters/schoolProfile.js',
+  './js/letters/signatureMedia.js',
   './js/letters/smartNaming.js',
   './js/letters/verification.js',
   './js/letters/wordFormat.js',
@@ -73,8 +79,10 @@ const PRECACHE_ASSETS = [
   './js/ui/consistencyView.js',
   './js/ui/editor.js',
   './js/ui/icons.js',
+  './js/ui/imageCanvasHelper.js',
   './js/ui/letterFormView.js',
   './js/ui/loginView.js',
+  './js/ui/mailMergeView.js',
   './js/ui/notification.js',
   './js/ui/incomingLettersView.js',
   './js/ui/outgoingLettersView.js',

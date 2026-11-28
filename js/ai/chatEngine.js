@@ -6,6 +6,11 @@
 
 import { formatKnowledgeReferencesSection } from './prompts.js';
 import { shouldAllowLayoutRestructure } from './surgicalEdit.js';
+import {
+  DEFAULT_TEACHERS,
+  applyStaffMatchesToAiResult,
+  formatStaffDirectoryForPrompt
+} from '../letters/staffDirectory.js';
 
 export const CHAT_FOLDERS = Object.freeze({
   ALL: 'all',
@@ -56,6 +61,7 @@ export function createChatSession({
   id = '',
   title = 'Percakapan Baru',
   targetWorkspace = 'smart-canvas',
+  aiInteractionMode = 'smart_consult',
   activeModelId = '',
   pinned = false,
   archived = false,
@@ -63,6 +69,7 @@ export function createChatSession({
   messages = []
 } = {}) {
   const now = new Date().toISOString();
+  const safeMode = ['smart_consult', 'consult', 'direct_apply'].includes(aiInteractionMode) ? aiInteractionMode : 'smart_consult';
   return {
     id: id || `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: String(title || 'Percakapan Baru').trim() || 'Percakapan Baru',
@@ -71,6 +78,7 @@ export function createChatSession({
     trashed: Boolean(trashed),
     isAutoTitle: true,
     targetWorkspace: targetWorkspace === 'canvas' || targetWorkspace === 'none' ? targetWorkspace : 'smart-canvas',
+    aiInteractionMode: safeMode,
     activeModelId: activeModelId || '',
     messages: Array.isArray(messages) ? messages : [],
     createdAt: now,
@@ -85,7 +93,10 @@ export function createChatMessage({
   replyIntro = '',
   checklist = [],
   followUpQuestion = '',
+  quickReplies = [],
+  letterOutline = null,
   action = null,
+  matchedTeachers = null,
   attachments = [],
   modelLabel = '',
   timestamp = ''
@@ -97,7 +108,10 @@ export function createChatMessage({
     ...(replyIntro ? { replyIntro: String(replyIntro) } : {}),
     checklist: Array.isArray(checklist) ? checklist.filter(Boolean).map(String) : [],
     ...(followUpQuestion ? { followUpQuestion: String(followUpQuestion) } : {}),
+    ...(Array.isArray(quickReplies) && quickReplies.length > 0 ? { quickReplies: quickReplies.filter(Boolean).map(String).slice(0, 5) } : {}),
+    ...(letterOutline && typeof letterOutline === 'object' ? { letterOutline } : {}),
     ...(action && typeof action === 'object' ? { action } : {}),
+    ...(Array.isArray(matchedTeachers) && matchedTeachers.length > 0 ? { matchedTeachers } : {}),
     attachments: Array.isArray(attachments) ? attachments : [],
     ...(modelLabel ? { modelLabel: String(modelLabel) } : {}),
     timestamp: timestamp || new Date().toISOString()
@@ -242,7 +256,19 @@ SKEMA JSON WAJIB:
   "checklist": [
     "Poin ringkas tindakan / temuan / saran (opsional 0-5 poin singkat)"
   ],
-  "followUpQuestion": "Pertanyaan tindak lanjut yang membantu pengguna (mis. 'Apakah Anda ingin saya langsung menerapkan perbaikannya pada editor?' atau saran lanjutan bila intent = chat).",
+  "followUpQuestion": "Pertanyaan tindak lanjut yang membantu pengguna (mis. 'Apakah Anda ingin saya langsung menerapkan perbaikannya pada editor?' atau pertanyaan klarifikasi data yang kurang saat intent = chat).",
+  "quickReplies": [
+    "Tombol saran jawaban cepat opsional (0-4 opsi singkat yang bisa langsung diklik user saat berdiskusi)"
+  ],
+  "letterOutline": {
+    "// Opsional: isi saat intent === 'chat' bila ingin menampilkan rancangan/kerangka surat sebelum dibuat penuh": true,
+    "letterTitle": "JUDUL RENCANA SURAT",
+    "kodeJenisSurat": "UND | ST | KET | ...",
+    "targetUnit": "smk | smp",
+    "tujuan": "Yth. ...",
+    "mainPoints": ["Poin isi 1", "Poin isi 2"],
+    "missingDetails": ["Data penting yang belum lengkap, mis. Tanggal / Nama Guru"]
+  },
     "letterDraft": {
     "// Hanya diisi jika intent === 'create_letter'": true,
     "targetUnit": "smk | smp",
@@ -301,7 +327,8 @@ SKEMA JSON WAJIB:
 
 ATURAN KETAT:
 - JIKA intent === "edit_letter" & mode kunci aktif: WAJIB pakai "editScope": "surgical" dengan "patches" tepat di "blockId" / "(row, col)" dokumen terbuka. DILARANG membuat ulang tabel SPPD atau menghapus "[QR_SLOT_TERKUNCI]".
-- Selalu gunakan Nama Sekolah, Nama Kepala Sekolah, dan Kode Unit pada KONTEKS SEKOLAH yang diberikan (mis. SMK IT Al-Hawari / SMKITA atau SMP IT Al-Hawari - Cibiuk / SMPITA). Jangan mengarang data sensitif jika belum disebut pengguna (gunakan placeholder [Nama Siswa], dll.).
+- Selalu gunakan Nama Sekolah, Nama Kepala Sekolah, dan Kode Unit pada KONTEKS SEKOLAH yang diberikan (mis. SMK IT Al-Hawari / SMKITA atau SMP IT Al-Hawari - Cibiuk / SMPITA). Jangan mengarang data siswa jika belum disebut pengguna (gunakan placeholder [Nama Siswa], dll.).
+- PENCOCOKAN PINTAR DATA GURU: Selalu periksa DAFTAR RESMI GURU & PENDIDIK SEKOLAH pada pesan pengguna. Walau pengguna hanya menyebut nama panggilan, satu potongan nama, tanpa gelar, atau typo ringan (mis. "pak cecep", "pa arkan", "bu yola", "taupik", "taofik", "nadip", "bu desy", "bu ajeng"), identifikasi guru yang tepat, sebutkan hasil pengecekan nama resminya di "reply"/"checklist", dan tuliskan NAMA LENGKAP + GELAR RESMI di dalam isi surat / tabel / identitas!
 - Jika dokumen terbuka masih kosong tetapi pengguna menyuruh membuat surat, gunakan intent "create_letter" dan isi "letterDraft".
 - Untuk "Surat Tugas + SPPD", boleh mengisi "letterDraft" dengan { "templatePreset": "surat_tugas_sppd", "letterTitle": "SURAT TUGAS & SPPD", "kodeJenisSurat": "ST", "formData": { "assignees": [...], "maksudTugas": "...", "tujuanLokasi": "...", "maksudSppd": "...", "kendaraan": "Mobil", "lamaHari": "1", "tglBerangkat": "...", "tglKembali": "..." }, "blocks": [{ "type": "paragraph", "text": "Template Surat Tugas & SPPD" }] }.
 `.trim();
@@ -313,6 +340,29 @@ ATURAN KHUSUS MODE KANVAS LANGSUNG (WAJIB):
 - Jika ada data detail yang belum disebut (misal nomor, jam, nama program), tetap buat/edit suratnya sekarang juga memakai placeholder rapi seperti [Nama Program] atau isian standar sekolah yang wajar agar dokumen di kanvas langsung terbarui seketika.
 - Kosongkan "followUpQuestion" (atau isi saran opsional sangat singkat); JANGAN pernah bertanya "Apakah Anda ingin saya terapkan?" karena perubahan langsung diterapkan otomatis ke kanvas.
 `.trim();
+
+export const CONSULTATIVE_CHAT_SYSTEM_SUFFIX = `
+ATURAN KHUSUS MODE NGOBROL & RANCANG DULU (CONSULTATIVE):
+- Pengguna sedang ingin BERDISKUSI, BERTANYA, atau MERANCANG KERANGKA SURAT secara matang terlebih dahulu sebelum draf akhir dicetak ke kanvas!
+- WAJIB kembalikan "intent": "chat" (JANGAN mengisi "letterDraft" atau "editPlan" penuh) selama pengguna masih berdiskusi/mengklarifikasi/merancang, kecuali pengguna dengan jelas menulis perintah penutup seperti "langsung buatkan sekarang" atau "terapkan draf lengkapnya".
+- Analisis tujuan surat, kesesuaian unit (SMP IT vs SMK IT Al-Hawari), pencocokan nama guru dari direktori, etika redaksi PUEBI, serta data penting apa saja yang masih kurang (tanggal, jam, tempat, nama penerima/siswa/guru, dasar kegiatan).
+- Isi "letterOutline" bila membahas rencana pembuatan surat, dan berikan 2-4 "quickReplies" berupa tombol jawaban cepat agar pengguna tinggal klik untuk melengkapi data atau menekan tombol pembuatan surat penuh!
+`.trim();
+
+export const SMART_CONSULT_SYSTEM_SUFFIX = `
+ATURAN KHUSUS MODE CERDAS (ADAPTIF — DISKUSI BILA KURANG, PRESISI SAAT EKSEKUSI):
+- Bedakan dengan cerdas antara:
+  (A) Pengguna ingin ngobrol/konsultasi, atau meminta buat surat TAPI informasi intinya masih sangat umum/kurang (misalnya belum jelas unit SMP/SMK, kegiatan/keperluan apa, siapa penerima/guru/siswa yang dituju, kapan waktunya) -> Balas dengan "intent": "chat", jelaskan saran terbaik, sebutkan data spesifik yang perlu dikonfirmasi di "checklist" / "letterOutline", lalu sediakan 2-4 "quickReplies" (misal opsi unit SMP/SMK, opsi melengkapi detail, atau opsi "Buatkan Draf Contoh Langsung").
+  (B) Pengguna sudah menyebut detail cukup jelas (kegiatan/perihal + waktu/nama/tujuan), atau menyuruh "langsung buat"/"pakai data yang ada saja", atau memerintahkan edit dokumen terbuka (PUEBI, ubah margin, ganti nama/tanggal/tabel) -> Eksekusi SEKARANG dengan "intent": "create_letter" atau "edit_letter" yang tajam, rapi, PUEBI sempurna, dan akurat sesuai unit SMP/SMK & daftar guru!
+`.trim();
+
+/**
+ * Mendeteksi apakah pesan pengguna secara eksplisit meminta draf langsung (bypass mode konsultasi).
+ */
+export function isExplicitDraftNowCommand(message = '') {
+  const txt = String(message || '').trim().toLowerCase();
+  return /\b(langsung\s+(?:buat|buatkan|terapkan|eksekusi|jadi|cetak)|buatkan\s+(?:draf\s+)?(?:lengkap|sekarang|penuh)|terapkan\s+sekarang|lanjut\s+buatkan)\b/i.test(txt);
+}
 
 /**
  * Mendeteksi apakah pesan pengguna merupakan perintah aksi buat/ubah dokumen (bukan sekadar tanya jawab)
@@ -341,6 +391,7 @@ export function buildChatCopilotUserPrompt({
   address = '',
   tuName = '',
   dateStr = '',
+  staffDirectory = DEFAULT_TEACHERS,
   references = [],
   matchMode = 'fresh',
   totalKnowledgeCount = 0,
@@ -351,6 +402,7 @@ export function buildChatCopilotUserPrompt({
   const isSmp = unitId === 'smp' || /\bsmp\b/i.test(String(schoolName || schoolCode || ''));
   const resolvedSchoolCode = schoolCode || (isSmp ? 'SMPITA' : 'SMKITA');
   const resolvedPrincipal = principalName || (isSmp ? 'Yangyang Budiman, S.Pd.' : 'Dian Nurhamdani, S.Pd.');
+  const staffSection = formatStaffDirectoryForPrompt({ staffDirectory, userMessage });
   const refSection = formatKnowledgeReferencesSection({
     references,
     matchMode,
@@ -369,7 +421,11 @@ export function buildChatCopilotUserPrompt({
 
   const directApplyDirective = executionMode === 'direct_apply'
     ? '\nMODE EKSEKUSI LANGSUNG KE KANVAS AKTIF: Pengguna sedang bekerja langsung di dalam editor. Apabila pesan pengguna menginstruksikan membuat surat baru, menambah isi/jadwal/bagian, mengubah teks/identitas/data, atau mengatur format (meski detailnya singkat — lengkapi bagian standar secara wajar atau gunakan placeholder [..] yang rapi), WAJIB langsung kembalikan intent "create_letter" atau "edit_letter" beserta payload lengkap agar langsung diperbarui di kanvas tanpa bertanya konfirmasi penerapan! Gunakan intent "chat" HANYA jika pengguna murni bertanya/berkonsultasi tanpa meminta pembuatan atau perubahan dokumen. Untuk followUpQuestion pada create_letter/edit_letter, kosongkan saja atau beri saran penyempurnaan lanjutan yang singkat.'
-    : '';
+    : (executionMode === 'consult'
+        ? '\nMODE NGOBROL & RANCANG DULU AKTIF: Jawab secara konsultatif (intent: "chat"), cek kelengkapan data (unit SMP/SMK, nama, tanggal, tempat, keperluan), usulkan kerangka "letterOutline" serta "quickReplies" yang membantu sebelum menulis draf lengkap.'
+        : (executionMode === 'smart_consult'
+            ? '\nMODE CERDAS ADAPTIF AKTIF: Jika perintah surat masih kurang detail penting atau pengguna mengajak diskusi, tanya/klarifikasi dulu dengan "intent": "chat" + "letterOutline" + "quickReplies". Jika detail sudah cukup jelas atau pengguna menyuruh langsung buat/edit, langsung kembalikan "intent": "create_letter" / "edit_letter".'
+            : ''));
 
   const attSection = Array.isArray(attachmentsMeta) && attachmentsMeta.length > 0
     ? `Lampiran Pengguna Saat Ini: ${attachmentsMeta.map(a => `${a.name || 'berkas'} (${a.mimeType || 'file'})`).join(', ')}. Baca isi lampiran ini dengan teliti bila relevan dengan pertanyaan/perintah.`
@@ -388,6 +444,8 @@ KONTEKS SEKOLAH (UNIT TARGET TERDETEKSI: ${isSmp ? 'SMP' : 'SMK'}):
 - Tanggal Hari Ini: ${dateStr || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}
 - ${modeDirective}${directApplyDirective}
 
+${staffSection}
+
 ${openDocSection}
 
 ${refSection}
@@ -402,7 +460,8 @@ export function normalizeAiChatResponse(parsedJson, {
   allowLayoutRestructure = false,
   executionMode = 'confirm',
   targetUnitId = '',
-  targetSchoolProfile = null
+  targetSchoolProfile = null,
+  staffDirectory = DEFAULT_TEACHERS
 } = {}) {
   const raw = (parsedJson && typeof parsedJson === 'object') ? parsedJson : {};
   let intent = String(raw.intent || '').trim().toLowerCase();
@@ -505,6 +564,48 @@ export function normalizeAiChatResponse(parsedJson, {
     ? raw.checklist.map(x => String(x || '').trim()).filter(Boolean).slice(0, 6)
     : [];
 
+  const quickReplies = Array.isArray(raw.quickReplies)
+    ? [...new Set(raw.quickReplies.map(x => String(x || '').trim()).filter(Boolean))].slice(0, 5)
+    : [];
+
+  let letterOutline = null;
+  if (raw.letterOutline && typeof raw.letterOutline === 'object') {
+    const o = raw.letterOutline;
+    const mainPoints = Array.isArray(o.mainPoints) ? o.mainPoints.map(x => String(x || '').trim()).filter(Boolean).slice(0, 8) : [];
+    const missingDetails = Array.isArray(o.missingDetails) ? o.missingDetails.map(x => String(x || '').trim()).filter(Boolean).slice(0, 6) : [];
+    if (o.letterTitle || mainPoints.length > 0 || missingDetails.length > 0) {
+      letterOutline = {
+        letterTitle: String(o.letterTitle || 'RENCANA SURAT').trim(),
+        kodeJenisSurat: String(o.kodeJenisSurat || '').trim(),
+        targetUnit: String(o.targetUnit || resolvedUnit || '').toLowerCase(),
+        tujuan: String(o.tujuan || '').trim(),
+        mainPoints,
+        missingDetails
+      };
+    }
+  }
+
+  // Dalam mode 'consult' murni, jangan langsung terapkan draft kecuali pengguna eksplisit menyuruh buatkan sekarang
+  if (executionMode === 'consult' && intent !== 'chat' && !isExplicitDraftNowCommand(userMessage)) {
+    if (intent === 'create_letter' && letterDraft && !letterOutline) {
+      letterOutline = {
+        letterTitle: String(letterDraft.letterTitle || letterDraft.title || 'RENCANA SURAT').trim(),
+        kodeJenisSurat: String(letterDraft.kodeJenisSurat || '').trim(),
+        targetUnit: String(letterDraft.targetUnit || resolvedUnit || '').toLowerCase(),
+        tujuan: String(letterDraft.tujuan || '').trim(),
+        mainPoints: (letterDraft.blocks || [])
+          .filter(b => b && (b.text || b.runs))
+          .map(b => String(b.text || b.runs?.map(r => r.text).join('') || '').trim())
+          .filter(Boolean)
+          .slice(0, 4),
+        missingDetails: []
+      };
+    }
+    intent = 'chat';
+    letterDraft = null;
+    editPlan = null;
+  }
+
   let reply = String(raw.reply || raw.message || raw.answer || raw.summaryOfChanges || '').trim();
   if (!reply) {
     if (intent === 'create_letter') {
@@ -529,12 +630,17 @@ export function normalizeAiChatResponse(parsedJson, {
     }
   }
 
-  return {
+  return applyStaffMatchesToAiResult({
     intent,
     reply,
     checklist,
     followUpQuestion,
+    quickReplies,
+    letterOutline,
     letterDraft,
     editPlan
-  };
+  }, {
+    userMessage,
+    staffDirectory: targetSchoolProfile?.staffDirectory || staffDirectory
+  });
 }

@@ -32,6 +32,17 @@ import {
   applySurgicalPatchesToDocModel
 } from '../ai/surgicalEdit.js';
 import { aiJsonToSmartDocModel, docModelToSmartPages } from './smartWordCanvas.js';
+import { extractClipboardImageFiles, processEmbeddedImageSource } from '../letters/imageMedia.js';
+
+const chatImageThumbMap = new Map();
+function rememberChatThumb(attId, dataUrl) {
+  if (!attId || !dataUrl) return;
+  chatImageThumbMap.set(attId, dataUrl);
+  if (chatImageThumbMap.size > 30) {
+    const oldestKey = chatImageThumbMap.keys().next().value;
+    chatImageThumbMap.delete(oldestKey);
+  }
+}
 
 function esc(str = '') {
   return String(str ?? '')
@@ -60,7 +71,23 @@ function formatRichInlineText(raw = '') {
     .replace(/\r?\n/g, '<br>');
 }
 
-function readFileAsAttachment(file) {
+async function readFileAsAttachment(file) {
+  if (String(file?.type || '').toLowerCase().startsWith('image/')) {
+    const processed = await processEmbeddedImageSource(file, { maxDimensionPx: 1400 });
+    const dataUrl = processed.src || '';
+    const idx = dataUrl.indexOf(';base64,');
+    const base64Data = idx >= 0 ? dataUrl.slice(idx + 8) : '';
+    const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    rememberChatThumb(id, dataUrl);
+    return {
+      id,
+      name: file.name || `gambar_${new Date().toLocaleTimeString('id-ID').replace(/[:.]/g, '-')}.png`,
+      mimeType: processed.mimeType || file.type || 'image/png',
+      sizeKb: Math.max(1, Math.round((base64Data.length * 0.75) / 1024)),
+      base64Data,
+      previewDataUrl: dataUrl
+    };
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -203,6 +230,7 @@ function applyActionToStoreWorkspace(action, explicitWorkspace = '') {
 
     if (targetWs === 'canvas') {
       store.clearActiveUploadedDocx();
+      store.setActiveVaultId(null, 'standard');
       store.setState({ document: docModel, docxViewMode: 'canvas' }, true);
     } else {
       const converted = docModelToSmartPages(docModel, school);
@@ -318,9 +346,19 @@ function applyActionToStoreWorkspace(action, explicitWorkspace = '') {
       if (patchResult.pageSetupUpdates) {
         store.updateLetterOptions(patchResult.pageSetupUpdates);
       }
+      const patchedPages = explicitSwitchUnit && effectiveSmartSchool?.kopImage
+        ? (patchResult.pages || []).map((p, idx) => {
+            if (idx !== 0 || typeof p?.html !== 'string') return p;
+            const nextHtml = p.html.replace(
+              /(<img\b[^>]*class=["'][^"']*sheet-kop-image[^"']*["'][^>]*\bsrc=["'])([^"']+)(["'])/i,
+              `$1${effectiveSmartSchool.kopImage}$3`
+            );
+            return nextHtml === p.html ? p : { ...p, html: nextHtml };
+          })
+        : patchResult.pages;
       nextSmart = {
         ...(state.smartDocument || {}),
-        pages: patchResult.pages,
+        pages: patchedPages,
         meta: patchResult.meta || state.smartDocument?.meta,
         targetUnitId: effectiveSmartSchool.unitId,
         schoolProfile: effectiveSmartSchool,
@@ -443,7 +481,12 @@ function initChatController(rootEl, config = {}) {
       const timeTxt = formatTimeOnly(m.timestamp);
       if (m.role === 'user') {
         const attHtml = Array.isArray(m.attachments) && m.attachments.length > 0
-          ? `<div class="aichat-msg-atts">${m.attachments.map(a => `<span class="aichat-att-pill">📎 ${esc(a.name)}</span>`).join('')}</div>`
+          ? `<div class="aichat-msg-atts">${m.attachments.map(a => {
+              const thumb = chatImageThumbMap.get(a.id);
+              return thumb
+                ? `<div class="aichat-att-thumb-pill"><img src="${esc(thumb)}" alt="${esc(a.name)}" /><span>${esc(a.name)}</span></div>`
+                : `<span class="aichat-att-pill">📎 ${esc(a.name)}</span>`;
+            }).join('')}</div>`
           : '';
         return `
           <div class="aichat-msg-row is-user">
@@ -477,6 +520,12 @@ function initChatController(rootEl, config = {}) {
         ? `<div class="aichat-followup">${formatRichInlineText(m.followUpQuestion)}</div>`
         : '';
 
+      const matchedTeacherChip = Array.isArray(m.matchedTeachers) && m.matchedTeachers.length > 0
+        ? `<div style="display:inline-flex;align-items:center;gap:5px;margin-top:6px;margin-right:4px;margin-bottom:2px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:#ecfeff;color:#0e7490;border:1px solid #a5f3fc;">
+             <span>👨‍🏫 Guru Terverifikasi: ${esc(m.matchedTeachers.map(t => t.name).join(', '))}</span>
+           </div>`
+        : '';
+
       let actionBarHtml = '';
       if (m.action && (m.action.type === 'create_letter' || m.action.type === 'edit_letter')) {
         const status = m.action.status || 'pending';
@@ -490,6 +539,7 @@ function initChatController(rootEl, config = {}) {
                <span>Kepsek: ${esc(actionSchoolObj.principalName)}</span>
              </div>`
           : '';
+        const combinedChipsHtml = `${unitSignerChip}${matchedTeacherChip ? ` ${matchedTeacherChip}` : ''}`;
         const diffOpen = expandedDiffIds.has(m.id);
         let diffHtml = '';
         if (diffOpen) {
@@ -516,7 +566,7 @@ function initChatController(rootEl, config = {}) {
           const hasUndo = sharedUndoMap.has(m.id);
           const appliedWsLabel = m.action.appliedWorkspace === 'canvas' ? 'di Lembar Kerja' : 'di Word Pro';
           actionBarHtml = `
-            ${unitSignerChip}
+            ${combinedChipsHtml}
             <div class="aichat-action-bar">
               <span class="aichat-applied-pill">${SVG_CHECK} ${isDirectCanvasDrawer ? `Langsung Diterapkan ${appliedWsLabel}` : `Sudah Diterapkan ${appliedWsLabel}`}</span>
               <button type="button" class="aichat-btn-sec" data-msg-act="toggle-diff" data-msg-id="${esc(m.id)}">${SVG_EYE} ${diffOpen ? 'Tutup Rincian' : 'Lihat Perubahan'}</button>
@@ -527,7 +577,7 @@ function initChatController(rootEl, config = {}) {
           `;
         } else {
           actionBarHtml = `
-            ${unitSignerChip}
+            ${combinedChipsHtml}
             <div class="aichat-action-bar">
               ${isCreate ? `
                 <button type="button" class="aichat-btn-primary" data-msg-act="apply" data-msg-id="${esc(m.id)}" data-ws="${esc(config.editorKind || (session.targetWorkspace === 'canvas' ? 'canvas' : 'smart-canvas'))}">
@@ -550,7 +600,37 @@ function initChatController(rootEl, config = {}) {
             ${diffHtml}
           `;
         }
+      } else if (matchedTeacherChip) {
+        actionBarHtml = matchedTeacherChip;
       }
+
+      let outlineHtml = '';
+      if (m.letterOutline && typeof m.letterOutline === 'object') {
+        const out = m.letterOutline;
+        const unitTag = out.targetUnit === 'smp' ? 'SMP IT' : (out.targetUnit === 'smk' ? 'SMK IT' : '');
+        outlineHtml = `
+          <div class="aichat-outline-card">
+            <div class="aichat-outline-head">
+              <strong>📋 Rencana / Kerangka: ${esc(out.letterTitle || 'Surat Resmi')}</strong>
+              ${unitTag ? `<span class="aichat-outline-tag">${esc(unitTag)}${out.kodeJenisSurat ? ` • ${esc(out.kodeJenisSurat)}` : ''}</span>` : ''}
+            </div>
+            ${out.tujuan ? `<div class="aichat-outline-meta">Tujuan: <strong>${esc(out.tujuan)}</strong></div>` : ''}
+            ${Array.isArray(out.mainPoints) && out.mainPoints.length > 0 ? `
+              <ul class="aichat-outline-list">${out.mainPoints.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+            ` : ''}
+            ${Array.isArray(out.missingDetails) && out.missingDetails.length > 0 ? `
+              <div class="aichat-outline-missing">⚠ Perlu dilengkapi/konfirmasi: ${out.missingDetails.map(d => `<span>${esc(d)}</span>`).join(', ')}</div>
+            ` : ''}
+            <div class="aichat-outline-actions">
+              <button type="button" class="aichat-btn-primary" data-outline-draft="${esc(m.id)}">✨ Buatkan Draf Lengkap dari Rencana Ini</button>
+            </div>
+          </div>
+        `;
+      }
+
+      const quickRepliesHtml = Array.isArray(m.quickReplies) && m.quickReplies.length > 0
+        ? `<div class="aichat-quickreplies-row">${m.quickReplies.map(qr => `<button type="button" class="aichat-qr-chip" data-quick-reply="${esc(qr)}">${esc(qr)}</button>`).join('')}</div>`
+        : '';
 
       return `
         <div class="aichat-msg-row is-assistant">
@@ -558,7 +638,9 @@ function initChatController(rootEl, config = {}) {
           <div class="aichat-bubble is-assistant">
             <div class="aichat-bubble-text">${formatRichInlineText(m.text)}</div>
             ${checklistHtml}
+            ${outlineHtml}
             ${followHtml}
+            ${quickRepliesHtml}
             <div class="aichat-bubble-meta is-bot">
               <span>${esc(timeTxt)}${m.modelLabel ? ` • ${esc(m.modelLabel)}` : ''}</span>
             </div>
@@ -681,6 +763,18 @@ function initChatController(rootEl, config = {}) {
     const activeWs = getPreferredWorkspace();
     const docSnapInfo = buildActiveSnapshotFromStore(activeWs);
 
+    const selectedAiMode = ['smart_consult', 'consult', 'direct_apply'].includes(activeSession.aiInteractionMode)
+      ? activeSession.aiInteractionMode
+      : 'smart_consult';
+    const aiModeOptionsHtml = `
+      <option value="smart_consult" ${selectedAiMode === 'smart_consult' ? 'selected' : ''}>🤖 Cerdas (Ngobrol Bila Kurang)</option>
+      <option value="consult" ${selectedAiMode === 'consult' ? 'selected' : ''}>💬 Ngobrol &amp; Rancang Dulu</option>
+      <option value="direct_apply" ${selectedAiMode === 'direct_apply' ? 'selected' : ''}>⚡ Langsung Eksekusi</option>
+    `;
+    const aiModeBadgeLabel = selectedAiMode === 'direct_apply'
+      ? 'Langsung'
+      : (selectedAiMode === 'consult' ? 'Diskusi' : 'Cerdas');
+
     const selectedUnitPref = activeSession.targetUnitPreference || 'auto';
     const unitOptionsHtml = `
       <option value="auto" ${selectedUnitPref === 'auto' ? 'selected' : ''}>🎯 Sekolah: Auto (Deteksi SMP/SMK)</option>
@@ -701,7 +795,8 @@ function initChatController(rootEl, config = {}) {
     const pendingAttHtml = pendingAttachments.length > 0
       ? `<div class="aichat-pending-atts">${pendingAttachments.map(a => `
           <span class="aichat-pending-chip">
-            📎 ${esc(a.name)} (${a.sizeKb} KB)
+            ${a.previewDataUrl ? `<img class="aichat-pending-thumb" src="${esc(a.previewDataUrl)}" alt="${esc(a.name)}" />` : '📎 '}
+            <span>${esc(a.name)} (${a.sizeKb} KB)</span>
             <button type="button" data-remove-att="${esc(a.id)}" title="Hapus lampiran">×</button>
           </span>`).join('')}</div>`
       : '';
@@ -742,6 +837,9 @@ function initChatController(rootEl, config = {}) {
                   <span class="aichat-status-badge"><i class="aichat-status-dot"></i> Aktif</span>
                 </div>
                 <div class="aichat-topbar-right">
+                  <select class="aichat-ctx-select" data-chat-select="ai-mode" title="Pilih gaya interaksi AI sebelum membuat/mengubah surat">
+                    ${aiModeOptionsHtml}
+                  </select>
                   <select class="aichat-ctx-select" data-chat-select="unit" title="Deteksi sekolah &amp; Kepala Sekolah otomatis dari perintah atau pilih manual SMP/SMK">
                     ${unitOptionsHtml}
                   </select>
@@ -815,9 +913,13 @@ function initChatController(rootEl, config = {}) {
               <div class="aichat-drawer-hero-titles">
                 <div class="aichat-drawer-title-row">
                   <h4>${esc(config.title || 'AI Copilot Word Pro')}</h4>
-                  <span class="aichat-beta-pill">${drawerWideOpen ? 'Mode Fokus' : 'Langsung'}</span>
+                  <span class="aichat-beta-pill">${drawerWideOpen ? 'Mode Fokus' : aiModeBadgeLabel}</span>
                 </div>
-                <p class="aichat-drawer-sub">${config.editorKind === 'canvas' ? 'Eksekusi langsung ke kanvas Lembar Kerja aktif.' : 'Eksekusi langsung ke kanvas Word Pro aktif.'}</p>
+                <p class="aichat-drawer-sub">${selectedAiMode === 'consult'
+                  ? 'Mode Diskusi: ngobrol &amp; rancang kerangka surat dahulu sebelum dibuat.'
+                  : (selectedAiMode === 'smart_consult'
+                      ? 'Mode Cerdas: bertanya bila info kurang, tajam menyusun ke kanvas.'
+                      : (config.editorKind === 'canvas' ? 'Eksekusi langsung ke kanvas Lembar Kerja aktif.' : 'Eksekusi langsung ke kanvas Word Pro aktif.'))}</p>
               </div>
             </div>
             <div class="aichat-drawer-head-actions">
@@ -845,7 +947,9 @@ function initChatController(rootEl, config = {}) {
                 <span class="aichat-status-badge"><i class="aichat-status-dot"></i> Aktif</span>
               </div>
               <div class="aichat-drawer-ctxbar">
-                <span class="aichat-direct-pill" title="Perintah di panel editor otomatis membuat / memperbarui surat di kanvas aktif">${SVG_ZAP}<span>Langsung ke ${config.editorKind === 'canvas' ? 'Lembar Kerja' : 'Word Pro'}</span></span>
+                <select class="aichat-model-select is-drawer" data-chat-select="ai-mode" style="max-width:165px;font-size:11px;padding:2px 6px;" title="Mode Interaksi AI: Cerdas (tanya bila kurang), Ngobrol Dulu, atau Langsung Eksekusi">
+                  ${aiModeOptionsHtml}
+                </select>
                 <div class="aichat-drawer-ctx-right">
                   <select class="aichat-model-select is-drawer" data-chat-select="unit" style="max-width:136px;font-size:11px;padding:2px 6px;" title="Target Sekolah &amp; Kepala Sekolah">${unitOptionsHtml}</select>
                   <span class="aichat-drawer-kb" title="Basis Pengetahuan dari Gudang Surat">${SVG_ARCHIVE_KB}<span>${kbStats.totalKnowledgeCount} arsip</span></span>
@@ -992,7 +1096,7 @@ function initChatController(rootEl, config = {}) {
     refreshConnectedChatControllers();
   }
 
-  async function sendUserPrompt(overrideText = '') {
+  async function sendUserPrompt(overrideText = '', { forceExecutionMode = '' } = {}) {
     if (isGenerating) return;
     const inputEl = rootEl.querySelector('[data-chat-input="1"]');
     const text = String(overrideText || inputEl?.value || '').trim();
@@ -1002,6 +1106,8 @@ function initChatController(rootEl, config = {}) {
     }
 
     const session = store.getActiveChatSession();
+    const effectiveMode = forceExecutionMode
+      || (['smart_consult', 'consult', 'direct_apply'].includes(session?.aiInteractionMode) ? session.aiInteractionMode : 'smart_consult');
     const attachmentsToSend = [...pendingAttachments];
     const attMeta = attachmentsToSend.map(({ id, name, mimeType, sizeKb }) => ({ id, name, mimeType, sizeKb }));
 
@@ -1045,7 +1151,7 @@ function initChatController(rootEl, config = {}) {
         preferredApiId: selectedApiId,
         attachments: attachmentsToSend.length > 0 ? attachmentsToSend : null,
         attachmentsMeta: attMeta,
-        executionMode: isDirectCanvasDrawer ? 'direct_apply' : 'confirm',
+        executionMode: effectiveMode,
         signal: activeAbortController.signal
       });
 
@@ -1077,7 +1183,10 @@ function initChatController(rootEl, config = {}) {
         text: res.reply,
         checklist: res.checklist,
         followUpQuestion: res.followUpQuestion,
+        ...(Array.isArray(res.quickReplies) && res.quickReplies.length > 0 ? { quickReplies: res.quickReplies } : {}),
+        ...(res.letterOutline ? { letterOutline: res.letterOutline } : {}),
         action: actionObj,
+        ...(Array.isArray(res.matchedTeachers) && res.matchedTeachers.length > 0 ? { matchedTeachers: res.matchedTeachers } : {}),
         modelLabel: activeEntry?.label?.split('(')[0]?.trim() || activeEntry?.model || 'AI'
       });
 
@@ -1085,8 +1194,11 @@ function initChatController(rootEl, config = {}) {
       activeAbortController = null;
       renderAll();
 
-      // Mode drawer nempel di kanvas selalu langsung menerapkan perubahan; Tab AI Asisten mengikuti toggle Auto Terapkan
-      if (actionObj && (isDirectCanvasDrawer || store.getChatAutoApply())) {
+      const shouldAutoApply = actionObj && (
+        effectiveMode === 'direct_apply'
+        || (effectiveMode === 'smart_consult' && (isDirectCanvasDrawer || store.getChatAutoApply()))
+      );
+      if (shouldAutoApply) {
         await applyMessageAction(savedBotMsg.id, config.editorKind || actionObj.targetWorkspace);
       }
     } catch (err) {
@@ -1248,6 +1360,23 @@ function initChatController(rootEl, config = {}) {
       renderAll();
     });
 
+    rootEl.querySelector('[data-chat-select="ai-mode"]')?.addEventListener('change', (e) => {
+      const sess = store.getActiveChatSession();
+      store.updateChatSession(sess.id, { aiInteractionMode: e.target.value });
+      renderAll();
+    });
+
+    rootEl.querySelectorAll('[data-quick-reply]').forEach(btn => {
+      btn.onclick = () => sendUserPrompt(btn.dataset.quickReply || '');
+    });
+
+    rootEl.querySelectorAll('[data-outline-draft]').forEach(btn => {
+      btn.onclick = () => sendUserPrompt(
+        'Silakan buatkan draf surat lengkap dan terapkan sekarang sesuai kerangka rencana yang sudah disepakati di atas.',
+        { forceExecutionMode: 'direct_apply' }
+      );
+    });
+
     rootEl.querySelector('[data-chat-toggle="auto-apply"]')?.addEventListener('change', (e) => {
       store.setChatAutoApply(e.target.checked);
     });
@@ -1319,6 +1448,23 @@ function initChatController(rootEl, config = {}) {
 
     const composerInput = rootEl.querySelector('[data-chat-input="1"]');
     if (composerInput) {
+      composerInput.addEventListener('paste', async (e) => {
+        const pastedImages = extractClipboardImageFiles(e.clipboardData);
+        if (pastedImages.length > 0) {
+          e.preventDefault();
+          for (const imgFile of pastedImages.slice(0, 3)) {
+            try {
+              const att = await readFileAsAttachment(imgFile);
+              pendingAttachments.push(att);
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          }
+          showToast(`📷 ${Math.min(pastedImages.length, 3)} gambar dari clipboard siap dikirim ke AI.`, 'success');
+          renderAll();
+          rootEl.querySelector('[data-chat-input="1"]')?.focus();
+        }
+      });
       composerInput.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
         if (e.key === 'Enter' && !e.shiftKey) {

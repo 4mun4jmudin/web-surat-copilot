@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   SCHOOL_UNITS,
   detectTargetUnitFromText,
@@ -8,7 +10,12 @@ import {
   adaptTextForSchoolUnit
 } from '../js/letters/schoolProfile.js';
 import { DEFAULT_KOP_DATA_URL, DEFAULT_SMP_KOP_DATA_URL } from '../js/letters/defaultKop.js';
-import { formatSmartNomorSurat } from '../js/letters/numbering.js';
+import {
+  formatSmartNomorSurat,
+  buildOrderedNomorSurat,
+  normalizeLegacySuratTugasNomor,
+  LETTER_TYPE_CODES
+} from '../js/letters/numbering.js';
 import { buildChatCopilotUserPrompt, normalizeAiChatResponse } from '../js/ai/chatEngine.js';
 import { callAiChatTurn } from '../js/ai/client.js';
 import { buildSignerSelectionInfo, buildVerificationPayload } from '../js/letters/verification.js';
@@ -34,6 +41,30 @@ test('Penomoran & Adaptor Dokumen Gudang Surat ke SMP vs SMK + Kepsek Otomatis',
     }),
     '421.2/085/KET.SMPITA/XI/2026'
   );
+
+  // Surat Tugas (ST) tidak lagi memakai angka 800; pakai 421.2 (SMP) & 421.3 (SMK), jenis lain tetap
+  const refNov = new Date('2026-11-23T12:00:00Z');
+  assert.equal(
+    buildOrderedNomorSurat({ typeCode: 'ST', sequenceNumber: 16, schoolCode: 'SMPITA', date: refNov }),
+    '421.2/016/ST.SMPITA/XI/2026'
+  );
+  assert.equal(
+    buildOrderedNomorSurat({ typeCode: 'ST', sequenceNumber: 16, schoolCode: 'SMKITA', date: refNov }),
+    '421.3/016/ST.SMKITA/XI/2026'
+  );
+  assert.equal(
+    formatSmartNomorSurat({ rawNomor: '800/016/ST.SMPITA/XI/2026', forcedTypeCode: 'ST', schoolCode: 'SMPITA' }),
+    '421.2/016/ST.SMPITA/XI/2026'
+  );
+  assert.equal(
+    formatSmartNomorSurat({ rawNomor: '800/016/ST.SMKITA/XI/2026', forcedTypeCode: 'ST', schoolCode: 'SMKITA' }),
+    '421.3/016/ST.SMKITA/XI/2026'
+  );
+  assert.equal(normalizeLegacySuratTugasNomor('Nomor: 800/016/ST.SMPITA/XI/2026', 'smp'), 'Nomor: 421.2/016/ST.SMPITA/XI/2026');
+  assert.equal(adaptTextForSchoolUnit('800/016/ST.SMKITA/XI/2026', 'smp'), '421.2/016/ST.SMPITA/XI/2026');
+  assert.equal(LETTER_TYPE_CODES.ST.prefix, '421.3');
+  assert.equal(LETTER_TYPE_CODES.UND.prefix, '005');
+  assert.equal(LETTER_TYPE_CODES.KEP.prefix, '421');
 
   // Uji adaptasi template SKB (vault-ref-001) & Surat Tugas SPPD 3 halaman (vault-ref-004)
   const skbVault = DEFAULT_LETTER_VAULT.find(v => v.id === 'vault-ref-001');
@@ -196,4 +227,241 @@ test('Prompt Builder & AI Turn Detection Mengunci Kepsek SMP vs SMK Sesuai Perin
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test('Gudang Surat & Salin Surat Keluar Mendukung Pilihan Editor (Halaman Kerja vs Word Pro) Tanpa Merusak Format', () => {
+  const prevState = JSON.parse(JSON.stringify(store.state));
+  try {
+    const smkSchool = resolveSchoolProfileForUnit('smk');
+    const richDocModel = {
+      templateId: 'surat-tugas-sppd',
+      targetUnitId: 'smk',
+      pageSize: 'F4',
+      customMargins: { top: 1134, bottom: 1134, left: 1418, right: 1134 },
+      meta: { title: 'Surat Tugas Uji Format' },
+      metadata: {
+        title: 'Surat Tugas Uji Format',
+        fontFamily: 'Bookman Old Style',
+        fontSizePt: 11,
+        lineSpacing: 1.15
+      },
+      blocks: [
+        { type: 'letterKop', schoolName: smkSchool.schoolName },
+        { type: 'letterTitle', title: 'SURAT TUGAS', nomor: 'Nomor: 421.3/001/ST.SMKITA/XI/2026' },
+        { type: 'paragraph', text: 'Kepala SMKS IT Al-Hawari menugaskan guru pendamping.' },
+        { type: 'letterSignature', city: 'Garut', title: 'Kepala SMKS IT Al-Hawari', name: smkSchool.principalName },
+        { type: 'pageBreak' },
+        { type: 'paragraph', text: 'Lampiran SPPD Halaman 2' }
+      ]
+    };
+
+    const vaultId = 'test_vault_dual_editor_1';
+    store.setState({
+      activeUnitId: 'smk',
+      schoolProfile: smkSchool,
+      letterVault: [
+        ...DEFAULT_LETTER_VAULT.slice(0, 1),
+        {
+          id: vaultId,
+          title: 'Template SPPD SMK Uji',
+          category: 'Surat Tugas',
+          perihal: 'Pendampingan Siswa',
+          preferSmartCanvas: true,
+          document: JSON.parse(JSON.stringify(richDocModel)),
+          smartPagesSnapshot: {
+            pages: [
+              { id: 'sp-1', html: '<h2 style="text-align:center;">SURAT TUGAS</h2><p style="text-align:center;">Nomor: 421.3/001/ST.SMKITA/XI/2026</p><p>Kepala SMKS IT Al-Hawari menugaskan.</p>' },
+              { id: 'sp-2', html: '<p>Lampiran SPPD Halaman 2</p>' }
+            ],
+            letterOptions: {
+              paperSize: 'f4',
+              margins: { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 },
+              fontFamily: 'Bookman Old Style',
+              fontSize: 11,
+              lineSpacing: 1.15
+            }
+          }
+        }
+      ]
+    }, false);
+
+    // 1. Buka dokumen Gudang ke Halaman Kerja sambil switch konteks surat ke SMP (tanpa mutasi workspace aktif)
+    const okCanvas = store.loadLetterToCanvas(vaultId, { targetUnitId: 'smp', targetEditor: 'canvas' });
+    assert.equal(okCanvas, true);
+    assert.equal(store.state.activeUnitId, 'smk');
+    assert.equal(store.state.document.targetUnitId, 'smp');
+    assert.equal(store.state.activeVaultId, vaultId);
+    assert.equal(store.state.letterOptions.paperSize, 'f4');
+    assert.equal(store.state.letterOptions.margins.left, 2.5);
+    assert.equal(store.state.letterOptions.margins.top, 2.0);
+    assert.equal(store.state.document.blocks.find(b => b.type === 'letterSignature')?.name, 'Yangyang Budiman, S.Pd.');
+    assert.ok(store.state.document.blocks.find(b => b.type === 'letterTitle')?.nomor.includes('SMPITA'));
+    // Entri Gudang asli tetap utuh (tidak termutasi)
+    const untouchedVault = store.state.letterVault.find(v => v.id === vaultId);
+    assert.equal(untouchedVault.document.blocks.find(b => b.type === 'letterSignature')?.name, 'Dian Nurhamdani, S.Pd.');
+
+    // 2. Buka dokumen Gudang yang sama ke Word Pro pada SMK
+    const okSmart = store.loadLetterToCanvas(vaultId, { targetUnitId: 'smk', targetEditor: 'smart' });
+    assert.equal(okSmart, true);
+    assert.equal(store.state.smartDocument.targetUnitId, 'smk');
+    assert.equal(store.state.activeSmartVaultId, vaultId);
+    assert.equal(store.state.smartDocument.pages.length, 2);
+    assert.equal(store.state.letterOptions.paperSize, 'f4');
+
+    // 3. Salin Surat Keluar ke Halaman Kerja vs Word Pro tanpa mengubah arsip terkunci
+    const outId = 'test_out_dual_editor_1';
+    const lockedOutgoing = {
+      id: outId,
+      sequenceNumber: 1,
+      year: String(new Date().getFullYear()),
+      typeCode: 'ST',
+      title: 'Surat Tugas PKL SMK',
+      perihal: 'PKL Industri',
+      nomorSurat: '421.3/001/ST.SMKITA/XI/2026',
+      sourceMode: 'smart',
+      targetUnitId: 'smk',
+      documentSnapshot: JSON.parse(JSON.stringify(richDocModel)),
+      smartPagesSnapshot: {
+        pages: [
+          { id: 'op-1', html: '<h2 style="text-align:center;">SURAT TUGAS</h2><p>Nomor: 421.3/001/ST.SMKITA/XI/2026</p><div data-floating-qr="true">QR</div>' },
+          { id: 'op-2', html: '<p>SPPD Hal 2</p>' }
+        ],
+        letterOptions: { paperSize: 'f4', margins: { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 } }
+      }
+    };
+    store.setState({ outgoingLetters: [lockedOutgoing] }, false);
+
+    const clonedCanvas = store.cloneOutgoingToNewDraft(outId, { targetEditor: 'canvas' });
+    assert.equal(clonedCanvas, true);
+    assert.equal(store.state.activeVaultId, null);
+    assert.equal(store.state.letterOptions.paperSize, 'f4');
+    assert.equal(store.state.letterOptions.margins.left, 2.5);
+    assert.match(store.state.document.blocks.find(b => b.type === 'letterTitle')?.nomor || '', /\/002\/ST\.SMKITA\//);
+
+    const clonedSmart = store.cloneOutgoingToNewDraft(outId, { targetEditor: 'smart' });
+    assert.equal(clonedSmart, true);
+    assert.equal(store.state.activeSmartVaultId, null);
+    assert.equal(store.state.smartDocument.pages.length, 2);
+    assert.ok(!store.state.smartDocument.pages[0].html.includes('data-qr-floating'), 'QR mengambang arsip lama tidak terbawa ke draf salinan baru');
+    assert.match(store.state.smartDocument.meta.nomorSurat, /\/002\/ST\.SMKITA\//);
+    assert.equal(store.state.outgoingLetters[0].nomorSurat, '421.3/001/ST.SMKITA/XI/2026');
+
+    // 4. Pastikan UI modal pilihan editor tersedia di Vault & Surat Keluar
+    const vaultSrc = fs.readFileSync(path.resolve('js/ui/vaultView.js'), 'utf8');
+    const outSrc = fs.readFileSync(path.resolve('js/ui/outgoingLettersView.js'), 'utf8');
+    assert.ok(vaultSrc.includes('data-pick-editor="canvas"') && vaultSrc.includes('data-pick-editor="smart"'));
+    assert.ok(outSrc.includes('data-clone-editor="canvas"') && outSrc.includes('data-clone-editor="smart"'));
+  } finally {
+    store.setState(prevState, false);
+  }
+});
+
+test('Gudang Surat membuka surat pindah / non-SPPD tidak terbawa SPPD lama & mendukung updateSchoolProfile SMP terpadu', () => {
+  const prevState = {
+    schoolProfile: store.state.schoolProfile,
+    document: store.state.document,
+    smartDocument: store.state.smartDocument,
+    activeVaultId: store.state.activeVaultId,
+    activeSmartVaultId: store.state.activeSmartVaultId,
+    activeUploadedDocx: store.state.activeUploadedDocx,
+    docxViewMode: store.state.docxViewMode,
+    letterVault: store.state.letterVault,
+    kopGallery: store.state.kopGallery
+  };
+  try {
+    // 1. Buka SPPD terlebih dahulu agar state SPPD aktif di memory
+    const sppdVault = DEFAULT_LETTER_VAULT.find(v => v.id === 'vault-ref-004');
+    assert.ok(sppdVault, 'vault-ref-004 SPPD harus tersedia');
+    const suratPindahNoDoc = {
+      id: 'vault-test-pindah-nodoc',
+      title: 'SURAT KETERANGAN PINDAH SEKOLAH',
+      nomorSurat: '421.2/011/KET.SMPITA/XI/2026',
+      tanggalSurat: '28 November 2026',
+      category: 'Surat Keterangan',
+      unitId: 'smp',
+      targetPerson: 'Siti Aisyah (Kelas VIII A)',
+      perihal: 'Permohonan Pindah Sekolah / Mutasi Siswa SMP IT Al-Hawari',
+      summary: 'Menerangkan pindah sekolah siswa Kelas VIII A ke sekolah tujuan di Kabupaten Bandung.',
+      source: 'builder'
+    };
+    const suratPindahDocx = {
+      id: 'vault-test-pindah-docx',
+      title: 'SURAT PINDAH DOCX ASLI',
+      nomorSurat: '421.3/012/KET.SMKITA/XI/2026',
+      category: 'Surat Keterangan',
+      unitId: 'smk',
+      source: 'upload',
+      uploadedDocx: {
+        fileName: 'Surat_Pindah_Siswa.docx',
+        rawBytes: { 0: 80, 1: 75, 2: 3, 3: 4 },
+        paragraphs: [
+          { role: 'title', currentText: 'SURAT KETERANGAN PINDAH SEKOLAH' },
+          { role: 'body', currentText: 'Menerangkan siswa atas nama Ahmad pindah sekolah.' }
+        ],
+        parsedMeta: { title: 'SURAT KETERANGAN PINDAH SEKOLAH', nomor: '421.3/012/KET.SMKITA/XI/2026' }
+      }
+    };
+
+    store.setState({
+      letterVault: [suratPindahNoDoc, suratPindahDocx, ...DEFAULT_LETTER_VAULT],
+      docxViewMode: 'native'
+    }, false);
+
+    assert.equal(store.loadLetterToCanvas('vault-ref-004', { targetEditor: 'smart' }), true);
+    assert.equal(store.state.activeSmartVaultId, 'vault-ref-004');
+
+    // 2. Buka Surat Pindah yang tidak punya .document -> TIDAK boleh me-reuse SPPD
+    assert.equal(store.loadLetterToCanvas('vault-test-pindah-nodoc', { targetUnitId: 'smp', targetEditor: 'canvas' }), true);
+    assert.equal(store.state.activeVaultId, 'vault-test-pindah-nodoc');
+    assert.equal(store.state.activeSmartVaultId, null);
+    assert.equal(store.state.smartDocument, null);
+    assert.equal(store.state.docxViewMode, 'canvas');
+    const titleBlockPindah = store.state.document.blocks.find(b => b.type === 'letterTitle');
+    assert.equal(titleBlockPindah?.title, 'SURAT KETERANGAN PINDAH SEKOLAH');
+    assert.equal(store.state.document.targetUnitId, 'smp');
+
+    // 3. Buka Surat Undangan bawaan (vault-ref-003) -> membuka Surat Undangan, bukan SPPD
+    assert.equal(store.loadLetterToCanvas('vault-ref-003', { targetEditor: 'canvas' }), true);
+    assert.equal(store.state.activeVaultId, 'vault-ref-003');
+    const titleUnd = store.state.document.blocks.find(b => b.type === 'letterTitle');
+    assert.equal(titleUnd?.title, 'SURAT UNDANGAN');
+
+    // 4. Buka Vault .docx impor dengan rawBytes plain-object -> rawBytes harus dipulihkan jadi Uint8Array
+    assert.equal(store.loadLetterToCanvas('vault-test-pindah-docx', { targetEditor: 'canvas' }), true);
+    assert.equal(store.state.activeVaultId, 'vault-test-pindah-docx');
+    assert.equal(store.state.activeUploadedDocx?.rawBytes instanceof Uint8Array, true);
+    assert.equal(store.state.activeUploadedDocx.rawBytes[0], 80);
+
+    // 5. Uji ruang kerja terpadu: updateSchoolProfile SMP tidak menimpa SMK
+    const smpSig = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAD0lEQVR42mNk+M9QzwAEAAgPAQG7X6sOAAAAAElFTkSuQmCC';
+    store.updateSchoolProfile({ principalSignatureImage: smpSig, signatureUpdatedAt: '2026-11-28T06:00:00Z' }, 'smp');
+    assert.equal(store.state.schoolProfile.unitId, 'smk');
+    assert.equal(store.state.schoolProfile.smpPrincipalSignatureImage, smpSig);
+    const resolvedSmp = store.getEffectiveSchoolForDocument({ targetUnitId: 'smp' });
+    assert.equal(resolvedSmp.unitId, 'smp');
+    assert.equal(resolvedSmp.principalName, 'Yangyang Budiman, S.Pd.');
+    assert.equal(resolvedSmp.principalSignatureImage, smpSig);
+    const resolvedSmk = store.getEffectiveSchoolForDocument({ targetUnitId: 'smk' });
+    assert.equal(resolvedSmk.unitId, 'smk');
+    assert.equal(resolvedSmk.principalName, 'Dian Nurhamdani, S.Pd.');
+  } finally {
+    store.setState(prevState, false);
+  }
+});
+
+test('Semua template Kop SVG bawaan valid XML tanpa karakter & mentah & legacy SVG otomatis diperbaiki', async () => {
+  const { getUnifiedKopGallery, sanitizeSvgKopDataUrl } = await import('../js/letters/defaultKop.js');
+  const allKops = getUnifiedKopGallery('smk');
+  assert.equal(allKops.length >= 7, true);
+  for (const k of allKops) {
+    assert.ok(String(k.dataUrl || '').startsWith('data:image/svg+xml;charset=utf-8,'));
+    const xmlText = decodeURIComponent(k.dataUrl.slice('data:image/svg+xml;charset=utf-8,'.length));
+    const bareAmp = /&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/i.test(xmlText);
+    assert.equal(bareAmp, false, `Kop ${k.id} tidak boleh mengandung & mentah yang merusak XML`);
+  }
+
+  const brokenLegacy = `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><text>AKTA NOTARIS & KEMENKUMHAM RI</text></svg>')}`;
+  const healed = sanitizeSvgKopDataUrl(brokenLegacy);
+  const healedXml = decodeURIComponent(healed.slice('data:image/svg+xml;charset=utf-8,'.length));
+  assert.ok(healedXml.includes('AKTA NOTARIS &amp; KEMENKUMHAM RI'));
 });

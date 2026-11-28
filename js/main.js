@@ -22,6 +22,7 @@ import { renderSettingsView } from './ui/settingsView.js';
 import { renderAccessControlView } from './ui/accessControlView.js';
 import { renderAccApprovalView } from './ui/accApprovalView.js';
 import { renderAiChatWorkspace } from './ui/aiChatWorkspace.js';
+import { renderMailMergeView } from './ui/mailMergeView.js';
 import {
   renderLiveAccTray,
   recordCompletedAccForTray,
@@ -223,6 +224,13 @@ async function initApp() {
             onClick: () => activateNavTab('smart-canvas')
           },
           {
+            id: 'sheet-mail-merge',
+            icon: '📊',
+            title: 'Mail Merge & Surat Massal Excel',
+            sub: 'Buat banyak surat personal sekaligus dengan tabel dinamis',
+            onClick: () => activateNavTab('mail-merge')
+          },
+          {
             id: 'sheet-incoming',
             icon: '📥',
             title: 'Catat & Foto Surat Masuk (Drive)',
@@ -398,7 +406,7 @@ async function initApp() {
       const slot = btn.dataset.bottomSlot;
       let isActive = false;
       if (slot === 'home') {
-        isActive = tabName === 'canvas' || tabName === 'smart-canvas';
+        isActive = tabName === 'canvas' || tabName === 'smart-canvas' || tabName === 'mail-merge';
       } else if (slot === 'acc') {
         isActive = tabName === 'acc-queue';
       } else if (slot === 'ai-chat') {
@@ -461,6 +469,9 @@ async function initApp() {
         break;
       case 'ai-chat':
         renderAiChatWorkspace(container, { onNavigateTab: activateNavTab });
+        break;
+      case 'mail-merge':
+        renderMailMergeView(container, { onNavigateTab: activateNavTab });
         break;
       case 'acc-queue':
         renderAccApprovalView(container, { onNavigateTab: activateNavTab });
@@ -573,18 +584,11 @@ async function initApp() {
 
     if (unitWrapEl) {
       unitWrapEl.classList.remove('hidden');
-      if (canSwitchUnits(user)) {
-        unitBadgeEl?.classList.add('hidden');
-        if (unitSelectEl) {
-          unitSelectEl.classList.remove('hidden');
-          if (unitSelectEl.value !== activeUnit) unitSelectEl.value = activeUnit;
-        }
-      } else {
-        unitSelectEl?.classList.add('hidden');
-        if (unitBadgeEl) {
-          unitBadgeEl.classList.remove('hidden');
-          unitBadgeEl.textContent = activeUnit === 'smp' ? 'SMP IT Al-Hawari' : 'SMK IT Al-Hawari';
-        }
+      unitSelectEl?.classList.add('hidden');
+      if (unitBadgeEl) {
+        unitBadgeEl.classList.remove('hidden');
+        unitBadgeEl.textContent = 'SMP & SMK IT Al-Hawari';
+        unitBadgeEl.title = 'Ruang Kerja Terpadu SMP & SMK IT Al-Hawari';
       }
     }
 
@@ -592,10 +596,10 @@ async function initApp() {
       userRoleBadge.textContent = `${getRoleLabel(user.role)} (${user.username})`;
     }
     if (userPillBtn) {
-      userPillBtn.title = `${getRoleLabel(user.role)} (${user.username}) • ${getUnitDisplayName(activeUnit)} — Klik untuk Kelola Akses & Drive`;
+      userPillBtn.title = `${getRoleLabel(user.role)} (${user.username}) • Ruang Kerja Terpadu SMP & SMK — Klik untuk Kelola Akses & Drive`;
     }
     if (mobileUserChipLabelEl) {
-      mobileUserChipLabelEl.textContent = `${activeUnit.toUpperCase()} • ${user.username}`;
+      mobileUserChipLabelEl.textContent = `SMP/SMK • ${user.username}`;
     }
     if (syncDotEl) {
       if (state.cloudSyncState === 'syncing' || state.privateSyncState === 'saving') {
@@ -750,6 +754,13 @@ async function initApp() {
       showToast('Kanvas editor terkunci di Handphone. Unduh dokumen melalui Antrean ACC atau Surat Keluar.', 'info');
       return;
     }
+    if (currentTab === 'mail-merge') {
+      const mmDocxBtn = mainContainer.querySelector('#mm-btn-export-combined-docx');
+      if (mmDocxBtn) {
+        mmDocxBtn.click();
+        return;
+      }
+    }
     if (currentTab === 'smart-canvas') {
       triggerSmartCanvasDownloadWithChoice();
       return;
@@ -773,11 +784,18 @@ async function initApp() {
     }
   });
 
-  // 3. Header Quick Print (Pilihan Barcode QR Pengesahan vs Kosongan TTD Manual Pulpen)
+  // 3. Header Quick Print (Langsung Pratinjau Cetak; Barcode QR hanya muncul jika sudah disahkan)
   document.getElementById('header-btn-print').addEventListener('click', () => {
     if (isCanvasLockedForUser(store.getState().authUser) && (currentTab === 'canvas' || currentTab === 'smart-canvas')) {
       showToast('Kanvas editor terkunci di Handphone. Cetak dokumen melalui Antrean ACC atau Surat Keluar.', 'info');
       return;
+    }
+    if (currentTab === 'mail-merge') {
+      const mmPrintBtn = mainContainer.querySelector('#mm-btn-print-all');
+      if (mmPrintBtn) {
+        mmPrintBtn.click();
+        return;
+      }
     }
     if (currentTab === 'smart-canvas') {
       triggerSmartCanvasPrintWithChoice();

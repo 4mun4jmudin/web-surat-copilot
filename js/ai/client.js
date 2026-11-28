@@ -12,6 +12,8 @@ import { POLISHER_SYSTEM_PROMPT, buildPolisherUserPrompt, EDITOR_SYSTEM_PROMPT, 
 import {
   CHAT_COPILOT_SYSTEM_PROMPT,
   DIRECT_CANVAS_SYSTEM_SUFFIX,
+  CONSULTATIVE_CHAT_SYSTEM_SUFFIX,
+  SMART_CONSULT_SYSTEM_SUFFIX,
   isDirectExecutionCommand,
   buildChatCopilotUserPrompt,
   buildConversationHistoryForAi,
@@ -19,11 +21,19 @@ import {
 } from './chatEngine.js';
 import { formatSmartNomorSurat } from '../letters/numbering.js';
 import {
+  heuristicAnalyzeColumns,
+  normalizeAiMailMergeResult,
+  extractAndMaskCanvasForAi,
+  applyCanvasMappingPatch,
+  heuristicMapCanvasWithExcel
+} from '../letters/mailMerge.js';
+import {
   getSchoolCodeFromProfile,
   detectTargetUnitFromText,
   resolveSchoolProfileForUnit,
   adaptTextForSchoolUnit
 } from '../letters/schoolProfile.js';
+import { applyStaffMatchesToAiResult } from '../letters/staffDirectory.js';
 import { shouldAllowLayoutRestructure } from './surgicalEdit.js';
 import {
   extractPageSetupFromAiPayload,
@@ -39,11 +49,10 @@ const DEFAULT_PROXY_ENDPOINT = '/api/ai';
 // Prioritaskan model Flash-Lite yang berkecepatan tinggi (15 RPM) dibanding Flash standar (5 RPM)
 export const STABLE_GEMINI_CANDIDATES = [
   'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
   'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
   'gemini-flash-latest',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
+  'gemini-3.5-flash',
   'gemini-3.8-flash'
 ];
 
@@ -256,6 +265,51 @@ export function normalizeGroqModel(modelName = '') {
     return cachedDetectedGroqModel || LATEST_GROQ_DEFAULT_MODEL;
   }
   return modelName;
+}
+
+export const STABLE_OPENAI_CANDIDATES = [
+  'gpt-4o-mini',
+  'gpt-4.1-mini',
+  'gpt-5-nano',
+  'gpt-5.4-mini',
+  'gpt-4o'
+];
+
+export const LATEST_OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
+
+let cachedDetectedOpenAiModel = null;
+
+/**
+ * Mendeteksi model ChatGPT / OpenAI aktif yang tersedia untuk API Key yang diberikan.
+ */
+export async function detectActiveOpenAiModel(apiKey, baseUrl = 'https://api.openai.com/v1') {
+  if (cachedDetectedOpenAiModel) return cachedDetectedOpenAiModel;
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) return LATEST_OPENAI_DEFAULT_MODEL;
+
+  try {
+    const endpoint = `${baseUrl.replace(/\/+$/, '')}/models`;
+    const res = await fetch(endpoint, {
+      headers: { Authorization: `Bearer ${cleanKey}` }
+    });
+    if (!res.ok) return LATEST_OPENAI_DEFAULT_MODEL;
+    const data = await res.json();
+    const modelIds = (Array.isArray(data?.data) ? data.data : []).map(m => String(m?.id || ''));
+    for (const candidate of STABLE_OPENAI_CANDIDATES) {
+      if (modelIds.includes(candidate)) {
+        cachedDetectedOpenAiModel = candidate;
+        return candidate;
+      }
+    }
+    const gptHit = modelIds.find(id => /^gpt-(4o|4\.1|5)/i.test(id) && !/audio|realtime|tts|transcribe|image|search|codex/i.test(id));
+    if (gptHit) {
+      cachedDetectedOpenAiModel = gptHit;
+      return gptHit;
+    }
+    return LATEST_OPENAI_DEFAULT_MODEL;
+  } catch {
+    return LATEST_OPENAI_DEFAULT_MODEL;
+  }
 }
 
 /**
@@ -537,10 +591,11 @@ export async function executeAiRequest({
     headers['Authorization'] = `Bearer ${apiKey}`;
   }
 
+  const isReasoningOpenAi = provider === 'openai' && /^(?:o\d|gpt-5)/i.test(modelId);
   const bodyPayload = {
     model: modelId,
     messages,
-    temperature: 0.2,
+    ...(!isReasoningOpenAi ? { temperature: 0.2 } : {}),
     response_format: { type: 'json_object' },
     stream: false
   };
@@ -565,20 +620,26 @@ export async function executeAiRequest({
       signal: attemptController.signal
     });
 
-    // Self-Healing untuk Groq jika model yang dipanggil 404 (model lama terdeprekasi)
-    if (!res.ok && res.status === 404 && provider === 'groq') {
+    // Self-Healing jika model Groq atau OpenAI 404 (model terdeprekasi / tidak tersedia)
+    if (!res.ok && res.status === 404 && (provider === 'groq' || (provider === 'openai' && endpoint.includes('openai.com')))) {
       const errText = await res.text();
       if (errText.includes('model_not_found') || errText.includes('does not exist')) {
-        const detected = await detectActiveGroqModel(apiKey, config.baseUrl);
+        const detected = provider === 'groq'
+          ? await detectActiveGroqModel(apiKey, config.baseUrl)
+          : await detectActiveOpenAiModel(apiKey, config.baseUrl);
         if (detected && detected !== modelId) {
-          console.warn(`[Groq Self-Healing] Beralih otomatis ke model aktif Groq: ${detected}`);
-          cachedDetectedGroqModel = detected;
+          console.warn(`[${provider.toUpperCase()} Self-Healing] Beralih otomatis ke model aktif: ${detected}`);
+          if (provider === 'groq') cachedDetectedGroqModel = detected;
+          else cachedDetectedOpenAiModel = detected;
           bodyPayload.model = detected;
+          if (/^(?:o\d|gpt-5)/i.test(detected)) delete bodyPayload.temperature;
 
           if (config.id) {
             store.updateApiVaultEntry(config.id, {
               model: detected,
-              label: `Groq (${detected.split('/')[1] || detected})`
+              label: provider === 'groq'
+                ? `Groq (${detected.split('/')[1] || detected})`
+                : `ChatGPT - OpenAI (${detected})`
             });
           }
 
@@ -606,14 +667,24 @@ export async function executeAiRequest({
     let friendlyMessage = errText;
     try {
       const errObj = JSON.parse(errText);
-      if (res.status === 402 || errObj.error?.type === 'insufficient_balance_error' || errObj.error?.message?.includes('Insufficient Balance')) {
-        friendlyMessage = `Saldo/Kredit Akun ${provider.toUpperCase()} Habis ($0.00). Akun di platform ${provider}.com memerlukan isi ulang saldo (top up) atau gunakan alternatif GRATIS (Groq Llama 3.3 / Google Gemini) di Gudang API.`;
+      const errMsg = String(errObj.error?.message || '');
+      const errCode = String(errObj.error?.code || '');
+      const errType = String(errObj.error?.type || '');
+      if (
+        res.status === 402
+        || errType === 'insufficient_balance_error'
+        || errType === 'insufficient_quota'
+        || errCode === 'insufficient_quota'
+        || /Insufficient Balance|no credits remaining|exceeded your current quota/i.test(errMsg)
+      ) {
+        const platformHost = provider === 'openai' ? 'platform.openai.com/settings/organization/billing' : `${provider}.com`;
+        friendlyMessage = `Saldo/Kredit Akun ${provider.toUpperCase()} Habis ($0.00). Isi kredit di ${platformHost} atau gunakan alternatif GRATIS (Google Gemini / Groq) di Gudang API.`;
       } else if (res.status === 401) {
         friendlyMessage = `Kunci API ${provider.toUpperCase()} tidak valid atau salah ketik. Periksa kembali API Key Anda.`;
       } else if (res.status === 429) {
         friendlyMessage = `Batas Kuota / Rate Limit ${provider.toUpperCase()} tercapai (429). Coba kembali beberapa saat lagi atau gunakan kunci lain di Gudang API.`;
-      } else if (errObj.error?.message) {
-        friendlyMessage = errObj.error.message;
+      } else if (errMsg) {
+        friendlyMessage = errMsg;
       }
     } catch (e) {}
 
@@ -633,6 +704,7 @@ export async function callAiApi({
   stream = false,
   onChunk,
   signal,
+  timeoutMs,
   preferredApiId,
   attachments = null,
   preferGeminiForMultimodal = false,
@@ -706,6 +778,7 @@ export async function callAiApi({
         stream,
         onChunk,
         signal,
+        timeoutMs,
         attachments,
         conversationHistory
       });
@@ -836,6 +909,7 @@ export async function callAiChatTurn({
 
   const dateStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
   const kbSelection = store.getSmartAiReferencesForPrompt(String(userMessage || '').slice(0, 600), 3);
+  const staffDirectory = store.getStaffDirectory();
   const allowRestructure = allowLayoutRestructure !== undefined
     ? Boolean(allowLayoutRestructure)
     : shouldAllowLayoutRestructure(userMessage);
@@ -852,6 +926,7 @@ export async function callAiChatTurn({
     address: school.address,
     tuName: school.tuName,
     dateStr,
+    staffDirectory,
     references: kbSelection.references,
     matchMode: kbSelection.matchMode,
     totalKnowledgeCount: kbSelection.totalKnowledgeCount,
@@ -863,9 +938,14 @@ export async function callAiChatTurn({
   const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const historySlice = buildConversationHistoryForAi(conversationHistory, 8);
 
-  const effectiveSystemPrompt = executionMode === 'direct_apply'
-    ? `${CHAT_COPILOT_SYSTEM_PROMPT}\n\n${DIRECT_CANVAS_SYSTEM_SUFFIX}`
-    : CHAT_COPILOT_SYSTEM_PROMPT;
+  let effectiveSystemPrompt = CHAT_COPILOT_SYSTEM_PROMPT;
+  if (executionMode === 'direct_apply') {
+    effectiveSystemPrompt = `${CHAT_COPILOT_SYSTEM_PROMPT}\n\n${DIRECT_CANVAS_SYSTEM_SUFFIX}`;
+  } else if (executionMode === 'consult') {
+    effectiveSystemPrompt = `${CHAT_COPILOT_SYSTEM_PROMPT}\n\n${CONSULTATIVE_CHAT_SYSTEM_SUFFIX}`;
+  } else if (executionMode === 'smart_consult') {
+    effectiveSystemPrompt = `${CHAT_COPILOT_SYSTEM_PROMPT}\n\n${SMART_CONSULT_SYSTEM_SUFFIX}`;
+  }
 
   const expectsDirectAction = executionMode === 'direct_apply' && isDirectExecutionCommand(userMessage);
 
@@ -908,7 +988,8 @@ export async function callAiChatTurn({
     allowLayoutRestructure: allowRestructure,
     executionMode,
     targetUnitId: school.unitId,
-    targetSchoolProfile: school
+    targetSchoolProfile: school,
+    staffDirectory
   });
 
   return {
@@ -972,6 +1053,28 @@ export function convertAiBlocksToDocumentBlocks(parsedBlocks = []) {
     if (!b || !b.type) continue;
     if (b.type === 'pageBreak') {
       result.push({ type: 'pageBreak' });
+    } else if (b.type === 'divider') {
+      result.push({ type: 'divider', ...(b.double ? { double: true } : {}), ...(b.color ? { color: b.color } : {}) });
+    } else if ((b.type === 'callout' || b.type === 'blockquote') && (b.text || Array.isArray(b.runs))) {
+      result.push({
+        type: 'callout',
+        alignment: normalizeAlignment(b.alignment) || 'left',
+        ...(b.accentColor ? { accentColor: b.accentColor } : {}),
+        ...(b.bgColor ? { bgColor: b.bgColor } : {}),
+        runs: Array.isArray(b.runs) && b.runs.length > 0
+          ? b.runs
+          : [{ text: String(b.text || '').trim() }]
+      });
+    } else if (b.type === 'image' && b.src) {
+      result.push({
+        type: 'image',
+        src: String(b.src),
+        widthCm: Number(b.widthCm) || 9.0,
+        heightCm: Number(b.heightCm) || 6.0,
+        alignment: b.alignment || 'center',
+        caption: String(b.caption || '').trim(),
+        border: Boolean(b.border)
+      });
     } else if (b.type === 'heading' && b.text) {
       result.push({
         type: 'paragraph',
@@ -1051,6 +1154,7 @@ export async function polishMessyDocumentWithAi(messyText, options = {}) {
   const school = resolveSchoolProfileForUnit(detectedUnit, baseSchool, stateNow.kopGallery || []);
   const dateStr = options.dateStr || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
   const kbSelection = store.getSmartAiReferencesForPrompt(String(messyText || '').slice(0, 600), 2);
+  const staffDirectory = options.staffDirectory || store.getStaffDirectory();
 
   const userPrompt = buildPolisherUserPrompt({
     messyText,
@@ -1060,6 +1164,7 @@ export async function polishMessyDocumentWithAi(messyText, options = {}) {
     npsn: school.npsn,
     address: school.address,
     dateStr,
+    staffDirectory,
     references: kbSelection.references,
     matchMode: kbSelection.matchMode,
     totalKnowledgeCount: kbSelection.totalKnowledgeCount
@@ -1079,6 +1184,11 @@ export async function polishMessyDocumentWithAi(messyText, options = {}) {
   } catch (err) {
     throw new Error('AI merespons tetapi format JSON perapihan tidak valid: ' + err.message);
   }
+  const staffPatched = applyStaffMatchesToAiResult(
+    { intent: 'create_letter', letterDraft: parsed },
+    { userMessage: messyText, staffDirectory }
+  );
+  parsed = staffPatched?.letterDraft || parsed;
 
   const title = (parsed.letterTitle || parsed.title || 'SURAT DINAS SEKOLAH').trim();
   const rawNomor = (parsed.nomorSurat || '').trim();
@@ -1193,6 +1303,7 @@ export async function editDocumentWithAi(currentSnapshot, userInstruction, optio
     || detectTargetUnitFromText(userInstruction, detectTargetUnitFromText(snapText, baseSchool?.unitId || 'smk'));
   const school = resolveSchoolProfileForUnit(detectedUnit, baseSchool, stateNow.kopGallery || []);
   const dateStr = options.dateStr || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+  const staffDirectory = options.staffDirectory || store.getStaffDirectory();
   const allowLayoutRestructure = options.allowLayoutRestructure !== undefined
     ? Boolean(options.allowLayoutRestructure)
     : shouldAllowLayoutRestructure(userInstruction);
@@ -1204,6 +1315,7 @@ export async function editDocumentWithAi(currentSnapshot, userInstruction, optio
     principalName: school.principalName,
     schoolCode: getSchoolCodeFromProfile(school),
     dateStr,
+    staffDirectory,
     allowLayoutRestructure
   });
 
@@ -1222,7 +1334,11 @@ export async function editDocumentWithAi(currentSnapshot, userInstruction, optio
     throw new Error('AI merespons tetapi format JSON hasil edit tidak valid: ' + err.message);
   }
 
-  return parsed;
+  const patchedEdit = applyStaffMatchesToAiResult(
+    { intent: 'edit_letter', editPlan: parsed },
+    { userMessage: userInstruction, staffDirectory }
+  );
+  return patchedEdit?.editPlan || parsed;
 }
 
 const VALID_INCOMING_KATEGORI = [
@@ -1316,4 +1432,264 @@ Jangan mengarang data yang tidak terlihat di dokumen; kosongkan string jika tida
     kategori: matchIncomingCategory(parsed.kategori || ''),
     catatan: String(parsed.catatan || '').trim().slice(0, 280)
   };
+}
+
+/**
+ * Menganalisa struktur Excel/CSV yang diunggah menggunakan AI untuk merancang surat & format tabel dinamis Mail Merge.
+ */
+export async function analyzeSpreadsheetForMailMergeWithAi({
+  headers = [],
+  sampleRows = [],
+  sheetName = 'Sheet1',
+  totalRows = 0,
+  userGoal = '',
+  schoolProfile = {},
+  currentTemplate = null,
+  signal = null
+} = {}) {
+  const cleanHeaders = Array.isArray(headers) ? headers.filter(Boolean) : [];
+  if (cleanHeaders.length === 0) {
+    throw new Error('Header kolom Excel kosong, tidak dapat dianalisa AI.');
+  }
+
+  const fallback = currentTemplate || heuristicAnalyzeColumns(cleanHeaders, sampleRows);
+  const compactSamples = (sampleRows || []).slice(0, 6).map((row) => {
+    const cleanObj = {};
+    for (const h of cleanHeaders) {
+      cleanObj[h] = row?.[h] ?? '';
+    }
+    return cleanObj;
+  });
+
+  const systemPrompt = `
+Kamu adalah arsitek sistem persuratan dinas & keuangan sekolah Indonesia (SMP IT Al-Hawari & SMK IT Al-Hawari).
+Tugasmu menganalisa header & contoh baris data Excel lalu merancang konfigurasi SURAT KHUSUS / MAIL MERGE MASSAL beserta SKEMA TABEL DINAMIS yang TIDAK TERKUNCI (fleksibel menyesuaikan isi data Excel & kebutuhan pengguna).
+Kembalikan HANYA JSON valid (tanpa markdown codefence) dengan skema berikut:
+{
+  "analysisNote": "Penjelasan singkat (1-2 kalimat) tentang struktur Excel yang terbaca & alasan pemilihan jenis tabel",
+  "letterTitle": "JUDUL SURAT KAPITAL RESMI, mis. SURAT PEMBERITAHUAN TAGIHAN KEUANGAN",
+  "kodeJenisSurat": "PBR | UND | KET | PGL | PKL | KUR | KES | KEP | PRM",
+  "unitMode": "auto | smk | smp",
+  "useMetaRecipient": true,
+  "sifat": "Penting | Segera | Biasa",
+  "lampiran": "-",
+  "halTemplate": "Perihal surat boleh pakai placeholder {{NamaKolom}}",
+  "tujuanTemplate": "Kepada Yth... baris per baris pakai \\n dan placeholder {{NamaKolom}}",
+  "recipientField": "Nama PERSIS salah satu header untuk nama utama penerima/siswa",
+  "groupByField": "Kosong '' jika 1 baris = 1 surat, atau nama PERSIS kolom kunci (mis. Nama_Siswa / NIS) jika 1 penerima memiliki banyak baris item di Excel",
+  "openingText": "Paragraf pembuka resmi (bisa beberapa paragraf dipisah \\n) menggunakan placeholder persis {{Header}} atau {{rupiah:Header}}",
+  "closingText": "Paragraf penutup resmi (bisa beberapa paragraf dipisah \\n) menggunakan placeholder jika relevan",
+  "tableConfig": {
+    "mode": "breakdown_rows | columns_grid | identity_kv | none",
+    "sourceMode": "columns | grouped_rows",
+    "borderStyle": "grid | sppd | none",
+    "colNoHeader": "No",
+    "colLabelHeader": "Judul kolom uraian/item (mis. Jenis Biaya / Mata Pelajaran / Rincian)",
+    "colValueHeader": "Judul kolom nominal/nilai (mis. Nominal Tagihan / Jumlah / Nilai)",
+    "colNoteHeader": "Judul kolom keterangan (mis. Keterangan / Status)",
+    "showNoCol": true,
+    "showNoteCol": true,
+    "skipZeroOrEmpty": true,
+    "showTotalRow": true,
+    "totalLabel": "JUMLAH TOTAL",
+    "totalField": "Nama persis kolom Total di Excel jika ada, atau '' agar dihitung otomatis",
+    "breakdownItems": [
+      { "label": "Label baris yang rapi", "field": "Nama_Kolom_Persis_Di_Excel", "format": "currency | number | text", "note": "teks atau {{Kolom_Catatan}}" }
+    ],
+    "columns": [
+      { "header": "Judul Kolom", "field": "Nama_Kolom_Persis", "valueTemplate": "{{Nama_Kolom_Persis}}", "format": "currency | number | text", "align": "left | center | right" }
+    ],
+    "identityRows": [
+      { "label": "Label Identitas/Info", "valueTemplate": "{{Nama_Kolom_Persis}}", "format": "text | currency" }
+    ]
+  }
+}
+
+ATURAN PENTING PEMILIHAN TABEL (TIDAK BOLEH SALAH):
+1. Semua placeholder WAJIB memakai nama header PERSIS dari daftar Header Excel: {{${cleanHeaders.join('}}, {{')}}}.
+2. Pilih "breakdown_rows" (dengan sourceMode="columns") jika 1 baris = 1 siswa tetapi terdapat beberapa kolom rincian item/biaya (contoh: SPP, Uang_Gedung, Biaya_PKL, Seragam). Kolom Total jangan dimasukkan ke breakdownItems melainkan ke totalField!
+3. Pilih "columns_grid" (dengan sourceMode="grouped_rows" & groupByField terisi) jika 1 penerima memiliki BEBERAPA baris berulang di Excel (misalnya 1 siswa muncul 3 baris untuk item tagihan berbeda atau beberapa mata pelajaran).
+4. Pilih "columns_grid" (sourceMode="columns") jika pengguna meminta tabel horizontal biasa dari kolom-kolom Excel pilihan.
+5. Pilih "identity_kv" jika isi Excel adalah undangan/pemanggilan/biodata yang cocok ditampilkan sebagai tabel "Label : Nilai" rapi tanpa garis.
+6. Format mata uang/uang WAJIB memakai format="currency" (untuk breakdownItems/columns) atau {{rupiah:NamaKolom}} di dalam teks paragraf.
+7. Deteksi jika Excel berisi kelas SMP (VII/VIII/IX/7/8/9) vs SMK (X/XI/XII/10/11/12/DKV/MM/ATPH/DPIB) -> gunakan unitMode="auto" jika campuran atau sesuai mayoritas data.
+`.trim();
+
+  const prompt = `
+Nama Sheet Excel: ${sheetName} (${totalRows} baris total)
+Unit Sekolah Aktif Operator: ${schoolProfile.schoolName || 'SMK IT Al-Hawari'} (${schoolProfile.unitId || 'smk'})
+Keinginan / Arahan Khusus Pengguna: ${userGoal ? userGoal.trim() : 'Analisa otomatis terbaik sesuai isi Excel (buatkan judul, paragraf resmi, dan format tabel yang paling tepat dan lengkap).'}
+
+Daftar Header Kolom Excel:
+${JSON.stringify(cleanHeaders)}
+
+Contoh Data (${compactSamples.length} baris pertama):
+${JSON.stringify(compactSamples, null, 2)}
+
+Rancang konfigurasi JSON Mail Merge terbaik untuk data ini.
+`.trim();
+
+  const validator = (obj) => {
+    const errs = [];
+    if (!obj || typeof obj !== 'object') errs.push('Hasil harus berupa JSON objek.');
+    if (!obj?.letterTitle || typeof obj.letterTitle !== 'string') errs.push('letterTitle wajib diisi.');
+    if (!obj?.tableConfig || typeof obj.tableConfig !== 'object') errs.push('tableConfig wajib ada.');
+    return { valid: errs.length === 0, errors: errs };
+  };
+
+  const parsed = await callAiWithValidation({
+    prompt,
+    systemPrompt,
+    validator,
+    signal
+  });
+
+  return normalizeAiMailMergeResult(parsed, cleanHeaders, fallback);
+}
+
+/**
+ * Memetakan kolom Excel ({{Nama_Kolom}} / {{rupiah:Kolom}} / [[TABEL_MAIL_MERGE]]) langsung ke
+ * HTML kanvas Word Pro / Gudang Surat dengan payload ringan (tanpa base64) & cepat + sinkron tabel Excel otomatis.
+ */
+export async function mapPlaceholdersToCanvasTemplateWithAi({
+  masterHtml = '',
+  headers = [],
+  sampleRows = [],
+  userGoal = '',
+  currentTemplate = null,
+  signal = null
+} = {}) {
+  const cleanHtml = String(masterHtml || '').trim();
+  const cleanHeaders = Array.isArray(headers) ? headers.filter(Boolean) : [];
+  if (!cleanHtml || cleanHeaders.length === 0) {
+    throw new Error('Template kanvas dan daftar kolom Excel wajib tersedia.');
+  }
+
+  const localResult = heuristicMapCanvasWithExcel({
+    masterHtml: cleanHtml,
+    headers: cleanHeaders,
+    sampleRows,
+    currentTemplate
+  });
+
+  const { maskedHtml, maskMap, detailTable } = extractAndMaskCanvasForAi(cleanHtml);
+  const compactHtml = maskedHtml.length > 9000 ? `${maskedHtml.slice(0, 9000)}\n<!-- truncated -->` : maskedHtml;
+  const compactSamples = (sampleRows || []).slice(0, 3).map((row) => {
+    const obj = {};
+    for (const h of cleanHeaders) obj[h] = row?.[h] ?? '';
+    return obj;
+  });
+
+  const systemPrompt = `
+Kamu adalah mesin pemetaan Mail Merge HTML yang super cepat & presisi untuk surat resmi sekolah Indonesia.
+Jangan menulis ulang HTML penuh! Cukup kembalikan JSON RINGKAS berisi daftar penggantian teks & skema tabel dinamis Excel agar tata letak, font, kop, catatan kaki, dan tanda tangan asli tetap utuh 100%.
+
+Kembalikan HANYA JSON valid:
+{
+  "recipientField": "Nama PERSIS 1 header Excel untuk nama penerima/siswa",
+  "groupByField": "Kosong '' jika 1 baris = 1 surat, atau nama kolom pengelompokan jika 1 siswa punya banyak baris",
+  "useDynamicTable": true,
+  "textReplacements": [
+    { "find": "Teks contoh persis yang ada di kanvas (mis. AHMAD FAHRI atau Rp 80.000)", "replace": "{{Header}} atau {{rupiah:Header}}" }
+  ],
+  "tableConfig": {
+    "mode": "breakdown_rows | columns_grid | identity_kv | none",
+    "sourceMode": "columns | grouped_rows",
+    "borderStyle": "grid | sppd | none",
+    "colNoHeader": "No",
+    "colLabelHeader": "Jenis Biaya / Uraian",
+    "colValueHeader": "Nominal",
+    "colNoteHeader": "Keterangan",
+    "showNoCol": true,
+    "showNoteCol": false,
+    "skipZeroOrEmpty": true,
+    "showTotalRow": true,
+    "totalLabel": "JUMLAH TOTAL TAGIHAN",
+    "totalField": "Nama PERSIS kolom Total di Excel jika ada, atau ''",
+    "breakdownItems": [
+      { "label": "Label baris rapi", "field": "Header_Persis_Di_Excel", "format": "currency | number | text", "note": "" }
+    ],
+    "columns": [
+      { "header": "Judul Kolom", "field": "Header_Persis", "valueTemplate": "{{Header_Persis}}", "format": "currency | number | text", "align": "left | center | right" }
+    ]
+  },
+  "analysisNote": "Penjelasan singkat (1 kalimat) apa saja yang dipetakan"
+}
+
+ATURAN WAJIB:
+1. Header Excel yang valid HANYA: {{${cleanHeaders.join('}}, {{')}}}.
+2. Untuk angka uang/biaya/tagihan, selalu pakai {{rupiah:Header}} dan format="currency".
+3. Jika Excel punya beberapa kolom rincian biaya (SPP, Gedung, Seragam, PKL, Map, dll.), masukkan SEMUANYA ke breakdownItems (kecuali kolom Total -> masuk totalField) dan set useDynamicTable=true supaya tabel di kanvas otomatis berubah ke [[TABEL_MAIL_MERGE]] mengikuti isi Excel setiap siswa (otomatis menyembunyikan Rp 0)!
+4. Jangan memasukkan teks dari blok tanda tangan / Catatan ke textReplacements bila bukan data siswa.
+`.trim();
+
+  const prompt = `
+Arahan pengguna: ${userGoal || 'Petakan seluruh tag Excel & sesuaikan tabel Mail Merge dengan kolom Excel secara akurat.'}
+Header Excel: ${JSON.stringify(cleanHeaders)}
+Contoh 3 baris data: ${JSON.stringify(compactSamples)}
+Info tabel di kanvas saat ini: ${detailTable ? JSON.stringify({ headers: detailTable.headers, totalLabel: detailTable.totalLabel }) : 'tidak ada tabel rincian'}
+
+Teks/HTML kanvas ringkas:
+${compactHtml}
+`.trim();
+
+  try {
+    const rawText = await callAiApi({
+      prompt,
+      systemPrompt,
+      signal,
+      timeoutMs: 14000
+    });
+    const parsed = JSON.parse(cleanJsonOutput(rawText) || '{}');
+    if (!parsed || typeof parsed !== 'object') {
+      return localResult;
+    }
+
+    let resolvedTableCfg = localResult.tableConfig;
+    if (parsed.tableConfig && typeof parsed.tableConfig === 'object') {
+      const normalizedFromAi = normalizeAiMailMergeResult(
+        {
+          letterTitle: currentTemplate?.letterTitle || 'SURAT PEMBERITAHUAN',
+          recipientField: parsed.recipientField || localResult.recipientField,
+          groupByField: parsed.groupByField ?? localResult.groupByField,
+          tableConfig: parsed.tableConfig
+        },
+        cleanHeaders,
+        currentTemplate || heuristicAnalyzeColumns(cleanHeaders, sampleRows)
+      );
+      resolvedTableCfg = normalizedFromAi.template.tableConfig;
+    }
+
+    const useDyn = parsed.useDynamicTable !== undefined
+      ? Boolean(parsed.useDynamicTable)
+      : (Boolean(detailTable) && (resolvedTableCfg?.mode === 'breakdown_rows' || resolvedTableCfg?.mode === 'columns_grid'));
+
+    const aiReplacements = Array.isArray(parsed.textReplacements) ? parsed.textReplacements : [];
+    const patchedHtml = applyCanvasMappingPatch({
+      maskedHtml,
+      maskMap,
+      textReplacements: aiReplacements,
+      useDynamicTable: useDyn,
+      tableConfig: resolvedTableCfg,
+      syncNomor: currentTemplate?.autoSyncNomor !== false
+    });
+
+    // Pastikan jika AI mengembalikan html langsung sebagai fallback kompatibel tetap tertangani bersih
+    const finalHtml = patchedHtml.trim().length >= 20 ? patchedHtml : localResult.html;
+
+    return {
+      html: finalHtml,
+      recipientField: String(parsed.recipientField || localResult.recipientField || cleanHeaders[0] || '').trim(),
+      groupByField: String(parsed.groupByField ?? localResult.groupByField ?? '').trim(),
+      tableConfig: resolvedTableCfg,
+      analysisNote: String(parsed.analysisNote || localResult.analysisNote).trim()
+    };
+  } catch (err) {
+    if (signal && signal.aborted) throw err;
+    console.warn('[AI Petakan Placeholder] Menggunakan pemetaan pintar lokal instan karena AI gagal/lambat:', err.message);
+    return {
+      ...localResult,
+      analysisNote: `${localResult.analysisNote} (Mode cepat lokal)`
+    };
+  }
 }

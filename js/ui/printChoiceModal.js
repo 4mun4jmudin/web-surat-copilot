@@ -109,6 +109,166 @@ export function buildSignerRoleSelectorHtml({
 }
 
 /**
+ * Modal overlay progres pengesahan 1% - 100% agar proses SAH / QR / TTD terasa jelas dan transparan.
+ */
+export function createSahkanProgressController({
+  title = 'Memproses Pengesahan Surat',
+  subtitle = 'Mohon tunggu hingga pengesahan selesai 100%',
+  steps = [
+    'Validasi otorisasi & persiapan dokumen',
+    'Membuat Barcode QR / data pengesahan',
+    'Sinkronisasi server verifikasi SAH',
+    'Finalisasi dokumen'
+  ]
+} = {}) {
+  if (typeof document === 'undefined' || !document.body) {
+    return {
+      update() {},
+      async complete() {},
+      async fail() {},
+      close() {}
+    };
+  }
+
+  document.getElementById('modal-sahkan-progress')?.remove();
+
+  const stepList = Array.isArray(steps) && steps.length > 0 ? steps : ['Memproses pengesahan'];
+  const overlay = document.createElement('div');
+  overlay.id = 'modal-sahkan-progress';
+  overlay.className = 'modal-overlay sahkan-progress-overlay';
+  overlay.innerHTML = `
+    <div class="modal-card sahkan-progress-card" role="dialog" aria-modal="true" aria-live="polite">
+      <div class="sahkan-prog-head">
+        <div class="sahkan-prog-emblem" id="sahkan-prog-emblem">
+          <span class="sahkan-prog-spinner" aria-hidden="true"></span>
+        </div>
+        <div class="sahkan-prog-titles">
+          <h3 id="sahkan-prog-title">${escPrintHtml(title)}</h3>
+          <p id="sahkan-prog-subtitle">${escPrintHtml(subtitle)}</p>
+        </div>
+        <div class="sahkan-prog-pct" id="sahkan-prog-pct">1%</div>
+      </div>
+
+      <div class="sahkan-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="1" id="sahkan-prog-track">
+        <div class="sahkan-prog-fill" id="sahkan-prog-fill" style="width: 1%;"></div>
+      </div>
+
+      <div class="sahkan-prog-status" id="sahkan-prog-status">${escPrintHtml(stepList[0])}</div>
+
+      <ul class="sahkan-prog-steps" id="sahkan-prog-steps">
+        ${stepList.map((label, idx) => `
+          <li class="sahkan-prog-step ${idx === 0 ? 'is-active' : ''}" data-step-idx="${idx}">
+            <span class="sahkan-step-dot">${idx === 0 ? '⏳' : '•'}</span>
+            <span class="sahkan-step-text">${escPrintHtml(label)}</span>
+          </li>
+        `).join('')}
+      </ul>
+
+      <div class="sahkan-prog-footer hidden" id="sahkan-prog-footer">
+        <button type="button" id="btn-sahkan-progress-close" class="btn btn-secondary" style="min-width:110px;">Tutup</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  const pctEl = overlay.querySelector('#sahkan-prog-pct');
+  const fillEl = overlay.querySelector('#sahkan-prog-fill');
+  const trackEl = overlay.querySelector('#sahkan-prog-track');
+  const statusEl = overlay.querySelector('#sahkan-prog-status');
+  const emblemEl = overlay.querySelector('#sahkan-prog-emblem');
+  const titleEl = overlay.querySelector('#sahkan-prog-title');
+  const footerEl = overlay.querySelector('#sahkan-prog-footer');
+  const closeBtn = overlay.querySelector('#btn-sahkan-progress-close');
+  const stepEls = Array.from(overlay.querySelectorAll('.sahkan-prog-step'));
+
+  let currentPct = 1;
+  const setStepsState = (activeIdx, allDone = false, hasError = false) => {
+    stepEls.forEach((el, idx) => {
+      el.classList.remove('is-active', 'is-done', 'is-error');
+      const dot = el.querySelector('.sahkan-step-dot');
+      if (allDone || idx < activeIdx) {
+        el.classList.add('is-done');
+        if (dot) dot.textContent = '✓';
+      } else if (idx === activeIdx) {
+        el.classList.add(hasError ? 'is-error' : 'is-active');
+        if (dot) dot.textContent = hasError ? '✕' : '⏳';
+      } else {
+        if (dot) dot.textContent = '•';
+      }
+    });
+  };
+
+  const update = (percent, statusText = '', activeStepIdx = null) => {
+    const clamped = Math.max(1, Math.min(100, Math.round(Number(percent) || currentPct)));
+    currentPct = Math.max(currentPct, clamped);
+    if (pctEl) pctEl.textContent = `${currentPct}%`;
+    if (fillEl) fillEl.style.width = `${currentPct}%`;
+    if (trackEl) trackEl.setAttribute('aria-valuenow', String(currentPct));
+    if (statusText && statusEl) statusEl.textContent = statusText;
+    if (Number.isInteger(activeStepIdx)) {
+      setStepsState(activeStepIdx, false, false);
+    }
+  };
+
+  const close = () => {
+    overlay.remove();
+  };
+
+  const complete = async (doneMessage = 'Pengesahan berhasil! Dokumen dinyatakan SAH.') => {
+    currentPct = 100;
+    if (pctEl) pctEl.textContent = '100%';
+    if (fillEl) {
+      fillEl.style.width = '100%';
+      fillEl.classList.add('is-complete');
+    }
+    if (trackEl) trackEl.setAttribute('aria-valuenow', '100');
+    if (statusEl) statusEl.textContent = doneMessage;
+    if (titleEl) titleEl.textContent = 'Pengesahan Selesai (100%)';
+    if (emblemEl) {
+      emblemEl.classList.add('is-done');
+      emblemEl.innerHTML = '<span>✓</span>';
+    }
+    setStepsState(stepEls.length, true, false);
+    await new Promise(resolve => setTimeout(resolve, 550));
+    close();
+  };
+
+  const fail = async (errorMessage = 'Pengesahan gagal diproses.', activeStepIdx = null) => {
+    if (titleEl) titleEl.textContent = 'Pengesahan Gagal';
+    if (statusEl) {
+      statusEl.textContent = errorMessage;
+      statusEl.classList.add('is-error');
+    }
+    if (fillEl) fillEl.classList.add('is-error');
+    if (emblemEl) {
+      emblemEl.classList.add('is-error');
+      emblemEl.innerHTML = '<span>!</span>';
+    }
+    const errIdx = Number.isInteger(activeStepIdx)
+      ? activeStepIdx
+      : Math.max(0, Math.min(stepEls.length - 1, Math.floor((currentPct / 100) * stepEls.length)));
+    setStepsState(errIdx, false, true);
+    if (footerEl) footerEl.classList.remove('hidden');
+    await new Promise((resolve) => {
+      if (closeBtn) {
+        closeBtn.onclick = () => {
+          close();
+          resolve();
+        };
+      } else {
+        setTimeout(() => {
+          close();
+          resolve();
+        }, 1600);
+      }
+    });
+  };
+
+  return { update, complete, fail, close };
+}
+
+/**
  * Unified helper to declare SAH, generate Barcode QR PNG, sync to Netlify Cloud + Google Drive,
  * and record/lock the entry in Buku Surat Keluar.
  */
@@ -125,9 +285,24 @@ export async function authorizeAndRecordOutgoing({
   const cloudUnitOverride = canSwitchUnits(st.authUser) ? (effectiveSchool?.unitId || '') : '';
   const effectiveRole = signerRole || resolveDefaultAllowedSignerRole(st.authUser, st.authPermissions);
 
+  const progress = (authorizeSah && typeof document !== 'undefined')
+    ? createSahkanProgressController({
+        title: 'Mengesahkan Surat Resmi',
+        subtitle: `${entryBase?.title || 'Surat Dinas'} • Pejabat: ${effectiveRole === 'tata_usaha' ? 'Tata Usaha' : 'Kepala Sekolah'}`,
+        steps: [
+          'Validasi otorisasi & nomor urut',
+          'Membuat Barcode QR pengesahan',
+          'Menyiapkan berkas & arsip Word (.docx)',
+          'Mendaftarkan pengesahan SAH ke server cloud'
+        ]
+      })
+    : null;
+
   if (authorizeSah) {
+    progress?.update(12, 'Memeriksa hak otorisasi pejabat penandatangan...', 0);
     const roleCheck = canSignWithRole(st.authUser, st.authPermissions, effectiveRole);
     if (!roleCheck.allowed) {
+      await progress?.fail(roleCheck.reason || 'Anda tidak memiliki izin pengesahan untuk pejabat ini.', 0);
       showToast(roleCheck.reason || 'Anda tidak memiliki izin pengesahan untuk pejabat ini.', 'error');
       throw new Error(roleCheck.reason || 'Akses pengesahan ditolak.');
     }
@@ -193,6 +368,7 @@ export async function authorizeAndRecordOutgoing({
     return { recorded, qrDataUrl: '', payload: null, cloudResult: { ok: false, skipped: true } };
   }
 
+  progress?.update(35, 'Menerbitkan Barcode QR verifikasi surat...', 1);
   const payload = buildVerificationPayload({
     entry: entryBase,
     school: effectiveSchool,
@@ -200,6 +376,7 @@ export async function authorizeAndRecordOutgoing({
   });
   const qrDataUrl = generateQrPngDataUrl(payload.verificationUrl);
 
+  progress?.update(60, 'Menyusun paket dokumen Word & barcode...', 2);
   if (authToken && entryBase?.document && typeof window !== 'undefined') {
     try {
       const qrDocForDrive = applySignatureModeToDocModel(entryBase.document, {
@@ -216,6 +393,7 @@ export async function authorizeAndRecordOutgoing({
     } catch {}
   }
 
+  progress?.update(82, 'Mendaftarkan pengesahan SAH ke server cloud...', 3);
   if (authToken) {
     const cloudSave = await recordOutgoingCloud({
       authorizeSah: true,
@@ -242,6 +420,7 @@ export async function authorizeAndRecordOutgoing({
     }, cloudUnitOverride);
 
     if (cloudSave.forbidden) {
+      await progress?.fail(cloudSave.error || 'Akses pengesahan ditolak server.', 3);
       showToast(cloudSave.error || 'Akses pengesahan ditolak server.', 'error');
       throw new Error(cloudSave.error || 'Forbidden');
     }
@@ -274,6 +453,7 @@ export async function authorizeAndRecordOutgoing({
         }, syncActiveDocMode);
       }
 
+      await progress?.complete(`Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan Barcode QR!`);
       if (cloudSave.driveSync && !cloudSave.driveSync.ok && cloudSave.driveSync.error) {
         showToast(`Surat #${String(recorded.sequenceNumber).padStart(3, '0')} tersimpan di Server Cloud (Drive menyusul: ${cloudSave.driveSync.error}).`, 'info');
       }
@@ -281,6 +461,7 @@ export async function authorizeAndRecordOutgoing({
     }
   }
 
+  progress?.update(88, 'Mendaftarkan verifikasi QR publik...', 3);
   const cloudResult = await registerVerificationInCloud(payload);
 
   const recorded = store.addOutgoingLetter({
@@ -324,10 +505,13 @@ export async function authorizeAndRecordOutgoing({
   }
 
   if (!cloudResult.ok) {
+    await progress?.fail(`Gagal sinkron pengesahan ke server (${cloudResult.error || 'offline'}). Surat tersimpan sebagai draft lokal.`, 3);
     showToast(
       `Surat #${String(recorded.sequenceNumber).padStart(3, '0')} disahkan secara lokal, namun sinkron cloud gagal: ${cloudResult.error || 'offline'}. Gunakan tombol Sync di Surat Keluar saat online.`,
       'warning'
     );
+  } else {
+    await progress?.complete(`Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan Barcode QR!`);
   }
 
   return { recorded, payload, qrDataUrl, cloudResult };

@@ -446,10 +446,67 @@ export function buildQrDrawingXml(relId = 'rIdQr', widthCm = 2.4, heightCm = 2.4
 }
 
 /**
- * Menghasilkan OOXML untuk Blok Tanda Tangan Resmi (rata kanan bawah),
- * mendukung mode Barcode QR pengesahan atau ruang kosong TTD manual pulpen.
+ * Menghasilkan OOXML drawing untuk Gambar TTD Digital (Admin Keuangan / Kepala Sekolah)
+ */
+export function buildSignatureImageDrawingXml(
+  relId = 'rIdSigAdmin',
+  widthCm = 3.1,
+  heightCm = 1.45,
+  docPrId = 98,
+  fileName = 'ttd_digital.png',
+  align = 'center'
+) {
+  const cx = Math.round(Number(widthCm || 3.1) * 360000);
+  const cy = Math.round(Number(heightCm || 1.45) * 360000);
+  const jcXml = align === 'left' ? '' : `<w:jc w:val="${escapeXml(align)}"/>`;
+  return `
+    <w:p>
+      <w:pPr>${jcXml}<w:spacing w:before="40" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr>
+      <w:r>
+        <w:drawing>
+          <wp:inline distT="0" distB="0" distL="0" distR="0">
+            <wp:extent cx="${cx}" cy="${cy}"/>
+            <wp:docPr id="${docPrId}" name="${escapeXml(fileName)}"/>
+            <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                  <pic:nvPicPr>
+                    <pic:cNvPr id="${docPrId}" name="${escapeXml(fileName)}"/>
+                    <pic:cNvPicPr/>
+                  </pic:nvPicPr>
+                  <pic:blipFill>
+                    <a:blip r:embed="${relId}"/>
+                    <a:stretch><a:fillRect/></a:stretch>
+                  </pic:blipFill>
+                  <pic:spPr>
+                    <a:xfrm>
+                      <a:off x="0" y="0"/>
+                      <a:ext cx="${cx}" cy="${cy}"/>
+                    </a:xfrm>
+                    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                  </pic:spPr>
+                </pic:pic>
+              </a:graphicData>
+            </a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+  `.trim();
+}
+
+export function buildAdminSignatureDrawingXml(relId = 'rIdSigAdmin', widthCm = 3.1, heightCm = 1.45) {
+  return buildSignatureImageDrawingXml(relId, widthCm, heightCm, 98, 'ttd_admin.png', 'center');
+}
+
+/**
+ * Menghasilkan OOXML untuk Blok Tanda Tangan Resmi (Dual Kiri Administrasi Keuangan + Kanan Kepsek QR/Digital/Manual).
  */
 export function buildLetterSignatureXml(sig, options = {}) {
+  const showLeft = Boolean(sig.showLeftAdminSig);
+  const showRight = sig.showRightKepsekSig !== false;
+  if (!showLeft && !showRight) return '';
+
   const city = sig.city || 'Garut';
   const date = sig.date || '';
   const title = sig.title || 'Kepala Sekolah';
@@ -458,13 +515,23 @@ export function buildLetterSignatureXml(sig, options = {}) {
   const nip = (!rawNip || rawNip === '-')
     ? 'NIP. -'
     : (/^NIP\b/i.test(rawNip) ? rawNip : `NIP. ${rawNip}`);
-  const useQr = sig.signatureMode === 'qr' && (options?.hasQrImage || Boolean(sig.qrImage));
+
+  const resolvedQrRelId = options?.qrRelId || (options?.hasQrImage ? 'rIdQr' : '');
+  const resolvedRightSigRelId = options?.rightSigRelId || '';
+  const useQr = sig.signatureMode === 'qr' && Boolean(resolvedQrRelId);
+  const useDigitalRight = !useQr && sig.signatureMode === 'digital' && Boolean(resolvedRightSigRelId);
+  const qrCm = Math.max(1.6, Math.min(3.8, Number(sig.qrSizeCm) || 2.4));
+  const adminImgW = Math.max(1.8, Math.min(5.0, Number(sig.adminSigWidthCm) || Number(sig.sigImgWidthCm) || 3.1));
+  const adminImgH = Number((adminImgW * 0.47).toFixed(2));
+  const rightImgW = Math.max(1.8, Math.min(5.0, Number(sig.rightSigWidthCm) || Number(sig.kepsekSigWidthCm) || Number(sig.sigImgWidthCm) || 3.1));
+  const rightImgH = Number((rightImgW * 0.47).toFixed(2));
+
   const qrCaption = sig.qrCaption || 'Disahkan secara elektronik';
   const qrSubCaption = String(sig.qrSubCaption || '').trim();
 
   const signatureBodyXml = useQr
     ? `
-          ${buildQrDrawingXml('rIdQr', 2.4, 2.4)}
+          ${buildQrDrawingXml(resolvedQrRelId, qrCm, qrCm)}
           <w:p>
             <w:pPr><w:spacing w:before="0" w:after="${qrSubCaption ? '10' : '40'}" w:line="200" w:lineRule="auto"/></w:pPr>
             <w:r><w:rPr><w:sz w:val="16"/><w:i/><w:color w:val="166534"/></w:rPr><w:t>${escapeXml(qrCaption)}</w:t></w:r>
@@ -482,7 +549,18 @@ export function buildLetterSignatureXml(sig, options = {}) {
             </w:r>
           </w:p>
     `
-    : `
+    : (useDigitalRight
+      ? `
+          ${buildSignatureImageDrawingXml(resolvedRightSigRelId, rightImgW, rightImgH, 97, 'ttd_kepsek.png', 'left')}
+          <w:p>
+            <w:pPr><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+            <w:r>
+              <w:rPr><w:sz w:val="24"/><w:b/><w:u w:val="single"/></w:rPr>
+              <w:t>${escapeXml(name)}</w:t>
+            </w:r>
+          </w:p>
+      `
+      : `
           <w:p>
             <w:pPr><w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
             <w:r>
@@ -490,7 +568,101 @@ export function buildLetterSignatureXml(sig, options = {}) {
               <w:t>${escapeXml(name)}</w:t>
             </w:r>
           </w:p>
-    `;
+      `);
+
+  const leftSigRelId = options?.leftSigRelId || '';
+  const leftLead = String(sig.leftLead ?? 'Hormat kami').trim();
+  const leftTitle = String(sig.leftTitle || 'Bagian Administrasi').trim();
+  const leftName = String(sig.leftName || 'Tanti Nurkomalasari, S.Pd').trim();
+
+  const leftCellInnerXml = showLeft
+    ? `
+      ${leftLead ? `
+      <w:p>
+        <w:pPr><w:jc w:val="center"/><w:spacing w:before="180" w:after="20" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:r><w:rPr><w:sz w:val="24"/><w:b/></w:rPr><w:t>${escapeXml(leftLead)}</w:t></w:r>
+      </w:p>` : ''}
+      <w:p>
+        <w:pPr><w:jc w:val="center"/><w:spacing w:before="${leftLead ? '0' : '180'}" w:after="20" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(leftTitle)}</w:t></w:r>
+      </w:p>
+      ${leftSigRelId && sig.useAdminSigImage !== false
+        ? buildSignatureImageDrawingXml(leftSigRelId, adminImgW, adminImgH, 98, 'ttd_admin.png', 'center')
+        : `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:p>`
+      }
+      <w:p>
+        <w:pPr><w:jc w:val="center"/><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:r>
+          <w:rPr><w:sz w:val="24"/><w:b/><w:u w:val="single"/></w:rPr>
+          <w:t>${escapeXml(leftName)}</w:t>
+        </w:r>
+      </w:p>
+    `
+    : `<w:p><w:r><w:t></w:t></w:r></w:p>`;
+
+  const rightCellInnerXml = showRight
+    ? `
+      <w:p>
+        <w:pPr><w:spacing w:before="180" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(city)}, ${escapeXml(date)}</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(title)},</w:t></w:r>
+      </w:p>
+      ${signatureBodyXml}
+      ${nip ? `
+      <w:p>
+        <w:pPr><w:spacing w:after="0" w:line="220" w:lineRule="auto"/></w:pPr>
+        <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(nip)}</w:t></w:r>
+      </w:p>` : ''}
+    `
+    : `<w:p><w:r><w:t></w:t></w:r></w:p>`;
+
+  const totalTwips = 9800;
+  const gapPctRaw = Number(sig.sigGapPct);
+  const hasExplicitLayout = Number.isFinite(gapPctRaw) || Number.isFinite(Number(sig.leftColPct));
+
+  if (showLeft && showRight) {
+    const leftPct = Math.max(26, Math.min(50, Number(sig.leftColPct) || 38));
+    const gapPct = Math.max(4, Math.min(32, Number.isFinite(gapPctRaw) ? gapPctRaw : 18));
+    const rightPct = Math.max(28, 100 - leftPct - gapPct);
+    const leftColW = Math.round((totalTwips * leftPct) / 100);
+    const gapColW = Math.round((totalTwips * gapPct) / 100);
+    const rightColW = Math.max(2600, totalTwips - leftColW - gapColW);
+
+    return `
+      <w:tbl>
+        <w:tblPr>
+          <w:tblW w:w="0" w:type="auto"/>
+          <w:tblBorders>
+            <w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
+          </w:tblBorders>
+        </w:tblPr>
+        <w:tr>
+          <w:trPr><w:cantSplit/></w:trPr>
+          <w:tc>
+            <w:tcPr><w:tcW w:w="${leftColW}" w:type="dxa"/></w:tcPr>
+            ${leftCellInnerXml}
+          </w:tc>
+          <w:tc>
+            <w:tcPr><w:tcW w:w="${gapColW}" w:type="dxa"/></w:tcPr>
+            <w:p><w:r><w:t></w:t></w:r></w:p>
+          </w:tc>
+          <w:tc>
+            <w:tcPr><w:tcW w:w="${rightColW}" w:type="dxa"/></w:tcPr>
+            ${rightCellInnerXml}
+          </w:tc>
+        </w:tr>
+      </w:tbl>
+    `.trim();
+  }
+
+  const singleGapPct = hasExplicitLayout
+    ? Math.max(40, Math.min(68, 42 + (Number.isFinite(gapPctRaw) ? gapPctRaw : 16)))
+    : 56;
+  const leftColW = Math.round((totalTwips * singleGapPct) / 100);
+  const rightColW = totalTwips - leftColW;
 
   return `
     <w:tbl>
@@ -501,26 +673,14 @@ export function buildLetterSignatureXml(sig, options = {}) {
         </w:tblBorders>
       </w:tblPr>
       <w:tr>
+        <w:trPr><w:cantSplit/></w:trPr>
         <w:tc>
-          <w:tcPr><w:tcW w:w="5400" w:type="dxa"/></w:tcPr>
-          <w:p><w:r><w:t></w:t></w:r></w:p>
+          <w:tcPr><w:tcW w:w="${leftColW}" w:type="dxa"/></w:tcPr>
+          ${leftCellInnerXml}
         </w:tc>
         <w:tc>
-          <w:tcPr><w:tcW w:w="4400" w:type="dxa"/></w:tcPr>
-          <w:p>
-            <w:pPr><w:spacing w:before="180" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
-            <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(city)}, ${escapeXml(date)}</w:t></w:r>
-          </w:p>
-          <w:p>
-            <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
-            <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(title)},</w:t></w:r>
-          </w:p>
-          ${signatureBodyXml}
-          ${nip ? `
-          <w:p>
-            <w:pPr><w:spacing w:after="0" w:line="220" w:lineRule="auto"/></w:pPr>
-            <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(nip)}</w:t></w:r>
-          </w:p>` : ''}
+          <w:tcPr><w:tcW w:w="${rightColW}" w:type="dxa"/></w:tcPr>
+          ${rightCellInnerXml}
         </w:tc>
       </w:tr>
     </w:tbl>

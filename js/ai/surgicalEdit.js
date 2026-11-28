@@ -1034,8 +1034,9 @@ function reconcileLegacyBlocksOntoAstPages(indexObj, editedJson = {}, schoolProf
   if (editedJson.nomorSurat && roleNodes.nomor?.node) {
     const prev = getNodePlainText(roleNodes.nomor.node).trim();
     const rawNo = String(editedJson.nomorSurat).replace(/^Nomor\s*:\s*/i, '').trim();
+    const detectedUnitSchool = /\bSMP(?:IT|ITA)?\b/i.test(rawNo) ? 'SMPITA' : 'SMKITA';
     const formatted = editedJson.kodeJenisSurat
-      ? formatSmartNomorSurat({ rawNomor: rawNo, forcedTypeCode: editedJson.kodeJenisSurat })
+      ? formatSmartNomorSurat({ rawNomor: rawNo, forcedTypeCode: editedJson.kodeJenisSurat, schoolCode: detectedUnitSchool })
       : rawNo;
     const next = `Nomor: ${formatted}`;
     updateInlineElementTextPreservingStyle(roleNodes.nomor.node, next);

@@ -12,6 +12,7 @@
 
 import { detectLetterTypeCode, LETTER_TYPE_CODES } from './numbering.js';
 import { SCHOOL_UNITS, normalizeUnitId, resolveDocumentSchoolProfile } from './schoolProfile.js';
+import { DEFAULT_TEACHERS, matchTeachersInText } from './staffDirectory.js';
 import { callAiApi, cleanJsonOutput, getActiveAiConfig } from '../ai/client.js';
 
 const INDONESIAN_MONTHS = [
@@ -680,6 +681,13 @@ function cleanFilenameSlug(str = '', maxLen = 28) {
 }
 
 /**
+ * Membersihkan penggalan teks agar aman dipakai sebagai nama file unduhan.
+ */
+export function sanitizeFilenamePart(str = '', fallback = 'Surat', maxLen = 40) {
+  return cleanFilenameSlug(str, maxLen) || fallback;
+}
+
+/**
  * Mengekstrak seluruh metadata rapih dari dokumen secara deterministik (Format Sistem Instan).
  * Mendukung DocumentModel, halaman Smart Word Pro, dan berkas .docx impor.
  */
@@ -789,6 +797,26 @@ export function extractDocumentMetadata({
   }
   if (!recipientName && isMeaningfulPersonOrRecipient(fallbackRecipient) && !isSignatoryPerson(fallbackRecipient, signatoryTokens)) {
     recipientName = cleanSpaces(fallbackRecipient);
+  }
+  const staffPool = Array.isArray(schoolProfile?.staffDirectory) && schoolProfile.staffDirectory.length > 0
+    ? schoolProfile.staffDirectory
+    : DEFAULT_TEACHERS;
+  if (recipientName && !/[,&]|dkk/i.test(recipientName)) {
+    const matchedSingle = matchTeachersInText(recipientName, staffPool, { includeAmbiguous: false });
+    if (matchedSingle.matches.length === 1 && matchedSingle.matches[0].score >= 0.9) {
+      const mName = matchedSingle.matches[0].teacher.name;
+      if (typeCode !== 'ST' || !isSignatoryPerson(mName, signatoryTokens)) {
+        recipientName = mName;
+      }
+    }
+  } else if (!recipientName) {
+    const bodyScan = matchTeachersInText(combinedParagraphs.slice(0, 12).join(' '), staffPool, { includeAmbiguous: false });
+    const pickedTeachers = (bodyScan.subjectMatches.length > 0 ? bodyScan.subjectMatches : bodyScan.matches)
+      .map(m => m.teacher.name)
+      .filter(n => !(typeCode === 'ST' && isSignatoryPerson(n, signatoryTokens)));
+    if (pickedTeachers.length > 0) {
+      recipientName = formatPeopleList(pickedTeachers);
+    }
   }
   if (!recipientName) {
     recipientName = forTemplate ? '' : 'Umum';

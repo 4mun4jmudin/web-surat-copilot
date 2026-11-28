@@ -2,6 +2,43 @@
  * defaultKop.js - Default Banner Kop Surat Berformat PNG & SVG dan Galeri Kop Bawaan
  */
 
+function escapeSvgXmlText(str = '') {
+  return String(str ?? '')
+    .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/gi, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Memperbaiki data:image/svg+xml lama yang sempat mengandung karakter '&' mentah (invalid XML)
+ * agar otomatis pulih saat dimuat dari Cloud / IndexedDB.
+ */
+export function sanitizeSvgKopDataUrl(dataUrl = '') {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/svg+xml')) {
+    return dataUrl;
+  }
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return dataUrl;
+    const header = dataUrl.slice(0, commaIdx);
+    const payload = dataUrl.slice(commaIdx + 1);
+    let rawSvg = '';
+    if (/;base64$/i.test(header)) {
+      rawSvg = typeof atob === 'function'
+        ? atob(payload)
+        : Buffer.from(payload, 'base64').toString('utf8');
+    } else {
+      rawSvg = decodeURIComponent(payload);
+    }
+    if (!rawSvg.includes('<svg')) return dataUrl;
+    const repaired = rawSvg.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/gi, '&amp;');
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(repaired)}`;
+  } catch {
+    return dataUrl;
+  }
+}
+
 export function createKopSvg({
   provinsi = 'PEMERINTAH DAERAH PROVINSI JAWA BARAT',
   dinas = 'DINAS PENDIDIKAN',
@@ -17,20 +54,20 @@ export function createKopSvg({
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="180" viewBox="0 0 900 180">
   <rect width="900" height="180" fill="#ffffff"/>
   <g transform="translate(35, 15)">
-    <circle cx="50" cy="50" r="46" fill="${primaryColor}" stroke="${secondaryColor}" stroke-width="4"/>
+    <circle cx="50" cy="50" r="46" fill="${escapeSvgXmlText(primaryColor)}" stroke="${escapeSvgXmlText(secondaryColor)}" stroke-width="4"/>
     <path d="M50,18 L62,44 L50,38 L38,44 Z" fill="#fef3c7"/>
     <path d="M50,38 L68,68 L50,62 L32,68 Z" fill="#ffffff"/>
     <path d="M50,62 L74,84 L50,76 L26,84 Z" fill="#86efac"/>
     <circle cx="50" cy="18" r="5" fill="#ca8a04"/>
-    <text x="50" y="65" font-family="'Times New Roman', serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">${badgeText}</text>
+    <text x="50" y="65" font-family="'Times New Roman', serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">${escapeSvgXmlText(badgeText)}</text>
   </g>
   <g text-anchor="middle" font-family="'Times New Roman', serif" fill="#000000">
-    <text x="500" y="32" font-size="16" font-weight="bold" letter-spacing="0.5">${provinsi}</text>
-    <text x="500" y="54" font-size="16" font-weight="bold" letter-spacing="0.5">${dinas}</text>
-    ${cabang ? `<text x="500" y="74" font-size="13.5" font-weight="bold">${cabang}</text>` : ''}
-    <text x="500" y="104" font-size="23" font-weight="bold" letter-spacing="1">${sekolah}</text>
-    <text x="500" y="126" font-size="12">${alamat}</text>
-    <text x="500" y="142" font-size="11.5">${kontak}</text>
+    <text x="500" y="32" font-size="16" font-weight="bold" letter-spacing="0.5">${escapeSvgXmlText(provinsi)}</text>
+    <text x="500" y="54" font-size="16" font-weight="bold" letter-spacing="0.5">${escapeSvgXmlText(dinas)}</text>
+    ${cabang ? `<text x="500" y="74" font-size="13.5" font-weight="bold">${escapeSvgXmlText(cabang)}</text>` : ''}
+    <text x="500" y="104" font-size="23" font-weight="bold" letter-spacing="1">${escapeSvgXmlText(sekolah)}</text>
+    <text x="500" y="126" font-size="12">${escapeSvgXmlText(alamat)}</text>
+    <text x="500" y="142" font-size="11.5">${escapeSvgXmlText(kontak)}</text>
   </g>
   <line x1="20" y1="160" x2="880" y2="160" stroke="#000000" stroke-width="3"/>
   <line x1="20" y1="165" x2="880" y2="165" stroke="#000000" stroke-width="1"/>
@@ -169,7 +206,22 @@ export const DEFAULT_SMP_KOP_GALLERY = [
   }
 ];
 
+export function getUnifiedKopGallery(primaryUnitId = 'smk') {
+  const isSmp = String(primaryUnitId || '').toLowerCase() === 'smp';
+  const smkItems = DEFAULT_KOP_GALLERY.map(k => ({
+    ...k,
+    unitId: 'smk',
+    isDefault: !isSmp && Boolean(k.isDefault)
+  }));
+  const smpItems = DEFAULT_SMP_KOP_GALLERY.map(k => ({
+    ...k,
+    unitId: 'smp',
+    isDefault: isSmp && Boolean(k.isDefault)
+  }));
+  const ordered = isSmp ? [...smpItems, ...smkItems] : [...smkItems, ...smpItems];
+  return JSON.parse(JSON.stringify(ordered));
+}
+
 export function getDefaultKopGalleryForUnit(unitId = 'smk') {
-  const isSmp = String(unitId || '').toLowerCase() === 'smp';
-  return JSON.parse(JSON.stringify(isSmp ? DEFAULT_SMP_KOP_GALLERY : DEFAULT_KOP_GALLERY));
+  return getUnifiedKopGallery(unitId);
 }

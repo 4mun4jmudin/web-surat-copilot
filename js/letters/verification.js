@@ -266,6 +266,8 @@ export function buildVerificationUrl(verificationId, baseUrl) {
  * Normalize & resolve the official authorization signer info and legal verification statement
  * according to selected authority: 'kepala_sekolah' | 'tata_usaha' | 'kepsek_dan_tu'.
  */
+import { sanitizeSignatureDataUrl } from './signatureMedia.js';
+
 export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekolah', overrides = {}) {
   const normalizedRole = ['kepala_sekolah', 'tata_usaha', 'kepsek_dan_tu'].includes(signerRole)
     ? signerRole
@@ -276,6 +278,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
   const principalName = school?.principalName || 'Dian Nurhamdani, S.Pd.';
   const principalNip = school?.principalNip || '-';
   const principalRank = school?.principalRank || `Kepala ${schoolName}`;
+  const principalSignatureImage = sanitizeSignatureDataUrl(school?.principalSignatureImage || '');
 
   const tuTitle = school?.tuTitle || 'Kepala Tata Usaha';
   const tuName = school?.tuName || 'Staf Tata Usaha (TU)';
@@ -287,6 +290,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
     const signerTitle = String(overrides.signerTitle || tuTitle).trim();
     const signerNip = overrides.signerNip !== undefined ? String(overrides.signerNip) : tuNip;
     const signerRank = String(overrides.signerRank || tuRank).trim();
+    const signerSignatureImage = sanitizeSignatureDataUrl(overrides.signerSignatureImage || '');
     return {
       signerRole: 'tata_usaha',
       roleLabel: 'Tata Usaha (TU)',
@@ -298,6 +302,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
       principalTitle,
       tuName,
       tuTitle,
+      signerSignatureImage,
       verificationStatement: `Surat resmi ini telah diverifikasi dan dinyatakan SAH atas nama Tata Usaha (TU) (${signerName}) pada ${schoolName}.`
     };
   }
@@ -309,6 +314,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
       ? String(overrides.signerNip)
       : (principalNip && principalNip !== '-' ? principalNip : tuNip);
     const signerRank = String(overrides.signerRank || `Kepala Sekolah & Tata Usaha ${schoolName}`).trim();
+    const signerSignatureImage = sanitizeSignatureDataUrl(overrides.signerSignatureImage || principalSignatureImage);
     return {
       signerRole: 'kepsek_dan_tu',
       roleLabel: 'Kepala Sekolah & Tata Usaha (TU)',
@@ -320,6 +326,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
       principalTitle,
       tuName,
       tuTitle,
+      signerSignatureImage,
       verificationStatement: `Surat resmi ini telah diverifikasi dan dinyatakan SAH atas nama Kepala Sekolah (${principalName}) dan Tata Usaha (TU) (${tuName}) pada ${schoolName}.`
     };
   }
@@ -328,6 +335,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
   const signerTitle = String(overrides.signerTitle || principalTitle).trim();
   const signerNip = overrides.signerNip !== undefined ? String(overrides.signerNip) : principalNip;
   const signerRank = String(overrides.signerRank || principalRank).trim();
+  const signerSignatureImage = sanitizeSignatureDataUrl(overrides.signerSignatureImage || principalSignatureImage);
   return {
     signerRole: 'kepala_sekolah',
     roleLabel: 'Kepala Sekolah',
@@ -339,6 +347,7 @@ export function buildSignerSelectionInfo(school = {}, signerRole = 'kepala_sekol
     principalTitle,
     tuName,
     tuTitle,
+    signerSignatureImage,
     verificationStatement: `Surat resmi ini telah diverifikasi dan dinyatakan SAH atas nama Kepala Sekolah (${signerName}) pada ${schoolName}.`
   };
 }
@@ -496,8 +505,12 @@ export function buildVerificationPayload({
   const details = buildTypeSpecificVerificationDetails(code, entry, school);
   const summary = String(entry.summary || '').trim() || summarizeSnapshotText(entry.documentSnapshot);
 
+  const schoolName = school?.schoolName || school?.name || 'SMK IT Al-Hawari';
+  const unitId = school?.unitId === 'smp' || /\bsmp\b/i.test(String(schoolName)) ? 'smp' : 'smk';
+
   return {
     verificationId: vId,
+    unitId,
     verificationUrl: vUrl,
     manageToken: token,
     status: 'sah',
@@ -510,14 +523,16 @@ export function buildVerificationPayload({
     perihal: String(entry.perihal || entry.title || '-').trim(),
     recipientName: String(entry.recipientName || '-').trim(),
     tanggalSurat: String(entry.tanggalSurat || '-').trim(),
-    schoolName: school?.schoolName || school?.name || 'SMK IT Al-Hawari',
+    schoolName,
     schoolNpsn: school?.npsn || '',
     schoolAddress: [school?.address, school?.district, school?.city || school?.regency, school?.province].filter(Boolean).join(', '),
     signerRole: signerInfo.signerRole,
     signerTitle: signerInfo.signerTitle,
     signerName: signerInfo.signerName,
+    principalName: signerInfo.principalName,
     signerNip: signerInfo.signerNip,
     signerRank: signerInfo.signerRank,
+    signerSignatureImage: signerInfo.signerSignatureImage || '',
     verificationStatement: signerInfo.verificationStatement,
     details,
     summary
@@ -610,6 +625,76 @@ export async function registerVerificationInCloud(payload) {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * Mendaftarkan banyak payload verifikasi QR sekaligus (untuk Mail Merge massal)
+ * dalam potongan request batch agar cepat dan andal.
+ */
+export async function registerBatchVerificationsInCloud(payloads = [], { chunkSize = 40, onProgress = null } = {}) {
+  const list = Array.isArray(payloads) ? payloads.filter(Boolean) : [];
+  if (list.length === 0) {
+    if (typeof onProgress === 'function') {
+      onProgress({ processed: 0, total: 0, chunkIndex: 0, totalChunks: 0, registeredCount: 0 });
+    }
+    return { ok: true, registeredCount: 0, totalCount: 0, results: [] };
+  }
+
+  const results = [];
+  let registeredCount = 0;
+  let lastError = '';
+  const totalChunks = Math.ceil(list.length / chunkSize);
+
+  if (typeof onProgress === 'function') {
+    onProgress({ processed: 0, total: list.length, chunkIndex: 0, totalChunks, registeredCount: 0 });
+  }
+
+  for (let i = 0; i < list.length; i += chunkSize) {
+    const chunk = list.slice(i, i + chunkSize);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
+
+    try {
+      const res = await fetch('/verify-letter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batch: true, items: chunk }),
+        signal: controller?.signal
+      });
+      const text = await res.text();
+      let json = {};
+      try { json = text ? JSON.parse(text) : {}; } catch { json = {}; }
+
+      if (res.ok && json.ok) {
+        registeredCount += Number(json.count ?? chunk.length);
+        if (Array.isArray(json.items)) results.push(...json.items);
+      } else {
+        lastError = json.error || `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastError = err?.message || 'offline';
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (typeof onProgress === 'function') {
+      onProgress({
+        processed: Math.min(list.length, i + chunk.length),
+        total: list.length,
+        chunkIndex: Math.floor(i / chunkSize) + 1,
+        totalChunks,
+        registeredCount
+      });
+    }
+  }
+
+  return {
+    ok: registeredCount > 0,
+    registeredCount,
+    totalCount: list.length,
+    error: registeredCount === list.length ? '' : lastError,
+    results
+  };
 }
 
 /**

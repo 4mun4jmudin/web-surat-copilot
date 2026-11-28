@@ -46,6 +46,8 @@ import {
 } from './qrFloatingHelper.js';
 import { canSignWithRole, resolveDefaultAllowedSignerRole } from '../auth/permissions.js';
 import { requestAccCloud } from '../sync/workspaceClient.js';
+import { extractClipboardImageFiles, processEmbeddedImageSource } from '../letters/imageMedia.js';
+import { buildDocImageFigureHtml, readImageBlockFromElement, attachInteractiveImages } from './imageCanvasHelper.js';
 import { setLastKnownSyncRev } from '../sync/liveSync.js';
 import {
   openPrintSignatureChoiceModal,
@@ -171,10 +173,23 @@ export function renderWordCanvas(container) {
     (rawTitleBlock?.metaRecipient && !rawTitleBlock.metaRecipient.isDeleted) ||
     (standaloneMetaBlock && !standaloneMetaBlock.isDeleted)
   );
-  const rawSigBlock = (doc.blocks || []).find(b => b.type === 'letterSignature');
+  const allSigBlocks = (doc.blocks || []).map((b, idx) => ({ b, idx })).filter(x => x.b?.type === 'letterSignature');
+  const firstSigEntry = allSigBlocks[0] || null;
+  const hasTrailingAfterFirstSig = Boolean(
+    firstSigEntry &&
+    (doc.blocks || []).slice(firstSigEntry.idx + 1).some(b =>
+      b && b.type !== 'letterKop' && (
+        b.type !== 'paragraph' ||
+        ((Array.isArray(b.runs) ? b.runs.map(r => r.text || '').join('') : (b.text || '')).trim().length > 0)
+      )
+    )
+  );
+  const useInlineSigBlocks = Boolean(allSigBlocks.length > 1 || hasTrailingAfterFirstSig);
+  const rawSigBlock = useInlineSigBlocks ? null : (firstSigEntry?.b || null);
   const hasSigBlock = Boolean(rawSigBlock && ((rawSigBlock.name || '').trim() || (rawSigBlock.title || '').trim() || (rawSigBlock.date || '').trim()));
   const hasMeaningfulBody = (doc.blocks || []).some(b => {
-    if (b.type === 'identityTable') return Array.isArray(b.rows) && b.rows.length > 0;
+    if (b.type === 'identityTable' || b.type === 'table') return Array.isArray(b.rows) && b.rows.length > 0;
+    if (b.type === 'list') return Array.isArray(b.items) && b.items.length > 0;
     if (b.type === 'paragraph') {
       const t = Array.isArray(b.runs) && b.runs.length > 0
         ? b.runs.map(r => r.text || '').join('')
@@ -330,6 +345,7 @@ export function renderWordCanvas(container) {
               <button class="ribbon-btn-icon" id="cmd-grow-font" type="button" title="Perbesar Huruf (Ctrl+Shift+>)"><span style="font-weight: 700; font-size: 12px;">A<sup>+</sup></span></button>
               <button class="ribbon-btn-icon" id="cmd-shrink-font" type="button" title="Perkecil Huruf (Ctrl+Shift+<)"><span style="font-weight: 700; font-size: 11px;">A<sup>−</sup></span></button>
               <button class="ribbon-btn-icon" id="cmd-change-case" type="button" title="Ubah Kapitalisasi (Shift+F3)"><span style="font-weight: 600; font-size: 11.5px;">Aa</span></button>
+              <button class="ribbon-btn-icon" id="cmd-format-painter" type="button" title="Format Painter (Sapu Format): salin gaya teks lalu sapukan ke teks lain">🖌️</button>
               <button class="ribbon-btn-icon" id="cmd-clear-format" type="button" title="Hapus Semua Pemformatan">${ICON_ERASER}</button>
             </div>
 
@@ -402,6 +418,10 @@ export function renderWordCanvas(container) {
                   <span>Kop</span>
                   <span class="badge-count badge-floating">${store.getKopGallery().length}</span>
                 </button>
+                <button id="btn-ribbon-insert-image" class="ribbon-tile is-compact-row" type="button" data-canvas-insert="image" title="Sisipkan Gambar / Foto / Screenshot (atau tempel pakai Ctrl+V)">
+                  🖼️
+                  <span>Gambar</span>
+                </button>
                 <button id="btn-ribbon-insert-table" class="ribbon-tile is-compact-row" type="button" data-canvas-insert="table" title="Sisipkan Tabel Rincian Tanpa Garis (Nama : ...)">
                   ${ICON_TABLE}
                   <span>Rincian</span>
@@ -412,14 +432,19 @@ export function renderWordCanvas(container) {
                 </button>
               </div>
               <div class="ribbon-row">
+                <button id="btn-ribbon-add-divider" class="ribbon-tile is-compact-row" type="button" data-canvas-insert="divider" title="Sisipkan Garis Pembatas Horizontal">
+                  ➖
+                  <span>Garis</span>
+                </button>
                 <button id="btn-ribbon-add-pagebreak" class="ribbon-tile is-compact-row" type="button" data-canvas-insert="pagebreak" title="Sisipkan Pindah Halaman Baru (Page Break)">
                   ${ICON_PLUS}
                   <span>+ Hal</span>
                 </button>
+                <input type="file" id="input-word-body-img" accept="image/*" multiple class="hidden">
                 <input type="file" id="input-quick-kop-file" accept="image/png,image/jpeg,image/svg+xml" class="hidden">
                 <button id="btn-quick-upload-kop" class="ribbon-tile is-compact-row" type="button" title="Unggah Berkas Gambar Kop Baru (PNG/JPG/SVG)">
                   ${ICON_UPLOAD}
-                  <span>Unggah</span>
+                  <span>Kop</span>
                 </button>
                 <button id="btn-toggle-kop" class="ribbon-tile is-compact-row ${showKop ? 'active' : ''}" type="button" title="${showKop ? 'Sembunyikan Kop Surat' : 'Tampilkan Kop Surat'}">
                   ${showKop ? ICON_EYE : ICON_EYE_OFF}
@@ -447,6 +472,10 @@ export function renderWordCanvas(container) {
                 <button id="btn-save-as-vault" class="ribbon-tile is-compact-row" type="button" title="Save As / Duplikat sebagai dokumen baru di Gudang Surat (Ctrl+Shift+S / F12)">
                   ${ICON_COPY_DOC}
                   <span>Save As</span>
+                </button>
+                <button id="btn-canvas-to-mail-merge" class="ribbon-tile is-compact-row" type="button" title="Gunakan dokumen Halaman Kerja ini sebagai template Mail Merge massal">
+                  📊
+                  <span>Mail Merge</span>
                 </button>
               </div>
               <div class="ribbon-row">
@@ -497,8 +526,12 @@ export function renderWordCanvas(container) {
                 <button type="button" id="btn-run-quick-ai-edit" class="btn btn-sm btn-primary quick-ai-btn">
                   ${ICON_SPARKLE} <span>Terapkan Edit</span>
                 </button>
-                <button type="button" id="btn-quick-record-outgoing" class="quick-ai-outgoing-btn" title="Kunci &amp; catat surat ini ke Buku Surat Keluar resmi">
-                  ${ICON_SEND_OUT} <span>Catat Surat Keluar</span>
+                <div class="doc-unit-switch-group" role="group" title="Pilih Sekolah / Kop / Kepala Sekolah untuk surat ini">
+                  <button type="button" class="doc-unit-switch-btn ${(effectiveDocSchool?.unitId || 'smk') === 'smk' ? 'is-active' : ''}" data-switch-doc-unit="smk">SMK</button>
+                  <button type="button" class="doc-unit-switch-btn ${(effectiveDocSchool?.unitId || 'smk') === 'smp' ? 'is-active' : ''}" data-switch-doc-unit="smp">SMP</button>
+                </div>
+                <button type="button" id="btn-quick-record-outgoing" class="quick-ai-outgoing-btn" title="Sahkan QR &amp; catat surat ini ke Buku Surat Keluar resmi">
+                  ${ICON_SEND_OUT} <span>Sahkan / Catat Keluar</span>
                 </button>
               </div>
               <div class="quick-ai-chips-row">
@@ -634,9 +667,12 @@ export function renderWordCanvas(container) {
                     ${renderDynamicImportedBlocksHtml(docxBodyList, docxIdentityRows, docxClosing)}
                   </div>
                   <div class="canvas-add-block-bar no-print">
-                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="para">+ Tambah Area Teks</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="para">+ Area Teks</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="image">🖼️ + Gambar</button>
                     <button type="button" class="btn-add-canvas-block" data-canvas-insert="table">+ Tabel Rincian</button>
-                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="grid-table">+ Tabel Grid (Kolom)</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="grid-table">+ Tabel Grid</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="divider">➖ + Garis</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="callout">📌 + Kotak Catatan</button>
                     <button type="button" class="btn-add-canvas-block" data-canvas-insert="pagebreak">+ Pindah Halaman</button>
                   </div>
 
@@ -680,12 +716,15 @@ export function renderWordCanvas(container) {
 
                   <!-- BLOK ISI SURAT DINAMIS (BEBAS TAMBAH & HAPUS TANPA CELAH KOSONG) -->
                   <div id="sheet-dynamic-blocks" class="sheet-dynamic-blocks">
-                    ${renderDynamicStandardBlocksHtml(doc)}
+                    ${renderDynamicStandardBlocksHtml(doc, { includeInlineSignature: useInlineSigBlocks, schoolProfile: schoolSig })}
                   </div>
                   <div class="canvas-add-block-bar no-print">
-                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="para">+ Tambah Area Teks</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="para">+ Area Teks</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="image">🖼️ + Gambar</button>
                     <button type="button" class="btn-add-canvas-block" data-canvas-insert="table">+ Tabel Rincian</button>
-                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="grid-table">+ Tabel Grid (Kolom)</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="grid-table">+ Tabel Grid</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="divider">➖ + Garis</button>
+                    <button type="button" class="btn-add-canvas-block" data-canvas-insert="callout">📌 + Kotak Catatan</button>
                     <button type="button" class="btn-add-canvas-block" data-canvas-insert="pagebreak">+ Pindah Halaman</button>
                     <button type="button" class="btn-add-canvas-block ${hasTitleBlock ? 'hidden' : ''}" data-canvas-insert="title">+ Judul &amp; Nomor</button>
                     <button type="button" class="btn-add-canvas-block ${!isBlankSheet && !isMetaDeleted ? 'hidden' : ''}" data-canvas-insert="meta">+ Sifat &amp; Kepada Yth</button>
@@ -1239,6 +1278,64 @@ function bindRibbonControls(container) {
     });
   }
 
+  let copiedWordFmtStyle = null;
+  const btnPainter = container.querySelector('#cmd-format-painter');
+  if (btnPainter) {
+    btnPainter.addEventListener('mousedown', preventSelectionLoss);
+    btnPainter.addEventListener('click', () => {
+      if (copiedWordFmtStyle) {
+        copiedWordFmtStyle = null;
+        btnPainter.classList.remove('active');
+        container.querySelector('#word-desk-container')?.classList.remove('is-format-painter-cursor');
+        showToast('Mode Sapu Format dimatikan.', 'info');
+        return;
+      }
+      const sel = window.getSelection();
+      const el = sel?.anchorNode?.nodeType === 1 ? sel.anchorNode : sel?.anchorNode?.parentElement;
+      const sheetHost = container.querySelector('#word-sheet-wrapper');
+      if (!el || !sheetHost?.contains(el)) {
+        showToast('Klik dulu teks sumber di lembar kerja sebelum menyalin formatnya.', 'warning');
+        return;
+      }
+      const cs = window.getComputedStyle(el);
+      copiedWordFmtStyle = {
+        bold: Number(cs.fontWeight) >= 600 || cs.fontWeight === 'bold',
+        italic: cs.fontStyle === 'italic',
+        underline: cs.textDecorationLine?.includes('underline'),
+        color: cs.color,
+        fontSize: cs.fontSize,
+        fontFamily: cs.fontFamily
+      };
+      btnPainter.classList.add('active');
+      container.querySelector('#word-desk-container')?.classList.add('is-format-painter-cursor');
+      showToast('🖌️ Gaya disalin! Sekarang blok/sorot teks tujuan di lembar kerja.', 'info');
+    });
+    container.querySelector('#word-sheet-wrapper')?.addEventListener('mouseup', () => {
+      if (!copiedWordFmtStyle) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) return;
+      const span = document.createElement('span');
+      span.style.fontWeight = copiedWordFmtStyle.bold ? 'bold' : 'normal';
+      span.style.fontStyle = copiedWordFmtStyle.italic ? 'italic' : 'normal';
+      if (copiedWordFmtStyle.underline) span.style.textDecoration = 'underline';
+      if (copiedWordFmtStyle.color) span.style.color = copiedWordFmtStyle.color;
+      if (copiedWordFmtStyle.fontSize) span.style.fontSize = copiedWordFmtStyle.fontSize;
+      if (copiedWordFmtStyle.fontFamily) span.style.fontFamily = copiedWordFmtStyle.fontFamily;
+      try {
+        const range = sel.getRangeAt(0);
+        const frag = range.extractContents();
+        span.appendChild(frag);
+        range.insertNode(span);
+        sel.removeAllRanges();
+      } catch {}
+      copiedWordFmtStyle = null;
+      btnPainter.classList.remove('active');
+      container.querySelector('#word-desk-container')?.classList.remove('is-format-painter-cursor');
+      scheduleSync(container);
+      showToast('✓ Format berhasil disapukan ke teks tujuan!', 'success');
+    });
+  }
+
   const btnClearFormat = container.querySelector('#cmd-clear-format');
   if (btnClearFormat) {
     btnClearFormat.addEventListener('mousedown', preventSelectionLoss);
@@ -1475,6 +1572,17 @@ function bindRibbonControls(container) {
       if (vaultTab) vaultTab.click();
     });
   }
+
+  container.querySelector('#btn-canvas-to-mail-merge')?.addEventListener('click', async () => {
+    try {
+      const { importDocumentToMailMergeSession } = await import('./mailMergeView.js');
+      importDocumentToMailMergeSession({ sourceType: 'canvas', canvasDocument: store.getState().document });
+      showToast('✓ Dokumen Halaman Kerja dijadikan template Mail Merge!', 'success');
+      document.querySelector('.nav-tab[data-tab="mail-merge"]')?.click();
+    } catch (err) {
+      showToast(err.message || 'Gagal mengirim ke Mail Merge.', 'error');
+    }
+  });
 
   // Gudang & Arsip Surat: Buka & Unggah Berkas .docx Luar
   const btnUploadDocx = container.querySelector('#btn-upload-docx-word');
@@ -2042,6 +2150,41 @@ function bindCopilotDrawer(container) {
   const quickEditStatus = container.querySelector('#quick-ai-edit-status');
   const quickEditStatusText = container.querySelector('#quick-ai-edit-status-text');
 
+  container.querySelectorAll('[data-switch-doc-unit]').forEach(unitBtn => {
+    unitBtn.addEventListener('click', () => {
+      const nextUnit = unitBtn.dataset.switchDocUnit === 'smp' ? 'smp' : 'smk';
+      const st = store.getState();
+      const targetSchool = resolveSchoolProfileForUnit(nextUnit, st.schoolProfile, st.kopGallery || []);
+      const curDoc = buildModelFromCanvas(container);
+      const adaptedDoc = adaptDocumentModelForUnit(curDoc, nextUnit, {
+        activeSchoolProfile: st.schoolProfile,
+        kopGallery: st.kopGallery || []
+      });
+      let nextUpload = st.activeUploadedDocx ? JSON.parse(JSON.stringify(st.activeUploadedDocx)) : null;
+      if (nextUpload) {
+        nextUpload.targetUnitId = nextUnit;
+        nextUpload.targetSchoolProfile = targetSchool;
+        if (nextUpload.parsedMeta) {
+          nextUpload.parsedMeta = {
+            ...nextUpload.parsedMeta,
+            title: adaptTextForSchoolUnit(nextUpload.parsedMeta.title || '', nextUnit),
+            nomor: adaptTextForSchoolUnit(nextUpload.parsedMeta.nomor || '', nextUnit),
+            signer: targetSchool.principalName
+          };
+        }
+        if (st.activeUploadedDocx?.rawBytes) {
+          nextUpload.rawBytes = st.activeUploadedDocx.rawBytes;
+        }
+      }
+      store.setState({
+        document: adaptedDoc,
+        ...(nextUpload ? { activeUploadedDocx: nextUpload } : {})
+      }, true);
+      renderWordCanvas(container);
+      showToast(`Kop, nomor & Kepsek surat diubah ke ${nextUnit === 'smp' ? 'SMP IT Al-Hawari - Cibiuk (Yangyang Budiman, S.Pd.)' : 'SMK IT Al-Hawari (Dian Nurhamdani, S.Pd.)'}.`, 'success');
+    });
+  });
+
   let copilotAbortController = null;
 
   const executePromptEditOnOpenDoc = async (instructionText, fromQuickBar = false) => {
@@ -2498,6 +2641,22 @@ function preserveSpacesHtml(str = '') {
     .replace(/\r?\n/g, '<br>');
 }
 
+function extractCssColorHex(style = '', prop = 'color') {
+  const m = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i').exec(style);
+  if (!m) return '';
+  const raw = m[1].trim();
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(raw);
+  if (hex) return hex[1].toUpperCase();
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(raw);
+  if (rgb) {
+    return [rgb[1], rgb[2], rgb[3]]
+      .map(n => Math.min(255, Math.max(0, Number(n))).toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+  }
+  return '';
+}
+
 function runsToWordSafeHtml(runs = []) {
   if (!Array.isArray(runs) || runs.length === 0) return '';
   return runs.map((r) => {
@@ -2505,8 +2664,14 @@ function runsToWordSafeHtml(runs = []) {
     if (r.bold) html = `<b>${html}</b>`;
     if (r.italic) html = `<i>${html}</i>`;
     if (r.underline) html = `<u>${html}</u>`;
+    if (r.strike) html = `<s>${html}</s>`;
     if (r.sup) html = `<sup>${html}</sup>`;
     if (r.sub) html = `<sub>${html}</sub>`;
+    const styleParts = [];
+    if (r.color) styleParts.push(`color:#${String(r.color).replace(/^#/, '')}`);
+    if (r.highlight) styleParts.push(`background-color:#${String(r.highlight).replace(/^#/, '')}`);
+    if (r.fontFamily) styleParts.push(`font-family:'${escapeHtml(r.fontFamily)}', serif`);
+    if (styleParts.length > 0) html = `<span style="${styleParts.join(';')}">${html}</span>`;
     return html;
   }).join('');
 }
@@ -2524,8 +2689,12 @@ function extractWordInlineRuns(rootEl, inherited = {}) {
           ...(inherited.bold ? { bold: true } : {}),
           ...(inherited.italic ? { italic: true } : {}),
           ...(inherited.underline ? { underline: true } : {}),
+          ...(inherited.strike ? { strike: true } : {}),
           ...(inherited.sup ? { sup: true } : {}),
-          ...(inherited.sub ? { sub: true } : {})
+          ...(inherited.sub ? { sub: true } : {}),
+          ...(inherited.color ? { color: inherited.color } : {}),
+          ...(inherited.highlight ? { highlight: inherited.highlight } : {}),
+          ...(inherited.fontFamily ? { fontFamily: inherited.fontFamily } : {})
         });
       }
       continue;
@@ -2537,12 +2706,19 @@ function extractWordInlineRuns(rootEl, inherited = {}) {
       continue;
     }
     const style = (child.getAttribute('style') || '').toLowerCase();
+    const color = extractCssColorHex(style, 'color') || inherited.color;
+    const highlight = extractCssColorHex(style, 'background(?:-color)?') || (tag === 'mark' ? 'FEF08A' : inherited.highlight);
+    const ffMatch = style.match(/(?:^|;)\s*font-family\s*:\s*['"]?([^;'"]+)/i);
     const nextFmt = {
       bold: inherited.bold || tag === 'b' || tag === 'strong' || /font-weight\s*:\s*(bold|700|800|900)/.test(style),
       italic: inherited.italic || tag === 'i' || tag === 'em' || /font-style\s*:\s*italic/.test(style),
       underline: inherited.underline || tag === 'u' || /text-decoration[^;]*underline/.test(style),
+      strike: inherited.strike || tag === 's' || tag === 'strike' || tag === 'del' || /text-decoration[^;]*line-through/.test(style),
       sup: inherited.sup || tag === 'sup',
-      sub: inherited.sub || tag === 'sub'
+      sub: inherited.sub || tag === 'sub',
+      ...(color ? { color } : {}),
+      ...(highlight ? { highlight } : {}),
+      ...(ffMatch && ffMatch[1]?.trim() ? { fontFamily: ffMatch[1].trim() } : (inherited.fontFamily ? { fontFamily: inherited.fontFamily } : {}))
     };
     runs.push(...extractWordInlineRuns(child, nextFmt));
   }
@@ -2555,8 +2731,12 @@ function extractWordInlineRuns(rootEl, inherited = {}) {
       Boolean(prev.bold) === Boolean(r.bold) &&
       Boolean(prev.italic) === Boolean(r.italic) &&
       Boolean(prev.underline) === Boolean(r.underline) &&
+      Boolean(prev.strike) === Boolean(r.strike) &&
       Boolean(prev.sup) === Boolean(r.sup) &&
-      Boolean(prev.sub) === Boolean(r.sub)
+      Boolean(prev.sub) === Boolean(r.sub) &&
+      (prev.color || '') === (r.color || '') &&
+      (prev.highlight || '') === (r.highlight || '') &&
+      (prev.fontFamily || '') === (r.fontFamily || '')
     ) {
       prev.text += r.text;
     } else {
@@ -2575,7 +2755,14 @@ function buildParagraphBlockHtml({
   anchorIndex = '',
   alignment = 'justify',
   isBold = false,
-  isImported = false
+  isImported = false,
+  fontSizeHalfPt = 0,
+  fontSizePt = 0,
+  spacingBefore = undefined,
+  spacingAfter = undefined,
+  firstLineIndentCm = undefined,
+  leftIndentCm = undefined,
+  lineSpacing = undefined
 } = {}) {
   const cleanText = String(text || '');
   const innerHtml = Array.isArray(runs) && runs.length > 0
@@ -2589,6 +2776,18 @@ function buildParagraphBlockHtml({
   const anchorAttr = (anchorIndex !== '' && anchorIndex !== undefined && anchorIndex !== -1)
     ? `data-anchor-index="${anchorIndex}"`
     : '';
+  const resolvedFontPt = Number(fontSizePt) || (fontSizeHalfPt ? Math.round((Number(fontSizeHalfPt) / 2) * 10) / 10 : 0);
+  const styleParts = [
+    `line-height: ${lineSpacing && Number(lineSpacing) >= 0.8 ? Number(lineSpacing) : 1.35}`,
+    `text-align: ${alignCss}`
+  ];
+  if (isBold) styleParts.push('font-weight: bold');
+  if (resolvedFontPt > 0) styleParts.push(`font-size: ${resolvedFontPt}pt`);
+  if (firstLineIndentCm && Number(firstLineIndentCm) > 0) styleParts.push(`text-indent: ${Number(firstLineIndentCm)}cm`);
+  if (leftIndentCm && Number(leftIndentCm) > 0) styleParts.push(`padding-left: ${Number(leftIndentCm)}cm`);
+  if (spacingBefore && Number(spacingBefore) > 0) styleParts.push(`margin-top: ${(Number(spacingBefore) / 20).toFixed(1)}pt`);
+  if (spacingAfter && Number(spacingAfter) > 0) styleParts.push(`margin-bottom: ${(Number(spacingAfter) / 20).toFixed(1)}pt`);
+  const spaceAttrs = `${spacingBefore !== undefined ? ` data-space-before="${Number(spacingBefore) || 0}"` : ''}${spacingAfter !== undefined ? ` data-space-after="${Number(spacingAfter) || 0}"` : ''}${resolvedFontPt > 0 ? ` data-font-size-pt="${resolvedFontPt}"` : ''}`;
 
   return `
     <div class="canvas-block-item paragraph-box-wrapper ${isEmpty ? 'is-empty-para' : ''}">
@@ -2598,9 +2797,59 @@ function buildParagraphBlockHtml({
         <button type="button" class="btn-block-tool" data-block-action="add-table-below" title="Sisipkan tabel rincian di bawah">+ Rincian</button>
         <button type="button" class="btn-block-tool btn-block-del" data-block-action="delete-block" title="Hapus area teks ini (atau tekan Backspace saat kosong)">✕ Hapus</button>
       </div>
-      <div contenteditable="true" class="editable-field paragraph-box ${isImported ? 'imported-field' : ''}" ${anchorAttr} data-empty="${isEmpty ? 'true' : 'false'}" data-placeholder="Ketik teks di sini... (Tekan Backspace/Delete atau klik ✕ Hapus untuk menghapus area kosong ini)" style="line-height: 1.35; text-align: ${alignCss}; ${isBold ? 'font-weight: bold;' : ''}" spellcheck="false">${isEmpty ? '' : innerHtml}</div>
+      <div contenteditable="true" class="editable-field paragraph-box ${isImported ? 'imported-field' : ''}" ${anchorAttr}${spaceAttrs} data-empty="${isEmpty ? 'true' : 'false'}" data-placeholder="Ketik teks di sini... (Tekan Backspace/Delete atau klik ✕ Hapus untuk menghapus area kosong ini)" style="${styleParts.join('; ')};" spellcheck="false">${isEmpty ? '' : innerHtml}</div>
     </div>
   `;
+}
+
+function buildInlineSignatureBlockHtml(sig = {}, schoolProfile = {}) {
+  const city = sig.city || schoolProfile.city || 'Garut';
+  const date = sig.date || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+  const title = sig.title || schoolProfile.principalTitle || 'Kepala Sekolah';
+  const name = sig.name || schoolProfile.principalName || 'Dian Nurhamdani, S.Pd.';
+  const nipRaw = sig.nip && sig.nip !== '-' ? sig.nip : (schoolProfile.principalNip || '-');
+  return `
+    <div class="canvas-block-item sheet-inline-sig-wrapper" data-block-type="inline-sig">
+      <div class="block-hover-tools no-print">
+        <button type="button" class="btn-block-tool" data-block-action="add-para-below" title="Tambah area teks di bawah">+ Teks Bawah</button>
+        <button type="button" class="btn-block-tool btn-block-del" data-block-action="delete-block" title="Hapus blok TTD ini">✕ Hapus</button>
+      </div>
+      <div class="sheet-signature-wrapper" style="margin-top: 12px;">
+        <div class="sig-box">
+          <div contenteditable="true" class="editable-field text-left inline-sig-date" spellcheck="false">${escapeHtml(`${city}, ${date}`)}</div>
+          <div contenteditable="true" class="editable-field text-left inline-sig-title" spellcheck="false">${escapeHtml(`${title},`)}</div>
+          <div class="sig-space-holder"></div>
+          <div contenteditable="true" class="editable-field text-left font-bold-underline inline-sig-name" spellcheck="false">${escapeHtml(name)}</div>
+          <div contenteditable="true" class="editable-field text-left font-nip inline-sig-nip" spellcheck="false">${escapeHtml(formatSignerNipLine(nipRaw))}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function buildCellParagraphTagHtml(p = {}) {
+  const spParts = [];
+  if (p.align) spParts.push(`text-align: ${p.align === 'both' ? 'justify' : p.align}`);
+  if (p.bold) spParts.push('font-weight: 700');
+  if (p.italic) spParts.push('font-style: italic');
+  if (p.underline) spParts.push('text-decoration: underline');
+  if (p.fontSizeHalfPt && p.fontSizeHalfPt !== 24) {
+    spParts.push(`font-size: ${Math.round((Number(p.fontSizeHalfPt) / 2) * 10) / 10}pt`);
+  }
+  if (p.spacingBefore > 0) spParts.push(`margin-top: ${(Number(p.spacingBefore) / 20).toFixed(1)}pt`);
+  if (p.spacingAfter > 0) spParts.push(`margin-bottom: ${(Number(p.spacingAfter) / 20).toFixed(1)}pt`);
+  const attrs = [
+    p.spacingBefore !== undefined ? `data-space-before="${Number(p.spacingBefore) || 0}"` : '',
+    p.spacingAfter !== undefined ? `data-space-after="${Number(p.spacingAfter) || 0}"` : '',
+    p.fontSizeHalfPt ? `data-font-halfpt="${Number(p.fontSizeHalfPt)}"` : '',
+    p.qrSlot ? 'data-qr-slot="true"' : '',
+    p.qrCaption ? `data-qr-caption="${escapeHtml(p.qrCaption)}"` : '',
+    spParts.length > 0 ? `style="margin-left:0;margin-right:0;${spParts.join('; ')};"` : 'style="margin:0 0 2px 0;"'
+  ].filter(Boolean).join(' ');
+  const inner = Array.isArray(p.runs) && p.runs.length > 0
+    ? runsToWordSafeHtml(p.runs)
+    : preserveSpacesHtml(p.text ?? '');
+  return `<p ${attrs}>${p.qrSlot ? '' : (inner || '<br>')}</p>`;
 }
 
 /**
@@ -2627,14 +2876,18 @@ function buildCustomGridTableBlockHtml(b = {}) {
 
   const renderCellHtml = (c, tag, isHeadCell) => {
     const isObj = c && typeof c === 'object' && !Array.isArray(c);
-    const txt = isObj
-      ? (Array.isArray(c.paragraphs) ? c.paragraphs.map(p => p.text || '').join('\n') : (c.text ?? ''))
-      : String(c ?? '');
     const cs = isObj && c.colspan > 1 ? ` colspan="${c.colspan}"` : '';
     const rs = isObj && c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '';
     const alignCss = isObj && c.align ? `text-align: ${c.align === 'both' ? 'justify' : c.align};` : '';
+    const vAlignCss = isObj && c.vAlign ? `vertical-align: ${c.vAlign === 'center' ? 'middle' : c.vAlign};` : '';
+    const vAlignAttr = isObj && c.vAlign ? ` data-v-align="${escapeHtml(c.vAlign)}"` : '';
     const boldStyle = isObj && c.bold ? 'font-weight: 700;' : '';
-    return `<${tag} contenteditable="true" spellcheck="false"${cs}${rs} style="${alignCss} ${boldStyle}">${escapeHtml(txt).replace(/\r?\n/g, '<br>')}</${tag}>`;
+    if (isObj && Array.isArray(c.paragraphs) && c.paragraphs.length > 0) {
+      const innerParas = c.paragraphs.map(p => buildCellParagraphTagHtml(p)).join('');
+      return `<${tag} contenteditable="true" spellcheck="false"${cs}${rs}${vAlignAttr} style="${alignCss} ${vAlignCss} ${boldStyle}">${innerParas}</${tag}>`;
+    }
+    const txt = isObj ? (c.text ?? '') : String(c ?? '');
+    return `<${tag} contenteditable="true" spellcheck="false"${cs}${rs}${vAlignAttr} style="${alignCss} ${vAlignCss} ${boldStyle}">${escapeHtml(txt).replace(/\r?\n/g, '<br>')}</${tag}>`;
   };
 
   const rowsHtml = rows.map((rowEntry, idx) => {
@@ -2764,26 +3017,83 @@ function buildListBlockHtml(b = {}) {
   `;
 }
 
-function renderDynamicStandardBlocksHtml(doc) {
+function buildImageCanvasBlockHtml(b = {}) {
+  return `
+    <div class="canvas-block-item sheet-image-wrapper" data-block-type="image">
+      <div class="block-hover-tools no-print">
+        <button type="button" class="btn-block-tool" data-block-action="add-para-above" title="Tambah area teks di atas gambar">+ Teks Atas</button>
+        <button type="button" class="btn-block-tool" data-block-action="add-para-below" title="Tambah area teks di bawah gambar">+ Teks Bawah</button>
+        <button type="button" class="btn-block-tool btn-block-del" data-block-action="delete-block" title="Hapus gambar ini">✕ Hapus Gambar</button>
+      </div>
+      ${buildDocImageFigureHtml(b)}
+    </div>
+  `;
+}
+
+function buildDividerCanvasBlockHtml(b = {}) {
+  return `
+    <div class="canvas-block-item sheet-divider-wrapper" data-block-type="divider">
+      <div class="block-hover-tools no-print">
+        <button type="button" class="btn-block-tool" data-block-action="add-para-above">+ Teks Atas</button>
+        <button type="button" class="btn-block-tool" data-block-action="add-para-below">+ Teks Bawah</button>
+        <button type="button" class="btn-block-tool btn-block-del" data-block-action="delete-block">✕ Hapus Garis</button>
+      </div>
+      <hr class="doc-divider-line${b.double ? ' is-double' : ''}">
+    </div>
+  `;
+}
+
+function buildCalloutCanvasBlockHtml(b = {}) {
+  const inner = b.runs ? runsToWordSafeHtml(b.runs) : preserveSpacesHtml(b.text || 'Catatan / Pengumuman Penting: ...');
+  return `
+    <div class="canvas-block-item sheet-callout-wrapper" data-block-type="callout">
+      <div class="block-hover-tools no-print">
+        <button type="button" class="btn-block-tool" data-block-action="add-para-above">+ Teks Atas</button>
+        <button type="button" class="btn-block-tool" data-block-action="add-para-below">+ Teks Bawah</button>
+        <button type="button" class="btn-block-tool btn-block-del" data-block-action="delete-block">✕ Hapus Kotak</button>
+      </div>
+      <blockquote class="editable-field doc-callout-box" contenteditable="true" spellcheck="false">${inner}</blockquote>
+    </div>
+  `;
+}
+
+function renderDynamicStandardBlocksHtml(doc, { includeInlineSignature = false, schoolProfile = {} } = {}) {
   const rawBlocks = Array.isArray(doc?.blocks) ? doc.blocks : [];
   const bodyItems = rawBlocks.filter(b =>
-    b.type === 'paragraph' || b.type === 'list' || b.type === 'identityTable' || b.type === 'table' || b.type === 'pageBreak'
+    b.type === 'paragraph' || b.type === 'list' || b.type === 'identityTable' || b.type === 'table' || b.type === 'image' || b.type === 'divider' || b.type === 'callout' || b.type === 'blockquote' || b.type === 'pageBreak' || (includeInlineSignature && b.type === 'letterSignature')
   );
 
   const htmlParts = [];
   for (const b of bodyItems) {
     if (b.type === 'pageBreak') {
       htmlParts.push(buildPageBreakBlockHtml());
+    } else if (b.type === 'image' && b.src) {
+      htmlParts.push(buildImageCanvasBlockHtml(b));
+    } else if (b.type === 'divider') {
+      htmlParts.push(buildDividerCanvasBlockHtml(b));
+    } else if (b.type === 'callout' || b.type === 'blockquote') {
+      htmlParts.push(buildCalloutCanvasBlockHtml(b));
+    } else if (b.type === 'letterSignature' && includeInlineSignature) {
+      htmlParts.push(buildInlineSignatureBlockHtml(b, schoolProfile));
     } else if (b.type === 'list') {
       htmlParts.push(buildListBlockHtml(b));
     } else if (b.type === 'paragraph') {
       const text = (b.runs ? b.runs.map(r => r.text).join('') : (b.text || ''));
       if (!text.trim()) continue; // Abaikan kotak kosong bawaan supaya tidak ada celah jauh
+      const firstBoldRun = Array.isArray(b.runs) && b.runs.length === 1 && b.runs[0]?.bold;
+      const firstHalfPt = Array.isArray(b.runs) && b.runs.length === 1 ? b.runs[0]?.fontSizeHalfPt : 0;
       htmlParts.push(buildParagraphBlockHtml({
         text,
         runs: b.runs || null,
         alignment: b.alignment || 'justify',
-        isBold: Boolean(b.isBold)
+        isBold: Boolean(b.isBold || b.bold || firstBoldRun),
+        fontSizePt: b.fontSizePt || 0,
+        fontSizeHalfPt: b.fontSizeHalfPt || firstHalfPt || 0,
+        spacingBefore: b.spacingBefore,
+        spacingAfter: b.spacingAfter,
+        firstLineIndentCm: b.firstLineIndentCm,
+        leftIndentCm: b.leftIndentCm,
+        lineSpacing: b.lineSpacing
       }));
     } else if (b.type === 'identityTable' && Array.isArray(b.rows) && b.rows.length > 0) {
       htmlParts.push(buildIdentityTableBlockHtml(b.rows, b.colWidthsPct || null));
@@ -2858,6 +3168,41 @@ function collectMergedDynamicItems(container) {
       items.push({ type: 'pageBreak' });
       continue;
     }
+    if (wrapper.classList.contains('sheet-image-wrapper')) {
+      const fig = wrapper.querySelector('.doc-img-block') || wrapper.querySelector('img');
+      const imgBlk = readImageBlockFromElement(fig);
+      if (imgBlk) items.push(imgBlk);
+      continue;
+    }
+    if (wrapper.classList.contains('sheet-divider-wrapper')) {
+      const hrEl = wrapper.querySelector('hr');
+      items.push({ type: 'divider', ...(hrEl?.classList?.contains('is-double') ? { double: true } : {}) });
+      continue;
+    }
+    if (wrapper.classList.contains('sheet-callout-wrapper')) {
+      const box = wrapper.querySelector('.doc-callout-box');
+      const runs = box ? extractWordInlineRuns(box) : [];
+      const txt = box?.innerText?.trim() || '';
+      if (txt || runs.length > 0) {
+        items.push({ type: 'callout', alignment: 'left', runs: runs.length > 0 ? runs : [{ text: txt }] });
+      }
+      continue;
+    }
+    if (wrapper.classList.contains('sheet-inline-sig-wrapper')) {
+      const dateStr = wrapper.querySelector('.inline-sig-date')?.innerText.trim() || '';
+      const titleStr = wrapper.querySelector('.inline-sig-title')?.innerText.trim().replace(/,$/, '') || 'Kepala Sekolah';
+      const nameStr = wrapper.querySelector('.inline-sig-name')?.innerText.trim() || '';
+      const nipStr = wrapper.querySelector('.inline-sig-nip')?.innerText.trim().replace(/^NIP\.?\s*/i, '') || '-';
+      items.push({
+        type: 'letterSignature',
+        city: dateStr.split(',')[0]?.trim() || 'Garut',
+        date: dateStr.split(',')[1]?.trim() || '',
+        title: titleStr,
+        name: nameStr,
+        nip: nipStr
+      });
+      continue;
+    }
     if (wrapper.classList.contains('sheet-list-wrapper')) {
       const listEl = wrapper.querySelector('ol, ul');
       if (listEl) {
@@ -2887,6 +3232,11 @@ function collectMergedDynamicItems(container) {
       const runs = pBox ? extractWordInlineRuns(pBox) : [];
       const alignCss = (pBox?.style?.textAlign || '').toLowerCase();
       const alignment = alignCss === 'justify' ? 'both' : (alignCss || 'both');
+      const fontSizePt = parseFloat(pBox?.dataset?.fontSizePt || pBox?.style?.fontSize || '0') || 0;
+      const spaceBeforeAttr = pBox?.dataset?.spaceBefore !== undefined ? parseInt(pBox.dataset.spaceBefore, 10) : undefined;
+      const spaceAfterAttr = pBox?.dataset?.spaceAfter !== undefined ? parseInt(pBox.dataset.spaceAfter, 10) : undefined;
+      const indentCm = parseFloat(pBox?.style?.textIndent || '0') || 0;
+      const leftCm = parseFloat(pBox?.style?.paddingLeft || '0') || 0;
       const groupId = wrapper.dataset.splitParaGroup || '';
       if (text) {
         const prev = items[items.length - 1];
@@ -2894,7 +3244,18 @@ function collectMergedDynamicItems(container) {
           prev.text = `${prev.text} ${text}`;
           prev.runs = [...(prev.runs || [{ text: prev.text }]), { text: ' ' }, ...runs];
         } else {
-          items.push({ type: 'paragraph', text, runs, alignment, _splitParaGroup: groupId });
+          items.push({
+            type: 'paragraph',
+            text,
+            runs,
+            alignment,
+            ...(fontSizePt > 0 ? { fontSizePt } : {}),
+            ...(spaceBeforeAttr !== undefined && !Number.isNaN(spaceBeforeAttr) ? { spacingBefore: spaceBeforeAttr } : {}),
+            ...(spaceAfterAttr !== undefined && !Number.isNaN(spaceAfterAttr) ? { spacingAfter: spaceAfterAttr } : {}),
+            ...(indentCm > 0 ? { firstLineIndentCm: indentCm } : {}),
+            ...(leftCm > 0 ? { leftIndentCm: leftCm } : {}),
+            _splitParaGroup: groupId
+          });
         }
       }
     } else if (wrapper.classList.contains('sheet-identity-wrapper')) {
@@ -2947,14 +3308,54 @@ function collectMergedDynamicItems(container) {
           const rs = Math.max(1, parseInt(td.getAttribute('rowspan') || '1', 10) || 1);
           const al = (td.style?.textAlign || '').toLowerCase();
           const alignVal = al === 'justify' ? 'both' : al;
+          const vAl = (td.getAttribute('data-v-align') || td.style?.verticalAlign || '').toLowerCase();
+          const vAlignVal = vAl === 'middle' ? 'center' : (vAl === 'top' || vAl === 'bottom' || vAl === 'center' ? vAl : '');
           const bold = /700|bold/i.test(td.style?.fontWeight || '');
+          const pNodes = [...td.children].filter(el => el.tagName === 'P');
+          if (pNodes.length > 0) {
+            const paragraphs = pNodes.map(pEl => {
+              const pAlign = (pEl.style?.textAlign || '').toLowerCase();
+              const pBold = /700|bold/i.test(pEl.style?.fontWeight || '');
+              const pItalic = /italic/i.test(pEl.style?.fontStyle || '');
+              const pUnderline = /underline/i.test(pEl.style?.textDecoration || '');
+              const pFontHalf = parseInt(pEl.getAttribute('data-font-halfpt') || '0', 10) || 0;
+              const pSb = pEl.getAttribute('data-space-before') !== null ? parseInt(pEl.getAttribute('data-space-before'), 10) : undefined;
+              const pSa = pEl.getAttribute('data-space-after') !== null ? parseInt(pEl.getAttribute('data-space-after'), 10) : undefined;
+              const isQrSlot = pEl.getAttribute('data-qr-slot') === 'true';
+              const qrCap = pEl.getAttribute('data-qr-caption') || '';
+              const pText = pEl.innerText.replace(/\u00a0/g, ' ').trim();
+              const pRuns = extractWordInlineRuns(pEl);
+              return {
+                text: isQrSlot ? '' : pText,
+                ...(pRuns.length > 0 && !isQrSlot ? { runs: pRuns } : {}),
+                ...(pAlign ? { align: pAlign === 'justify' ? 'both' : pAlign } : {}),
+                ...(pBold ? { bold: true } : {}),
+                ...(pItalic ? { italic: true } : {}),
+                ...(pUnderline ? { underline: true } : {}),
+                ...(pFontHalf ? { fontSizeHalfPt: pFontHalf } : {}),
+                ...(pSb !== undefined && !Number.isNaN(pSb) ? { spacingBefore: pSb } : {}),
+                ...(pSa !== undefined && !Number.isNaN(pSa) ? { spacingAfter: pSa } : {}),
+                ...(isQrSlot ? { qrSlot: true } : {}),
+                ...(qrCap ? { qrCaption: qrCap } : {})
+              };
+            });
+            return {
+              paragraphs,
+              ...(cs > 1 ? { colspan: cs } : {}),
+              ...(rs > 1 ? { rowspan: rs } : {}),
+              ...(alignVal ? { align: alignVal } : {}),
+              ...(vAlignVal ? { vAlign: vAlignVal } : {}),
+              ...(bold ? { bold: true } : {})
+            };
+          }
           const cellText = td.innerText.replace(/\u00a0/g, ' ').trim();
-          if (cs > 1 || rs > 1 || alignVal || bold || cellText.includes('\n')) {
+          if (cs > 1 || rs > 1 || alignVal || vAlignVal || bold || cellText.includes('\n')) {
             return {
               text: cellText,
               ...(cs > 1 ? { colspan: cs } : {}),
               ...(rs > 1 ? { rowspan: rs } : {}),
               ...(alignVal ? { align: alignVal } : {}),
+              ...(vAlignVal ? { vAlign: vAlignVal } : {}),
               ...(bold ? { bold: true } : {})
             };
           }
@@ -3750,6 +4151,119 @@ function bindDynamicBlockControls(container) {
     return newWrapper;
   };
 
+  const insertImageBlockFromData = (imgData, refWrapper = null, position = 'after') => {
+    const temp = document.createElement('div');
+    temp.innerHTML = buildImageCanvasBlockHtml({
+      src: imgData.src,
+      widthCm: imgData.widthCm,
+      heightCm: imgData.heightCm,
+      alignment: imgData.alignment || 'center',
+      caption: imgData.caption || '',
+      border: Boolean(imgData.border)
+    }).trim();
+    const newWrapper = temp.firstElementChild;
+    const hostContainer = refWrapper?.closest('.sheet-dynamic-blocks') || getLastBlocksContainer();
+    if (refWrapper && refWrapper.parentNode === hostContainer) {
+      if (position === 'before') hostContainer.insertBefore(newWrapper, refWrapper);
+      else refWrapper.insertAdjacentElement('afterend', newWrapper);
+    } else {
+      hostContainer.appendChild(newWrapper);
+    }
+    scheduleSync(container);
+    updateWordCount(container);
+    reflowWordCanvasPagination(container);
+    return newWrapper;
+  };
+
+  const insertDividerBlock = (refWrapper = null, position = 'after') => {
+    const temp = document.createElement('div');
+    temp.innerHTML = buildDividerCanvasBlockHtml({}).trim();
+    const newWrapper = temp.firstElementChild;
+    const hostContainer = refWrapper?.closest('.sheet-dynamic-blocks') || getLastBlocksContainer();
+    if (refWrapper && refWrapper.parentNode === hostContainer) {
+      if (position === 'before') hostContainer.insertBefore(newWrapper, refWrapper);
+      else refWrapper.insertAdjacentElement('afterend', newWrapper);
+    } else {
+      hostContainer.appendChild(newWrapper);
+    }
+    scheduleSync(container);
+    updateWordCount(container);
+    reflowWordCanvasPagination(container);
+    return newWrapper;
+  };
+
+  const insertCalloutBlock = (refWrapper = null, position = 'after') => {
+    const temp = document.createElement('div');
+    temp.innerHTML = buildCalloutCanvasBlockHtml({ text: 'Catatan / Pengumuman Penting: tulis di sini...' }).trim();
+    const newWrapper = temp.firstElementChild;
+    const hostContainer = refWrapper?.closest('.sheet-dynamic-blocks') || getLastBlocksContainer();
+    if (refWrapper && refWrapper.parentNode === hostContainer) {
+      if (position === 'before') hostContainer.insertBefore(newWrapper, refWrapper);
+      else refWrapper.insertAdjacentElement('afterend', newWrapper);
+    } else {
+      hostContainer.appendChild(newWrapper);
+    }
+    const box = newWrapper.querySelector('.doc-callout-box');
+    if (box) focusAtEdge(box, true);
+    scheduleSync(container);
+    updateWordCount(container);
+    reflowWordCanvasPagination(container);
+    return newWrapper;
+  };
+
+  const handleImageFilesForCanvas = async (files = [], refWrapper = null) => {
+    const valid = [...files].filter(f => String(f?.type || '').startsWith('image/'));
+    if (valid.length === 0) return false;
+    let lastAnchor = refWrapper;
+    for (const f of valid.slice(0, 4)) {
+      const processed = await processEmbeddedImageSource(f, { maxDimensionPx: 1400 });
+      lastAnchor = insertImageBlockFromData(processed, lastAnchor, 'after');
+    }
+    showToast('🖼️ Gambar ditambahkan ke Lembar Kerja! Klik gambar untuk ubah ukuran & posisi.', 'success');
+    return true;
+  };
+
+  const bodyImgInput = container.querySelector('#input-word-body-img');
+  if (bodyImgInput) {
+    bodyImgInput.addEventListener('change', async (e) => {
+      try {
+        await handleImageFilesForCanvas(e.target.files || []);
+      } catch (err) {
+        showToast(`Gagal mengunggah gambar: ${err.message}`, 'error');
+      }
+      bodyImgInput.value = '';
+    });
+  }
+
+  sheetWrapper.addEventListener('paste', async (e) => {
+    const pastedImages = extractClipboardImageFiles(e.clipboardData);
+    if (pastedImages.length > 0) {
+      const plain = e.clipboardData?.getData('text/plain');
+      const html = e.clipboardData?.getData('text/html');
+      if (plain && plain.trim() && !html) return;
+      e.preventDefault();
+      const refWrapper = e.target?.closest?.('.canvas-block-item') || null;
+      try {
+        await handleImageFilesForCanvas(pastedImages, refWrapper);
+      } catch (err) {
+        showToast(`Gagal menempel gambar: ${err.message}`, 'error');
+      }
+    }
+  });
+
+  sheetWrapper.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+
+  sheetWrapper.addEventListener('drop', async (e) => {
+    const files = [...(e.dataTransfer?.files || [])].filter(f => String(f.type || '').startsWith('image/'));
+    if (files.length > 0) {
+      e.preventDefault();
+      const refWrapper = e.target?.closest?.('.canvas-block-item') || null;
+      await handleImageFilesForCanvas(files, refWrapper);
+    }
+  });
+
   // Sinkronisasi status kosong awal pada semua paragraf
   sheetWrapper.querySelectorAll('.sheet-dynamic-blocks .paragraph-box').forEach(p => syncParaEmptyAttr(p));
 
@@ -4042,7 +4556,15 @@ function bindDynamicBlockControls(container) {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       const type = btn.dataset.canvasInsert;
-      if (type === 'table') {
+      if (type === 'image') {
+        container.querySelector('#input-word-body-img')?.click();
+      } else if (type === 'divider') {
+        insertDividerBlock(null, 'after');
+        showToast('Garis pembatas horizontal disisipkan.', 'info');
+      } else if (type === 'callout') {
+        insertCalloutBlock(null, 'after');
+        showToast('Kotak catatan/pengumuman disisipkan.', 'info');
+      } else if (type === 'table') {
         insertTableBlock(null, 'after');
         showToast('Tabel rincian baru ditambahkan.', 'info');
       } else if (type === 'grid-table') {
@@ -4100,6 +4622,13 @@ function bindDynamicBlockControls(container) {
 
   // Hubungkan Move Handle (panah 4-arah pojok kiri atas), Resize Cursor (col/row), & Drag Boundary MS Word
   const wordDeskEl = container.querySelector('#word-desk-container');
+  attachInteractiveImages(wordDeskEl, {
+    onMutate: () => {
+      scheduleSync(container);
+      updateWordCount(container);
+      reflowWordCanvasPagination(container);
+    }
+  });
   attachInteractiveTables({
     deskEl: wordDeskEl,
     tableSelector: '.sheet-dynamic-blocks table',
@@ -4322,6 +4851,7 @@ function buildModelFromCanvas(container) {
   // 3. Blok Isi Dinamis lintas seluruh halaman (tabel/paragraf terbelah digabung utuh)
   const dynamicItems = collectMergedDynamicItems(container);
   let bodyBlocksAdded = 0;
+  let hasInlineSigCollected = false;
   for (const item of dynamicItems) {
     if (item.type === 'paragraph') {
       bodyBlocksAdded += 1;
@@ -4329,8 +4859,23 @@ function buildModelFromCanvas(container) {
         type: 'paragraph',
         style: 'letterBody',
         ...(item.alignment ? { alignment: item.alignment } : {}),
+        ...(item.fontSizePt ? { fontSizePt: item.fontSizePt } : {}),
+        ...(item.spacingBefore !== undefined ? { spacingBefore: item.spacingBefore } : {}),
+        ...(item.spacingAfter !== undefined ? { spacingAfter: item.spacingAfter } : {}),
+        ...(item.firstLineIndentCm ? { firstLineIndentCm: item.firstLineIndentCm } : {}),
+        ...(item.leftIndentCm ? { leftIndentCm: item.leftIndentCm } : {}),
         text: item.text,
         runs: Array.isArray(item.runs) && item.runs.length > 0 ? item.runs : [{ text: item.text }]
+      });
+    } else if (item.type === 'letterSignature') {
+      hasInlineSigCollected = true;
+      blocks.push({
+        type: 'letterSignature',
+        city: item.city,
+        date: item.date,
+        title: item.title,
+        name: item.name,
+        nip: item.nip
       });
     } else if (item.type === 'list') {
       bodyBlocksAdded += 1;
@@ -4362,11 +4907,28 @@ function buildModelFromCanvas(container) {
     } else if (item.type === 'pageBreak') {
       bodyBlocksAdded += 1;
       blocks.push({ type: 'pageBreak' });
+    } else if (item.type === 'image' && item.src) {
+      bodyBlocksAdded += 1;
+      blocks.push({
+        type: 'image',
+        src: item.src,
+        widthCm: item.widthCm,
+        heightCm: item.heightCm,
+        alignment: item.alignment || 'center',
+        caption: item.caption || '',
+        border: Boolean(item.border)
+      });
+    } else if (item.type === 'divider') {
+      bodyBlocksAdded += 1;
+      blocks.push({ type: 'divider', ...(item.double ? { double: true } : {}) });
+    } else if (item.type === 'callout') {
+      bodyBlocksAdded += 1;
+      blocks.push({ type: 'callout', alignment: item.alignment || 'left', runs: item.runs });
     }
   }
 
-  // 4. Signature Block (bila aktif)
-  if (isSigVisible) {
+  // 4. Signature Block (bila aktif di bagian bawah & belum disimpan inline)
+  if (isSigVisible && !hasInlineSigCollected) {
     blocks.push({
       type: 'letterSignature',
       city: sigDateStr.split(',')[0]?.trim() || resolvedDocSchool?.city || state.schoolProfile?.city || 'Garut',
@@ -4377,8 +4939,8 @@ function buildModelFromCanvas(container) {
     });
   }
 
-  const hasAnyContent = Boolean(isTitleVisible || !metaRecipientData.isDeleted || isSigVisible || bodyBlocksAdded > 0);
-  if (bodyBlocksAdded === 0 && !isTitleVisible && !isSigVisible) {
+  const hasAnyContent = Boolean(isTitleVisible || !metaRecipientData.isDeleted || isSigVisible || hasInlineSigCollected || bodyBlocksAdded > 0);
+  if (bodyBlocksAdded === 0 && !isTitleVisible && !isSigVisible && !hasInlineSigCollected) {
     blocks.push({
       type: 'paragraph',
       style: 'letterBody',
@@ -4409,6 +4971,7 @@ function buildModelFromCanvas(container) {
     isBlankDraft: !hasAnyContent,
     ...(state.document?.verification ? { verification: state.document.verification } : {}),
     letterData: {
+      ...(state.document?.letterData?.templateId ? { templateId: state.document.letterData.templateId } : {}),
       schoolProfile: resolvedDocSchool,
       kopImage: kopImageUrl,
       metaRecipientDeleted: metaRecipientData.isDeleted,
@@ -4481,7 +5044,11 @@ function applyAiResultToCanvas(container, aiResult) {
       { ...optsNow, paperSize: aiResult.paperSize || 'f4' }
     );
     sppdDoc.targetUnitId = targetSchool.unitId;
+    store.setActiveVaultId(null, 'smart');
+    store.setActiveVaultId(null, 'standard');
     store.setState({
+      activeUploadedDocx: null,
+      docxViewMode: 'canvas',
       smartDocument: {
         pages: [],
         pendingDocModel: sppdDoc,
@@ -4737,7 +5304,7 @@ function applyEditedResultToCanvas(container, edited, prevSnapshot) {
   const schoolCode = getSchoolCodeFromProfile(school);
   const smartNomor = edited.kodeJenisSurat
     ? formatSmartNomorSurat({ rawNomor, forcedTypeCode: edited.kodeJenisSurat, sequenceNumber: nextSeq, schoolCode })
-    : (rawNomor.replace(/^Nomor:\s*/i, '') || formatSmartNomorSurat({ rawNomor, contextText: finalTitle, sequenceNumber: nextSeq, schoolCode }));
+    : (normalizeLegacySuratTugasNomor(rawNomor.replace(/^Nomor:\s*/i, ''), school?.unitId) || formatSmartNomorSurat({ rawNomor, contextText: finalTitle, sequenceNumber: nextSeq, schoolCode }));
 
   const hideMeta = edited.hideMetaRecipient !== undefined ? Boolean(edited.hideMetaRecipient) : Boolean(prevSnapshot.hideMetaRecipient);
   const sifatVal = edited.sifat || prevSnapshot.sifat || 'Penting';
@@ -4968,7 +5535,21 @@ function bindRecordOutgoingModal(container) {
     });
     if (seqBadge) seqBadge.textContent = `#${String(currentSeqInfo.sequenceNumber).padStart(3, '0')}`;
     if (inputNomor) inputNomor.value = currentSeqInfo.nomorSurat;
-    if (selectType && !forcedCode) selectType.value = currentSeqInfo.typeCode;
+    if (selectType && currentSeqInfo?.typeCode && selectType.value !== currentSeqInfo.typeCode) {
+      selectType.value = currentSeqInfo.typeCode;
+    }
+  };
+
+  const syncConfirmBtnLabel = () => {
+    if (!btnConfirm) return;
+    const checked = modal.querySelector('input[name="out-signer-role"]:checked');
+    const authorizeSah = modal.querySelector('#chk-out-authorize-sah')?.checked !== false;
+    const reqAcc = authorizeSah && checked?.dataset?.requiresAcc === '1';
+    btnConfirm.textContent = reqAcc
+      ? '📨 Ajukan Minta ACC Kepsek & Catat'
+      : authorizeSah
+      ? '🛡️ Kunci, Sahkan & Catat'
+      : '💾 Catat Surat Keluar';
   };
 
   const openOutgoingModal = () => {
@@ -5007,6 +5588,7 @@ function bindRecordOutgoingModal(container) {
       modal.querySelectorAll('input[name="out-signer-role"], #chk-out-authorize-sah').forEach(el => {
         el.addEventListener('change', syncConfirmBtnLabel);
       });
+      syncConfirmBtnLabel();
     }
 
     refreshNomorPreview(smartMeta.typeCode || '');
@@ -5124,7 +5706,7 @@ function bindRecordOutgoingModal(container) {
       entryBase: {
         sequenceNumber: seqInfo?.sequenceNumber,
         year: seqInfo?.year,
-        typeCode: forcedCode || selectType?.value || seqInfo?.typeCode,
+        typeCode: forcedCode || seqInfo?.typeCode || selectType?.value,
         nomorSurat: officialNomor,
         title,
         recipientName,
@@ -5169,16 +5751,6 @@ function bindRecordOutgoingModal(container) {
   };
 
   if (btnConfirm) {
-    const syncConfirmBtnLabel = () => {
-      const checked = modal.querySelector('input[name="out-signer-role"]:checked');
-      const authorizeSah = modal.querySelector('#chk-out-authorize-sah')?.checked !== false;
-      const reqAcc = authorizeSah && checked?.dataset?.requiresAcc === '1';
-      btnConfirm.textContent = reqAcc
-        ? '📨 Ajukan Minta ACC Kepsek & Catat'
-        : authorizeSah
-        ? '🛡️ Kunci, Sahkan & Catat'
-        : '💾 Catat Surat Keluar';
-    };
     modal.querySelectorAll('input[name="out-signer-role"], #chk-out-authorize-sah').forEach(el => {
       el.addEventListener('change', syncConfirmBtnLabel);
     });
@@ -5268,73 +5840,40 @@ function bindRecordOutgoingModal(container) {
  */
 export function triggerWordCanvasPrintWithChoice(container) {
   if (!container) return;
-  const doc = store.getState().document;
-  const verification = doc?.verification || null;
+  const latestDoc = store.getState().document;
+  const verification = latestDoc?.verification || null;
   const isRevoked = verification?.verificationStatus === 'revoked';
-  const isPendingAcc = verification?.verificationStatus === 'pending_acc' || verification?.accStatus === 'pending';
-  const isRejectedAcc = verification?.verificationStatus === 'rejected';
   const isVerifiedSah = Boolean(verification?.isVerifiedSah && !isRevoked && verification?.qrDataUrl);
-  const titleText = container.querySelector('#editable-doc-title')?.innerText.trim() || doc?.meta?.title || 'SURAT DINAS';
-  const nomorText = (container.querySelector('#editable-doc-nomor')?.innerText.trim() || verification?.nomorSurat || '-').replace(/^Nomor:\s*/i, '');
 
-  const runPrint = (mode, qrDataUrl = '', overrideRole = null, overrideVerif = null) => {
-    const holder = container.querySelector('.sheet-signature-wrapper .sig-space-holder');
-    const sheetEls = [...container.querySelectorAll('.word-paper-sheet')];
-    const postPrintBar = container.querySelector('#post-print-outgoing-bar');
-    const school = store.getEffectiveSchoolForDocument(latestDoc);
-    const v = overrideVerif || verification;
-    const effectiveRole = overrideRole || v?.signerRole || 'kepala_sekolah';
-    const latestDoc = store.getState().document;
-    const printOpts = store.getLetterOptions();
-    printWithTemporaryQrOverlay({
-      mode,
-      pageSheetEls: sheetEls,
-      qrPlacement: latestDoc?.qrPlacement || null,
-      docModel: latestDoc,
-      standardHolderEl: holder,
-      qrDataUrl,
-      signerRole: effectiveRole,
-      principalName: school.principalName || '',
-      signerName: v?.signerName || '',
-      school,
-      paperSize: printOpts.paperSize,
-      orientation: printOpts.orientation,
-      margins: printOpts.margins,
-      onAfterPrint: () => {
-        refreshWordFloatingQrOverlay(container);
-        if (!isVerifiedSah && mode === 'manual' && postPrintBar) {
-          postPrintBar.classList.remove('hidden');
-        }
-      }
-    });
-  };
+  const holder = container.querySelector('.sheet-signature-wrapper .sig-space-holder');
+  const sheetEls = [...container.querySelectorAll('.word-paper-sheet')];
+  const postPrintBar = container.querySelector('#post-print-outgoing-bar');
+  const school = store.getEffectiveSchoolForDocument(latestDoc);
+  const effectiveRole = verification?.signerRole || 'kepala_sekolah';
+  const printOpts = store.getLetterOptions();
+  const mode = isVerifiedSah ? 'qr' : 'manual';
 
-  openPrintSignatureChoiceModal({
-    actionType: 'print',
-    isVerifiedSah,
-    isRevoked,
-    isPendingAcc,
-    isRejectedAcc,
-    rejectedReason: verification?.rejectedReason || '',
-    nomorSurat: nomorText,
-    title: titleText,
-    qrDataUrl: verification?.qrDataUrl || '',
-    defaultSignerRole: verification?.signerRole || 'kepala_sekolah',
-    signerLabel: verification?.roleLabel || verification?.signerTitle || 'Kepala Sekolah',
+  // Tombol Cetak tidak memuat unsur pengesahan: langsung pratinjau cetak
+  // tanpa barcode bila belum disahkan, atau dengan barcode bila pengesahan sudah berhasil.
+  printWithTemporaryQrOverlay({
+    mode,
+    pageSheetEls: sheetEls,
+    qrPlacement: latestDoc?.qrPlacement || null,
+    docModel: latestDoc,
+    standardHolderEl: holder,
+    qrDataUrl: isVerifiedSah ? verification.qrDataUrl : '',
+    signerRole: effectiveRole,
+    principalName: school.principalName || '',
     signerName: verification?.signerName || '',
-    school: store.getEffectiveSchoolForDocument(doc),
-    onChooseQr: () => runPrint('qr', verification.qrDataUrl, verification?.signerRole || 'kepala_sekolah'),
-    onChooseManual: () => runPrint('manual'),
-    onAuthorizeAndQr: async (selectedRole) => {
-      if (typeof container.__authorizeStandardLetter !== 'function') return;
-      const result = await container.__authorizeStandardLetter(selectedRole, false);
-      runPrint('qr', result.qrDataUrl, selectedRole, result.payload);
-    },
-    onRequestAcc: async (selectedRole) => {
-      if (typeof container.__requestStandardAcc !== 'function') return;
-      const res = await container.__requestStandardAcc(selectedRole, false);
-      showToast(`⏳ Surat #${String(res.recorded.sequenceNumber).padStart(3, '0')} masuk Antrean ACC Kepala Sekolah!`, 'info');
-      renderWordCanvas(container);
+    school,
+    paperSize: printOpts.paperSize,
+    orientation: printOpts.orientation,
+    margins: printOpts.margins,
+    onAfterPrint: () => {
+      refreshWordFloatingQrOverlay(container);
+      if (!isVerifiedSah && postPrintBar) {
+        postPrintBar.classList.remove('hidden');
+      }
     }
   });
 }
@@ -5734,7 +6273,7 @@ function hasWordCanvasContent(container) {
     if ((metaEl?.innerText || '').replace(/\u00a0/g, ' ').trim()) return true;
   }
 
-  if (container.querySelector('.sheet-dynamic-blocks .identity-table-word, .sheet-dynamic-blocks .word-custom-grid-table, .sheet-dynamic-blocks .sheet-pagebreak-wrapper')) return true;
+  if (container.querySelector('.sheet-dynamic-blocks .identity-table-word, .sheet-dynamic-blocks .word-custom-grid-table, .sheet-dynamic-blocks .sheet-pagebreak-wrapper, .sheet-dynamic-blocks .doc-img-block, .sheet-dynamic-blocks .doc-divider-line, .sheet-dynamic-blocks .doc-callout-box')) return true;
 
   const hasParaText = Array.from(container.querySelectorAll('.sheet-dynamic-blocks .paragraph-box'))
     .some(el => el.innerText.replace(/[\s\u00a0\u200b]/g, '').length > 0);

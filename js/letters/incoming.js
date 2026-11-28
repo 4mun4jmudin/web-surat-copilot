@@ -1,11 +1,21 @@
 /**
- * js/letters/incoming.js - Helper Penomoran Kode, Pencarian, Kompresi Gambar/Foto,
+ * js/letters/incoming.js - Helper Penomoran Kode, Pencarian, Kompresi Universal (Gambar & PDF <= 10 MB),
  * dan Spesifikasi Bridge Google Drive untuk Surat Masuk.
  */
 
+import {
+  TEN_MB_BYTES,
+  COMPRESSION_PRESETS,
+  compressImageToTargetBytes,
+  compressPdfToTargetBytes,
+  uint8ArrayToBase64
+} from './fileCompressor.js';
+
 const ROMAN_MONTHS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
-export const MAX_INCOMING_RAW_BYTES = 3_800_000; // ~3.8 MB biner (~5 MB JSON base64 agar aman < 6 MB limit Netlify Functions)
+export const MAX_INCOMING_RAW_BYTES = TEN_MB_BYTES; // 10 MB (10.485.760 bytes)
+export const MAX_INCOMING_BASE64_LEN = Math.ceil((MAX_INCOMING_RAW_BYTES * 4) / 3) + 16384; // ~14 MB base64 string
+export { COMPRESSION_PRESETS };
 
 export const INCOMING_CATEGORIES = [
   'Undangan',
@@ -147,44 +157,104 @@ export function sortIncomingLetters(list = [], mode = 'newest') {
 }
 
 /**
- * Membaca File/Blob menjadi base64 murni + membuat thumbnail kecil dan mengompres gambar bila berukuran besar.
+ * Membaca File/Blob menjadi base64 murni + membuat thumbnail kecil dan mengompres otomatis
+ * (baik Gambar maupun Dokumen PDF berukuran berapa pun) agar muat di bawah 10 MB.
  */
 export async function prepareIncomingFilePayload(fileOrBlob, {
   sourceHint = '',
-  customFileName = ''
+  customFileName = '',
+  compressionPreset = 'auto',
+  forceCompress = false,
+  onProgress = null
 } = {}) {
   if (!fileOrBlob) throw new Error('Berkas belum dipilih.');
   const fileName = customFileName || fileOrBlob.name || `surat_masuk_${Date.now()}.jpg`;
   const origMime = fileOrBlob.type || (fileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
   const fileKind = detectIncomingFileKind(fileName, origMime, sourceHint);
+  const origSizeBytes = Number(fileOrBlob.size || 0);
+  const preset = COMPRESSION_PRESETS[compressionPreset] || COMPRESSION_PRESETS.auto;
+  const targetBytes = Math.min(MAX_INCOMING_RAW_BYTES - 256 * 1024, preset.targetBytes);
 
   if (fileKind === 'pdf') {
-    if (fileOrBlob.size > MAX_INCOMING_RAW_BYTES) {
-      throw new Error(`Ukuran PDF terlalu besar (${formatFileSizeLabel(fileOrBlob.size)}). Batas maksimal upload PDF adalah 3,8 MB.`);
+    const mustCompressPdf = origSizeBytes > MAX_INCOMING_RAW_BYTES || forceCompress || compressionPreset !== 'auto';
+    if (!mustCompressPdf) {
+      onProgress?.({ percent: 60, label: 'Membaca berkas PDF...' });
+      const buf = typeof fileOrBlob.arrayBuffer === 'function'
+        ? new Uint8Array(await fileOrBlob.arrayBuffer())
+        : null;
+      const fileBase64 = buf ? uint8ArrayToBase64(buf) : (await readBlobAsDataUrl(fileOrBlob)).split(',')[1] || '';
+      const rawDataUrl = `data:application/pdf;base64,${fileBase64}`;
+      onProgress?.({ percent: 100, label: 'Berkas PDF siap diunggah.' });
+      return {
+        fileName: fileName.toLowerCase().endsWith('.pdf') ? fileName : `${fileName}.pdf`,
+        mimeType: 'application/pdf',
+        fileKind: 'pdf',
+        fileSizeBytes: origSizeBytes || Math.round((fileBase64.length * 3) / 4),
+        originalSizeBytes: origSizeBytes || Math.round((fileBase64.length * 3) / 4),
+        wasCompressed: false,
+        compressionPct: 0,
+        fileBase64,
+        previewThumbDataUrl: '',
+        localDataUrl: origSizeBytes <= 4_500_000 ? rawDataUrl : ''
+      };
     }
-    const dataUrl = await readBlobAsDataUrl(fileOrBlob);
-    const fileBase64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+
+    const compressedPdf = await compressPdfToTargetBytes(fileOrBlob, {
+      fileName,
+      targetBytes,
+      onProgress
+    });
+    if (compressedPdf.compressedSizeBytes > MAX_INCOMING_RAW_BYTES) {
+      throw new Error(`Hasil kompresi PDF (${formatFileSizeLabel(compressedPdf.compressedSizeBytes)}) masih melebihi batas 10 MB. Coba pilih preset "Ekstra Kecil".`);
+    }
+    const pdfBase64 = uint8ArrayToBase64(compressedPdf.bytes);
+    const savedPct = compressedPdf.originalSizeBytes > 0
+      ? Math.max(0, Math.round((1 - compressedPdf.compressedSizeBytes / compressedPdf.originalSizeBytes) * 100))
+      : 0;
     return {
-      fileName: fileName.toLowerCase().endsWith('.pdf') ? fileName : `${fileName}.pdf`,
+      fileName: compressedPdf.fileName,
       mimeType: 'application/pdf',
       fileKind: 'pdf',
-      fileSizeBytes: fileOrBlob.size || Math.round((fileBase64.length * 3) / 4),
-      fileBase64,
+      fileSizeBytes: compressedPdf.compressedSizeBytes,
+      originalSizeBytes: compressedPdf.originalSizeBytes,
+      wasCompressed: compressedPdf.wasCompressed,
+      compressionPct: savedPct,
+      fileBase64: pdfBase64,
       previewThumbDataUrl: '',
-      localDataUrl: dataUrl
+      localDataUrl: compressedPdf.compressedSizeBytes <= 4_500_000 ? `data:application/pdf;base64,${pdfBase64}` : ''
     };
   }
 
-  // Untuk Gambar / Foto Kamera: kompres otomatis agar tajam dibaca tapi ringan disimpan & cepat masuk Drive
-  const compressed = await compressImageInBrowser(fileOrBlob, fileName, origMime);
+  // Untuk Gambar / Foto Kamera ukuran apa pun (termasuk > 10 MB): kompres adaptif sampai <= targetBytes
+  const shouldCompress = forceCompress || compressionPreset !== 'auto' || origSizeBytes > MAX_INCOMING_RAW_BYTES;
+  const compressedImg = await compressImageToTargetBytes(fileOrBlob, {
+    fileName,
+    targetBytes,
+    maxSideStart: preset.maxSide,
+    initialQuality: preset.initialQuality,
+    forceCompress: shouldCompress,
+    onProgress
+  });
+  if (compressedImg.compressedSizeBytes > MAX_INCOMING_RAW_BYTES) {
+    throw new Error(`Ukuran gambar (${formatFileSizeLabel(compressedImg.compressedSizeBytes)}) masih di atas batas 10 MB.`);
+  }
+
+  const imgBase64 = uint8ArrayToBase64(compressedImg.bytes);
+  const savedPct = compressedImg.originalSizeBytes > 0
+    ? Math.max(0, Math.round((1 - compressedImg.compressedSizeBytes / compressedImg.originalSizeBytes) * 100))
+    : 0;
+
   return {
-    fileName: compressed.fileName,
-    mimeType: compressed.mimeType,
+    fileName: compressedImg.fileName,
+    mimeType: compressedImg.mimeType,
     fileKind,
-    fileSizeBytes: compressed.fileSizeBytes,
-    fileBase64: compressed.fileBase64,
-    previewThumbDataUrl: compressed.previewThumbDataUrl,
-    localDataUrl: compressed.localDataUrl
+    fileSizeBytes: compressedImg.compressedSizeBytes,
+    originalSizeBytes: compressedImg.originalSizeBytes,
+    wasCompressed: compressedImg.wasCompressed,
+    compressionPct: savedPct,
+    fileBase64: imgBase64,
+    previewThumbDataUrl: compressedImg.thumbDataUrl,
+    localDataUrl: `data:${compressedImg.mimeType};base64,${imgBase64}`
   };
 }
 
@@ -199,87 +269,6 @@ function readBlobAsDataUrl(blob) {
     reader.onerror = () => reject(new Error('Gagal membaca berkas.'));
     reader.readAsDataURL(blob);
   });
-}
-
-async function compressImageInBrowser(blob, origName, origMime) {
-  const rawDataUrl = await readBlobAsDataUrl(blob);
-  if (typeof Image === 'undefined' || typeof document === 'undefined') {
-    const rawB64 = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : '';
-    return {
-      fileName: origName,
-      mimeType: origMime || 'image/jpeg',
-      fileSizeBytes: blob.size || Math.round((rawB64.length * 3) / 4),
-      fileBase64: rawB64,
-      previewThumbDataUrl: rawB64.length < 40000 ? rawDataUrl : '',
-      localDataUrl: rawDataUrl
-    };
-  }
-
-  const img = await new Promise((resolve, reject) => {
-    const im = new Image();
-    im.onload = () => resolve(im);
-    im.onerror = () => reject(new Error('Berkas gambar tidak dapat dimuat.'));
-    im.src = rawDataUrl;
-  });
-
-  const maxSide = 1600;
-  let targetW = img.naturalWidth || img.width || 1200;
-  let targetH = img.naturalHeight || img.height || 1600;
-  if (targetW > maxSide || targetH > maxSide) {
-    const ratio = Math.min(maxSide / targetW, maxSide / targetH);
-    targetW = Math.max(1, Math.round(targetW * ratio));
-    targetH = Math.max(1, Math.round(targetH * ratio));
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, targetW, targetH);
-  ctx.drawImage(img, 0, 0, targetW, targetH);
-
-  // Gunakan PNG hanya bila gambar kecil & bukan foto, selainnya JPEG kualitas 0.84 agar hemat & tajam
-  const keepPng = origMime === 'image/png' && blob.size <= 320 * 1024 && targetW <= 1200 && targetH <= 1200;
-  const outMime = keepPng ? 'image/png' : 'image/jpeg';
-  let outDataUrl = outMime === 'image/png'
-    ? canvas.toDataURL('image/png')
-    : canvas.toDataURL('image/jpeg', 0.84);
-
-  // Jika masih mendekati batas, turunkan kualitas sedikit
-  if (outDataUrl.length > MAX_INCOMING_RAW_BYTES * 1.25 && outMime === 'image/jpeg') {
-    outDataUrl = canvas.toDataURL('image/jpeg', 0.68);
-  }
-
-  const outBase64 = outDataUrl.includes(',') ? outDataUrl.split(',')[1] : '';
-  const estimatedBytes = Math.round((outBase64.length * 3) / 4);
-  if (estimatedBytes > MAX_INCOMING_RAW_BYTES) {
-    throw new Error(`Ukuran gambar masih terlalu besar (${formatFileSizeLabel(estimatedBytes)}). Kecilkan resolusi terlebih dahulu.`);
-  }
-
-  // Thumbnail mungil untuk tampil instan di tabel daftar Surat Masuk
-  const thumbMax = 160;
-  const tRatio = Math.min(1, thumbMax / targetW, thumbMax / targetH);
-  const tCanvas = document.createElement('canvas');
-  tCanvas.width = Math.max(1, Math.round(targetW * tRatio));
-  tCanvas.height = Math.max(1, Math.round(targetH * tRatio));
-  const tCtx = tCanvas.getContext('2d');
-  tCtx.fillStyle = '#ffffff';
-  tCtx.fillRect(0, 0, tCanvas.width, tCanvas.height);
-  tCtx.drawImage(img, 0, 0, tCanvas.width, tCanvas.height);
-  const thumbUrl = tCanvas.toDataURL('image/jpeg', 0.65);
-
-  const safeExt = outMime === 'image/png' ? '.png' : '.jpg';
-  const cleanName = origName.replace(/\.[^/.]+$/, '') + safeExt;
-
-  return {
-    fileName: cleanName,
-    mimeType: outMime,
-    fileSizeBytes: estimatedBytes,
-    fileBase64: outBase64,
-    previewThumbDataUrl: thumbUrl,
-    localDataUrl: outDataUrl
-  };
 }
 
 /**
@@ -314,9 +303,9 @@ function handleIncomingArchive_(e) {
   var bytes = Utilities.base64Decode(payload.fileBase64 || '');
   var blob = Utilities.newBlob(bytes, mime, fileName);
   var file = inFolder.createFile(blob);
-  try {
-    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-  } catch (shareErr) {}
+  var fileId = file.getId();
+  var fileUrl = 'https://drive.google.com/file/d/' + fileId + '/view';
+  // Hindari setSharing(ANYONE_WITH_LINK) per file karena sering memicu batas kuota harian "Limit Exceeded: Drive." pada akun Gmail gratis.
 
   var sheetUrl = '';
   try {
@@ -344,9 +333,9 @@ function handleIncomingArchive_(e) {
         String(item.kodeSurat || '-'), String(item.namaSurat || '-'),
         String(item.nomorSuratAsli || '-'), String(item.pengirim || '-'),
         String(item.tanggalSurat || '-'), String(item.kategori || 'Lainnya'),
-        String(item.fileKind || 'image'), file.getName(), Number(item.fileSizeBytes || 0),
+        String(item.fileKind || 'image'), fileName, Number(item.fileSizeBytes || 0),
         String(item.catatan || ''), String(item.createdBy || payload.actorUsername || '-'),
-        String(item.receivedAt || new Date().toISOString()), file.getId(), file.getUrl()
+        String(item.receivedAt || new Date().toISOString()), fileId, fileUrl
       ]);
       sheetUrl = ss.getUrl();
     }
@@ -354,11 +343,11 @@ function handleIncomingArchive_(e) {
 
   return ContentService.createTextOutput(JSON.stringify({
     ok: true,
-    driveFileId: file.getId(),
-    driveUrl: file.getUrl(),
-    driveDownloadUrl: 'https://drive.google.com/uc?export=download&id=' + file.getId(),
-    driveFolderUrl: inFolder.getUrl(),
-    rootFolderUrl: root.getUrl(),
+    driveFileId: fileId,
+    driveUrl: fileUrl,
+    driveDownloadUrl: 'https://drive.google.com/uc?export=download&id=' + fileId,
+    driveFolderUrl: 'https://drive.google.com/drive/folders/' + inFolder.getId(),
+    rootFolderUrl: 'https://drive.google.com/drive/folders/' + root.getId(),
     sheetUrl: sheetUrl,
     syncedAt: new Date().toISOString()
   })).setMimeType(ContentService.MimeType.JSON);
@@ -483,6 +472,7 @@ function ensureDriveStructureAndSheet() {
     rootFolder,
     '04_Surat_Masuk'
   );
+  props.setProperty('DRIVE_INCOMING_FOLDER_ID', incomingFolder.getId());
 
   var sheetId = props.getProperty('MASTER_SHEET_ID');
   var ss = null;
@@ -943,9 +933,7 @@ function doPost(e) {
 
       var inBytes = Utilities.base64Decode(String(body.fileBase64 || ''));
       var inRes = upsertDriveFile(inFolder, inFileName, inBytes, inMime, inItem.driveFileId || '');
-      try {
-        DriveApp.getFileById(inRes.id).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      } catch (shareErr) {}
+      // Tidak memanggil setSharing(ANYONE_WITH_LINK) agar tidak terkena limit kuota sharing Drive ("Limit Exceeded: Drive.").
 
       var sheetIn = ctx.spreadsheet.getSheetByName('Surat_Masuk');
       if (sheetIn) {
@@ -975,7 +963,7 @@ function doPost(e) {
         driveFileId: inRes.id,
         driveUrl: inRes.url,
         driveDownloadUrl: inRes.downloadUrl,
-        driveFolderUrl: inFolder.getUrl(),
+        driveFolderUrl: 'https://drive.google.com/drive/folders/' + inFolder.getId(),
         rootFolderUrl: ctx.rootFolderUrl,
         sheetUrl: ctx.sheetUrl,
         syncedAt: new Date().toISOString()
@@ -991,7 +979,12 @@ function doPost(e) {
 
     return jsonOut({ ok: false, error: 'Aksi tidak dikenali: ' + action });
   } catch (err) {
-    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+    var msg = String(err && err.message ? err.message : err);
+    return jsonOut({
+      ok: false,
+      quotaExceeded: /limit exceeded|service invoked too many times|quota|rate limit/i.test(msg),
+      error: msg
+    });
   } finally {
     lock.releaseLock();
   }

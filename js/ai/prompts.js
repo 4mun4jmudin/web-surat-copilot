@@ -2,6 +2,8 @@
  * prompts.js - Definisi Sistem Prompt AI untuk Pembuat Surat Dinas Bebas (Copilot Mode)
  */
 
+import { DEFAULT_TEACHERS, formatStaffDirectoryForPrompt } from '../letters/staffDirectory.js';
+
 export const COPILOT_SYSTEM_PROMPT = `
 Kamu adalah "AI Copilot Administrasi Sekolah" profesional.
 Tugasmu adalah membuat surat dinas atau dokumen administrasi sekolah apa pun berdasarkan permintaan / deskripsi bebas dari pengguna.
@@ -67,7 +69,7 @@ Kamu WAJIB memilih {KODE_JENIS} yang tepat berdasarkan jenis atau asal surat:
 - Surat dari Tata Usaha (TU) / Administrasi Umum TU -> KODE: "TU" -> contoh: "050/TU.SMKITA/XI/2026"
 - Surat Keputusan (SK) / Kebijakan Kepala Sekolah -> KODE: "KEP" -> contoh: "050/KEP.SMKITA/XI/2026"
 - Surat Keterangan (siswa aktif, kelakuan baik, lulus) -> KODE: "KET" -> contoh: "421.3/085/KET.SMKITA/XI/2026"
-- Surat Tugas / Perintah Penugasan Guru & Staf -> KODE: "ST" -> contoh: "800/042/ST.SMKITA/XI/2026"
+- Surat Tugas / Perintah Penugasan Guru & Staf -> KODE: "ST" -> contoh SMK: "421.3/042/ST.SMKITA/XI/2026" | SMP: "421.2/042/ST.SMPITA/XI/2026" (WAJIB pakai 421.2 untuk SMP atau 421.3 untuk SMK, jangan pakai kode 800)
 - Surat Panggilan Orang Tua / Siswa (BK/Kesiswaan) -> KODE: "PGL" -> contoh: "015/PGL.SMKITA/XI/2026"
 - Surat Pemberitahuan / Surat Edaran -> KODE: "PBR" -> contoh: "030/PBR.SMKITA/XI/2026"
 - Surat Permohonan (bantuan, izin, narasumber, kerjasama) -> KODE: "PRM" -> contoh: "028/PRM.SMKITA/XI/2026"
@@ -139,6 +141,7 @@ export function buildCopilotUserPrompt({
   npsn,
   address,
   dateStr,
+  staffDirectory = DEFAULT_TEACHERS,
   references = [],
   matchMode = references.length > 0 ? 'matched' : 'fresh',
   totalKnowledgeCount = references.length
@@ -149,6 +152,7 @@ export function buildCopilotUserPrompt({
     totalKnowledgeCount,
     modePurpose: 'pembuatan surat'
   });
+  const staffSection = formatStaffDirectoryForPrompt({ staffDirectory, userMessage: userPrompt });
   const isSmp = /\bsmp\b/i.test(String(schoolName || schoolCode || unitLabel || ''));
   const resolvedCode = schoolCode || (isSmp ? 'SMPITA' : 'SMKITA');
   const resolvedPrincipal = principalName || (isSmp ? 'Yangyang Budiman, S.Pd.' : 'Dian Nurhamdani, S.Pd.');
@@ -163,9 +167,11 @@ Informasi Sekolah yang Tersedia (UNIT TARGET):
 - Kepala Sekolah (Penanda Tangan): ${resolvedPrincipal}${npsn ? `\n- NPSN: ${npsn}` : ''}${address ? `\n- Alamat: ${address}` : ''}
 - Tanggal Hari Ini: ${dateStr || '14 November 2026'}
 
+${staffSection}
+
 ${refSection}
 
-Buatkan surat dinas / dokumen lengkap yang sesuai dalam format JSON sesuai sistem prompt (pastikan kop, teks isi, kode nomor ${resolvedCode}, dan penanda tangan mengikuti unit target di atas).
+Buatkan surat dinas / dokumen lengkap yang sesuai dalam format JSON sesuai sistem prompt (pastikan kop, teks isi, kode nomor ${resolvedCode}, nama lengkap guru bila disebutkan, dan penanda tangan mengikuti unit target di atas).
 `.trim();
 }
 
@@ -235,6 +241,7 @@ export function buildPolisherUserPrompt({
   npsn,
   address,
   dateStr,
+  staffDirectory = DEFAULT_TEACHERS,
   references = [],
   matchMode = references.length > 0 ? 'matched' : 'fresh',
   totalKnowledgeCount = references.length
@@ -245,6 +252,7 @@ export function buildPolisherUserPrompt({
     totalKnowledgeCount,
     modePurpose: 'perapihan dokumen'
   });
+  const staffSection = formatStaffDirectoryForPrompt({ staffDirectory, userMessage: messyText });
   const isSmp = /\bsmp\b/i.test(String(schoolName || schoolCode || ''));
   const resolvedCode = schoolCode || (isSmp ? 'SMPITA' : 'SMKITA');
   const resolvedPrincipal = principalName || (isSmp ? 'Yangyang Budiman, S.Pd.' : 'Dian Nurhamdani, S.Pd.');
@@ -261,9 +269,11 @@ Identitas Sekolah (UNIT TARGET):
 - Kepala Sekolah (Penanda Tangan): ${resolvedPrincipal}${npsn ? `\n- NPSN: ${npsn}` : ''}${address ? `\n- Alamat: ${address}` : ''}
 - Tanggal Surat: ${dateStr || '14 November 2026'}
 
+${staffSection}
+
 ${refSection}
 
-Tolong rapikan dan tata ulang teks di atas menjadi surat dinas resmi sekolah yang tertata sempurna dalam format JSON sesuai sistem prompt.
+Tolong rapikan dan tata ulang teks di atas menjadi surat dinas resmi sekolah yang tertata sempurna dalam format JSON sesuai sistem prompt (lengkapi nama guru + gelar resmi bila cocok dengan DAFTAR RESMI GURU).
 `.trim();
 }
 
@@ -335,11 +345,13 @@ export function buildEditorUserPrompt({
   principalName,
   schoolCode,
   dateStr,
+  staffDirectory = DEFAULT_TEACHERS,
   allowLayoutRestructure = false
 }) {
   const modeDirective = allowLayoutRestructure
     ? 'MODE RESTRUKTURISASI DIIZINKAN: Pengguna meminta perubahan tata letak/halaman. Utamakan "patches" (termasuk "appendPage" bila sekadar menambah lampiran akhir), atau gunakan "editScope": "restructure" hanya bila seluruh struktur memang harus disusun ulang.'
     : 'MODE KUNCI TATA LETAK & TABEL (EDIT DATA/TEKS SAJA): DILARANG KERAS merombak tata letak, membuat ulang tabel, mengubah jumlah kolom, mengubah colspan/rowspan/borderStyle, atau menghapus slot QR. Kembalikan HANYA JSON dengan "editScope": "surgical" dan daftar "patches" minimal tepat di blockId / (row, col) yang perlu diubah.';
+  const staffSection = formatStaffDirectoryForPrompt({ staffDirectory, userMessage: userInstruction });
   const isSmp = /\bsmp\b/i.test(String(schoolName || schoolCode || ''));
   const resolvedCode = schoolCode || (isSmp ? 'SMPITA' : 'SMKITA');
   const resolvedPrincipal = principalName || (isSmp ? 'Yangyang Budiman, S.Pd.' : 'Dian Nurhamdani, S.Pd.');
@@ -359,6 +371,8 @@ Konteks Sekolah (UNIT TARGET):
 - Kepala Sekolah: ${resolvedPrincipal}
 - Tanggal Hari Ini: ${dateStr || '14 November 2026'}
 
-Kembalikan HANYA objek JSON valid sesuai sistem prompt (utamakan "editScope": "surgical" + "patches").
+${staffSection}
+
+Kembalikan HANYA objek JSON valid sesuai sistem prompt (utamakan "editScope": "surgical" + "patches", dan gunakan nama lengkap beserta gelar dari DAFTAR RESMI GURU bila menyebut nama guru secara singkat/panggilan).
 `.trim();
 }

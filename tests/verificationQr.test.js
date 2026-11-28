@@ -32,7 +32,10 @@ import {
 } from '../js/ui/qrFloatingHelper.js';
 import { attachInteractiveTables } from '../js/ui/tableInteraction.js';
 import { buildSuratTugasSppdDocModel } from '../js/letters/templates/suratTugasSppd.js';
-import { DEFAULT_SCHOOL_PROFILE } from '../js/letters/schoolProfile.js';
+import { DEFAULT_SCHOOL_PROFILE, getDefaultSchoolProfileForUnit } from '../js/letters/schoolProfile.js';
+import { sanitizeSignatureDataUrl, stripWhiteBackgroundAndTrimImageData } from '../js/letters/signatureMedia.js';
+import { buildVerificationCardHtml } from '../js/ui/verifyView.js';
+import { BLOB_KEYS, setUnitBlob } from '../netlify/functions/_lib/workspaceStore.mjs';
 import { suratKeteranganTemplate } from '../js/letters/templates/suratKeterangan.js';
 import { renderDocx } from '../js/docx/render.js';
 import { readZipPackage } from '../js/utils/zip.js';
@@ -1050,4 +1053,240 @@ test('Deteksi Otomatis Area Tanda Tangan QR menolak tabel Kendaraan/SPPD Hal 3 &
   );
   assert.equal(manualPinned.pageIndex, 2);
   assert.equal(manualPinned.xPct, 55);
+});
+
+test('Regresi Pratinjau Surat Keluar SPPD dari Halaman Kerja: margin twips dikonversi ke cm & tidak blank putih', () => {
+  const sppdModel = buildSuratTugasSppdDocModel({
+    schoolProfile: DEFAULT_SCHOOL_PROFILE,
+    nomorSurat: '421.3/001/ST.SMKITA/XI/2026',
+    customMargins: { top: 1134, bottom: 1134, left: 1418, right: 1134 },
+    pageSize: 'F4'
+  });
+
+  const html = renderReadOnlyDocumentHtml({
+    id: 'out-sppd-twips-repro',
+    title: 'Surat Tugas — Test SPPD',
+    nomorSurat: '421.3/001/ST.SMKITA/XI/2026',
+    sourceMode: 'canvas',
+    targetUnitId: 'smk',
+    signatureMode: 'digital_qr',
+    signerName: DEFAULT_SCHOOL_PROFILE.principalName,
+    signerTitle: 'Kepala Sekolah',
+    documentSnapshot: sppdModel
+  }, { isForPrint: false });
+
+  assert.ok(!/--margin-top:\s*(?:1134|1418)cm/i.test(html), 'Margin twips tidak boleh dicetak mentah sebagai ratusan sentimeter');
+  assert.match(html, /--margin-top:\s*2cm/i);
+  assert.match(html, /--margin-left:\s*2\.5cm/i);
+  assert.ok(html.includes('paper-f4'), 'Ukuran kertas F4 harus dipertahankan di pratinjau Surat Keluar');
+  assert.ok(html.includes('SURAT TUGAS'));
+  assert.ok(html.includes('Surat Perintah Perjalanan Dinas'));
+  assert.ok(html.includes('DARI PEJABAT PEMBERI PERINTAH JALAN'));
+});
+
+test('Tanda Tangan Digital Kepala Sekolah: pembersihan latar putih, persistensi profil tanpa bloat dokumen, & portal QR (?v=)', async () => {
+  // 1. Pembersihan latar putih menjadi PNG transparan & tight bounding-box trim
+  // Grid 4x4: pojok/luar putih (255,255,255,255), piksel tengah (1,1) dan (2,2) tinta hitam (10,15,20,255)
+  const rgba = new Uint8ClampedArray(4 * 4 * 4);
+  for (let i = 0; i < 16; i += 1) {
+    rgba[i * 4] = 255;
+    rgba[i * 4 + 1] = 255;
+    rgba[i * 4 + 2] = 255;
+    rgba[i * 4 + 3] = 255;
+  }
+  for (const idx of [1 * 4 + 1, 2 * 4 + 2]) {
+    rgba[idx * 4] = 12;
+    rgba[idx * 4 + 1] = 18;
+    rgba[idx * 4 + 2] = 28;
+    rgba[idx * 4 + 3] = 255;
+  }
+  const trimmed = stripWhiteBackgroundAndTrimImageData(rgba, 4, 4, { removeWhiteBg: true, padPx: 0 });
+  assert.equal(trimmed.hasContent, true);
+  assert.equal(trimmed.rgba[0 + 3], 0, 'Latar putih harus berubah transparan (alpha=0)');
+  assert.equal(trimmed.rgba[(1 * 4 + 1) * 4 + 3], 255, 'Goresan tinta gelap harus tetap solid (alpha=255)');
+  assert.equal(trimmed.x, 1);
+  assert.equal(trimmed.y, 1);
+  assert.equal(trimmed.cropWidth, 2);
+  assert.equal(trimmed.cropHeight, 2);
+
+  // Validasi Data URL
+  const sampleSig = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  assert.equal(sanitizeSignatureDataUrl(sampleSig), sampleSig);
+  assert.equal(sanitizeSignatureDataUrl('javascript:alert(1)'), '');
+
+  // 2. Persistensi di store per unit tanpa membebani document.blocks[].school
+  const smpSchool = {
+    ...getDefaultSchoolProfileForUnit('smp'),
+    principalSignatureImage: sampleSig,
+    signatureUpdatedAt: '2026-11-28T05:00:00Z'
+  };
+  store.updateSchoolProfile(smpSchool);
+  assert.equal(store.getSchoolProfile().principalSignatureImage, sampleSig);
+  const kopBlock = store.getState().document?.blocks?.find(b => b.type === 'letterKop');
+  if (kopBlock?.school) {
+    assert.ok(!kopBlock.school.principalSignatureImage, 'Data URL tanda tangan tidak boleh menumpuk di dalam block dokumen kanvas');
+  }
+
+  // 3. Payload & /verify-letter + fallback dinamis dari workspace store
+  const verifyStore = createMockBlobStore();
+  const wsStore = createMockBlobStore();
+  await setUnitBlob(wsStore, 'smp', BLOB_KEYS.SCHOOL_PROFILE, smpSchool);
+
+  const payloadKepsek = buildVerificationPayload({
+    entry: {
+      sequenceNumber: 7,
+      year: 2026,
+      typeCode: 'ST',
+      nomorSurat: '421.2/007/ST.SMPITA/XI/2026',
+      title: 'SURAT TUGAS',
+      recipientName: 'Azis Rahman, S.Pd.',
+      tanggalSurat: '28 November 2026'
+    },
+    school: smpSchool,
+    signerRole: 'kepala_sekolah',
+    manageToken: generateManageToken()
+  });
+  assert.equal(payloadKepsek.unitId, 'smp');
+  assert.equal(payloadKepsek.signerSignatureImage, sampleSig);
+
+  const payloadTu = buildVerificationPayload({
+    entry: { sequenceNumber: 8, year: 2026, typeCode: 'KET', nomorSurat: '421.2/008/KET.SMPITA/XI/2026' },
+    school: smpSchool,
+    signerRole: 'tata_usaha',
+    manageToken: generateManageToken()
+  });
+  assert.equal(payloadTu.signerSignatureImage, '', 'Mode Tata Usaha saja tidak boleh menempelkan gambar TTD Kepala Sekolah');
+
+  // Simulasi QR lama yang tersimpan di Blobs sebelum TTD diunggah (tanpa signerSignatureImage)
+  const legacyId = 'SMKIT-2026-ST-OLD99999';
+  const legacyToken = generateManageToken();
+  const postLegacyRes = await handleVerifyRequest(
+    new Request('https://example.netlify.app/verify-letter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payloadKepsek,
+        verificationId: legacyId,
+        manageToken: legacyToken,
+        signerSignatureImage: ''
+      })
+    }),
+    {},
+    () => verifyStore
+  );
+  assert.equal(postLegacyRes.status, 201);
+
+  // Saat GET ?v=..., backend otomatis mengambil principalSignatureImage terbaru milik unit SMP
+  const getLegacyWithWsRes = await handleVerifyRequest(
+    new Request(`https://example.netlify.app/verify-letter?v=${encodeURIComponent(legacyId)}`, { method: 'GET' }),
+    { wsStoreFactory: () => wsStore },
+    () => verifyStore
+  );
+  assert.equal(getLegacyWithWsRes.status, 200);
+  const getLegacyJson = await getLegacyWithWsRes.json();
+  assert.equal(getLegacyJson.verification.signerSignatureImage, sampleSig);
+
+  // Render halaman detil scan QR menampilkan gambar TTD Kepala Sekolah saat SAH
+  const cardSahHtml = buildVerificationCardHtml(getLegacyJson.verification);
+  assert.ok(cardSahHtml.includes('Tanda Tangan Digital Kepala Sekolah'));
+  assert.ok(cardSahHtml.includes('class="verify-digital-sig-img"'));
+  assert.ok(cardSahHtml.includes(smpSchool.principalName));
+
+  // Setelah dicabut (revoked), tanda tangan digital TIDAK boleh tampil di response maupun UI
+  await handleVerifyRequest(
+    new Request('https://example.netlify.app/verify-letter', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ verificationId: legacyId, manageToken: legacyToken, status: 'revoked', reason: 'Dibatalkan' })
+    }),
+    {},
+    () => verifyStore
+  );
+  const getRevokedRes = await handleVerifyRequest(
+    new Request(`https://example.netlify.app/verify-letter?v=${encodeURIComponent(legacyId)}`, { method: 'GET' }),
+    { wsStoreFactory: () => wsStore },
+    () => verifyStore
+  );
+  const getRevokedJson = await getRevokedRes.json();
+  assert.equal(getRevokedJson.verification.status, 'revoked');
+  assert.equal(getRevokedJson.verification.signerSignatureImage, undefined);
+  const cardRevokedHtml = buildVerificationCardHtml(getRevokedJson.verification);
+  assert.ok(!cardRevokedHtml.includes('verify-digital-sig-img'), 'Surat yang dicabut tidak boleh menampilkan tanda tangan digital');
+});
+
+test('Ruang kerja terpadu SMK+SMP menyimpan TTD SMK & SMP terpisah dan QR resolve sesuai unit suratnya', async () => {
+  const smkSig = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const smpSig = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAD0lEQVR42mNk+M9QzwAEAAgPAQG7X6sOAAAAAElFTkSuQmCC';
+
+  const unifiedProfile = {
+    ...getDefaultSchoolProfileForUnit('smk'),
+    principalName: 'Dian Nurhamdani, S.Pd.',
+    principalSignatureImage: smkSig,
+    smpPrincipalSignatureImage: smpSig,
+    smpProfile: {
+      ...getDefaultSchoolProfileForUnit('smp'),
+      principalName: 'Yangyang Budiman, S.Pd.',
+      principalSignatureImage: smpSig
+    }
+  };
+
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+  await setUnitBlob(wsStore, 'smk', BLOB_KEYS.SCHOOL_PROFILE, unifiedProfile);
+
+  // Surat SMP dibuat di ruang kerja terpadu
+  const smpResolvedSchool = store.getEffectiveSchoolForDocument.call({
+    state: { schoolProfile: unifiedProfile, kopGallery: [] },
+    getSchoolProfile() { return this.state.schoolProfile; }
+  }, { targetUnitId: 'smp', nomorSurat: '421.2/010/KET.SMPITA/XI/2026' });
+
+  assert.equal(smpResolvedSchool.unitId, 'smp');
+  assert.equal(smpResolvedSchool.principalName, 'Yangyang Budiman, S.Pd.');
+  assert.equal(smpResolvedSchool.principalSignatureImage, smpSig);
+
+  const smpPayload = buildVerificationPayload({
+    entry: {
+      unitId: 'smp',
+      sequenceNumber: 10,
+      year: 2026,
+      typeCode: 'KET',
+      nomorSurat: '421.2/010/KET.SMPITA/XI/2026',
+      title: 'SURAT KETERANGAN PINDAH SEKOLAH',
+      recipientName: 'Siti Aisyah (VIII-A)',
+      tanggalSurat: '28 November 2026'
+    },
+    school: smpResolvedSchool,
+    signerRole: 'kepala_sekolah',
+    manageToken: generateManageToken()
+  });
+  assert.equal(smpPayload.unitId, 'smp');
+  assert.equal(smpPayload.signerSignatureImage, smpSig);
+
+  // Uji fallback /verify-letter ketika record SMP tidak membawa signerSignatureImage (mengambil smpProfile dari blob terpadu)
+  const smpFallbackId = 'SMKIT-2026-KET-SMPUNIF1';
+  const postRes = await handleVerifyRequest(
+    new Request('https://example.netlify.app/verify-letter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...smpPayload,
+        verificationId: smpFallbackId,
+        signerSignatureImage: ''
+      })
+    }),
+    {},
+    () => verifyStore
+  );
+  assert.equal(postRes.status, 201);
+
+  const getSmpRes = await handleVerifyRequest(
+    new Request(`https://example.netlify.app/verify-letter?v=${encodeURIComponent(smpFallbackId)}`, { method: 'GET' }),
+    { wsStoreFactory: () => wsStore },
+    () => verifyStore
+  );
+  assert.equal(getSmpRes.status, 200);
+  const getSmpJson = await getSmpRes.json();
+  assert.equal(getSmpJson.verification.unitId, 'smp');
+  assert.equal(getSmpJson.verification.principalName, 'Yangyang Budiman, S.Pd.');
+  assert.equal(getSmpJson.verification.signerSignatureImage, smpSig);
 });

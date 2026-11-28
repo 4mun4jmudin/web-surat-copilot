@@ -726,9 +726,12 @@ export function convertDocxToDocumentModel(parsedDocx, schoolProfile = null, opt
   const title = (structured.title?.text || meta.title || 'SURAT PANGGILAN ORANG TUA SISWA').trim();
   const rawNomor = (structured.nomor?.text || meta.nomor || '').trim();
   const perihalFromMeta = (structured.metaRows || []).find(r => /^(perihal|hal)$/i.test(r.label))?.value || '';
+  const inferredSchoolCode = schoolProfile?.schoolCode
+    || (/\bSMP(?:IT|ITA)?\b/i.test(`${rawNomor} ${title} ${perihalFromMeta}`) ? 'SMPITA' : 'SMKITA');
   const smartNomor = formatSmartNomorSurat({
     rawNomor,
-    contextText: `${title} ${perihalFromMeta}`
+    contextText: `${title} ${perihalFromMeta}`,
+    schoolCode: inferredSchoolCode
   });
 
   const defaultMetaRows = (structured.metaRows && structured.metaRows.length > 0)

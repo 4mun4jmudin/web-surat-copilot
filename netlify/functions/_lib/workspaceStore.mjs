@@ -563,8 +563,10 @@ export async function callGasBridge(wsStore, env, action, payload = {}, fetchImp
 
     if (!res.ok || json.ok === false) {
       const errMsg = json.error || `Google Drive Bridge error (HTTP ${res.status}).`;
+      const quotaExceeded = Boolean(json.quotaExceeded)
+        || /limit exceeded:\s*drive|service invoked too many times|quota|rate limit/i.test(errMsg);
       await saveDriveStatusUpdate(wsStore, { lastError: errMsg });
-      return { ok: false, error: errMsg, data: json };
+      return { ok: false, error: errMsg, quotaExceeded, data: json };
     }
 
     await saveDriveStatusUpdate(wsStore, {

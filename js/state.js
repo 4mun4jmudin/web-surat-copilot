@@ -14,15 +14,22 @@ import {
   normalizeSmkText,
   normalizeUnitId,
   resolveDocumentSchoolProfile,
-  resolveSchoolProfileForUnit
+  resolveSchoolProfileForUnit,
+  resolveStaffDirectoryForProfile
 } from './letters/schoolProfile.js';
+import {
+  DEFAULT_TEACHERS,
+  mergeStaffDirectoryWithDefaults,
+  normalizeStaffDirectory,
+  normalizeTeacherRecord
+} from './letters/staffDirectory.js';
 import { suratKeteranganTemplate } from './letters/templates/suratKeterangan.js';
 import { buildSuratTugasSppdDocModel } from './letters/templates/suratTugasSppd.js';
 import { selectRelevantAiReferences } from './ai/knowledgeBase.js';
-import { DEFAULT_KOP_GALLERY, DEFAULT_KOP_DATA_URL, getDefaultKopGalleryForUnit } from './letters/defaultKop.js';
-import { detectLetterTypeCode, formatSequenceNumber, toRomanMonth, buildOrderedNomorSurat, LETTER_TYPE_CODES } from './letters/numbering.js';
+import { DEFAULT_KOP_GALLERY, DEFAULT_KOP_DATA_URL, getDefaultKopGalleryForUnit, getUnifiedKopGallery, sanitizeSvgKopDataUrl } from './letters/defaultKop.js';
+import { detectLetterTypeCode, formatSequenceNumber, toRomanMonth, buildOrderedNomorSurat, normalizeLegacySuratTugasNomor, LETTER_TYPE_CODES } from './letters/numbering.js';
 import { formatIncomingCode, getNextIncomingSequence, sortIncomingLetters } from './letters/incoming.js';
-import { PAGE_NUMBERING_DEFAULT, normalizePageSetupOptions } from './letters/wordFormat.js';
+import { PAGE_NUMBERING_DEFAULT, normalizePageSetupOptions, clampMarginCm } from './letters/wordFormat.js';
 import {
   createChatSession,
   createChatMessage,
@@ -70,6 +77,20 @@ const INITIAL_FORM_DATA = {
   keperluan: 'Kelengkapan berkas pendaftaran Program Beasiswa Prestasi dan Tunjangan Pendidikan.'
 };
 
+function stripLargeProfileMedia(profile) {
+  if (!profile || typeof profile !== 'object') return profile;
+  const {
+    principalSignatureImage: _omitSig,
+    signatureUpdatedAt: _omitSigAt,
+    smpPrincipalSignatureImage: _omitSmpSig,
+    smpSignatureUpdatedAt: _omitSmpSigAt,
+    smpProfile: _omitSmpProf,
+    smkProfile: _omitSmkProf,
+    ...lean
+  } = profile;
+  return lean;
+}
+
 /**
  * Membuat Document Model kanvas kosong bersih (tanpa teks contoh bawaan)
  */
@@ -77,7 +98,7 @@ export function createEmptyDocumentModel(schoolProfile = DEFAULT_SCHOOL_PROFILE,
   const showKop = options?.showKop !== false;
   const blocks = [];
   if (showKop) {
-    blocks.push({ type: 'letterKop', school: schoolProfile });
+    blocks.push({ type: 'letterKop', school: stripLargeProfileMedia(schoolProfile) });
   }
   blocks.push({ type: 'paragraph', style: 'letterBody', runs: [{ text: '' }] });
 
@@ -117,7 +138,7 @@ export const DEFAULT_LETTER_VAULT = [
   {
     id: 'vault-ref-002',
     title: 'SURAT TUGAS BIMTEK KURIKULUM MERDEKA',
-    nomorSurat: '800 / 042 / ST.SMKITA / XI / 2026',
+    nomorSurat: '421.3 / 042 / ST.SMKITA / XI / 2026',
     tanggalSurat: '10 November 2026',
     category: 'Surat Tugas',
     targetPerson: 'Dian Nurhamdani, S.Pd. & Tim Guru Kejuruan',
@@ -127,6 +148,47 @@ export const DEFAULT_LETTER_VAULT = [
     isMasterTemplate: false,
     isLockedTemplate: false,
     source: 'builder',
+    document: {
+      meta: { title: 'SURAT TUGAS BIMTEK KURIKULUM MERDEKA', author: 'SMK IT Al-Hawari', year: '2026' },
+      paperSize: 'a4',
+      orientation: 'portrait',
+      targetUnitId: 'smk',
+      customMargins: { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 },
+      blocks: [
+        { type: 'letterKop', school: stripLargeProfileMedia(DEFAULT_SCHOOL_PROFILE), image: DEFAULT_KOP_DATA_URL },
+        { type: 'letterTitle', title: 'SURAT TUGAS', nomor: 'Nomor: 421.3/042/ST.SMKITA/XI/2026' },
+        {
+          type: 'paragraph',
+          style: 'letterBody',
+          alignment: 'justify',
+          runs: [{ text: 'Kepala SMK IT Al-Hawari Kabupaten Garut dengan ini menugaskan kepada nama-nama berikut:' }]
+        },
+        {
+          type: 'table',
+          borderStyle: 'grid',
+          colWidths: [8, 42, 25, 25],
+          rows: [
+            { cells: [{ text: 'No' }, { text: 'Nama Lengkap & Gelar' }, { text: 'Jabatan' }, { text: 'Keterangan' }] },
+            { cells: [{ text: '1' }, { text: 'Dian Nurhamdani, S.Pd.' }, { text: 'Kepala Sekolah' }, { text: 'Penanggung Jawab' }] },
+            { cells: [{ text: '2' }, { text: 'Tim Guru Kejuruan' }, { text: 'Guru Produktif' }, { text: 'Peserta Bimtek' }] }
+          ]
+        },
+        {
+          type: 'paragraph',
+          style: 'letterBody',
+          alignment: 'justify',
+          runs: [{ text: 'Untuk mengikuti kegiatan Bimbingan Teknis Implementasi Kurikulum Merdeka di Balai Penjaminan Mutu Pendidikan (BPMP). Demikian surat tugas ini dibuat untuk dilaksanakan dengan penuh tanggung jawab.' }]
+        },
+        {
+          type: 'letterSignature',
+          city: 'Garut',
+          date: '10 November 2026',
+          title: 'Kepala SMK IT Al-Hawari',
+          name: 'Dian Nurhamdani, S.Pd.',
+          nip: '-'
+        }
+      ]
+    },
     createdAt: '2026-11-10T09:00:00Z'
   },
   {
@@ -142,6 +204,63 @@ export const DEFAULT_LETTER_VAULT = [
     isMasterTemplate: true,
     isLockedTemplate: true,
     source: 'builder',
+    document: {
+      meta: { title: 'SURAT UNDANGAN RAPAT PLENO EVALUASI SEMESTER', author: 'SMK IT Al-Hawari', year: '2026' },
+      paperSize: 'a4',
+      orientation: 'portrait',
+      targetUnitId: 'smk',
+      customMargins: { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 },
+      blocks: [
+        { type: 'letterKop', school: stripLargeProfileMedia(DEFAULT_SCHOOL_PROFILE), image: DEFAULT_KOP_DATA_URL },
+        {
+          type: 'letterTitle',
+          title: 'SURAT UNDANGAN',
+          nomor: 'Nomor: 005/028/UND.SMKITA/XI/2026',
+          metaRecipient: {
+            metaRows: [
+              { label: 'Sifat', value: 'Penting' },
+              { label: 'Lampiran', value: '-' },
+              { label: 'Perihal', value: 'Undangan Rapat Persiapan PAS Ganjil' }
+            ],
+            recipientLines: [
+              'Kepada',
+              'Yth. Bapak/Ibu Dewan Guru & Staf Tata Usaha',
+              'SMK IT Al-Hawari',
+              'di Tempat'
+            ]
+          }
+        },
+        {
+          type: 'paragraph',
+          style: 'letterBody',
+          alignment: 'justify',
+          runs: [{ text: 'Assalamu\'alaikum Wr. Wb. Dengan hormat, mengharap kehadiran Bapak/Ibu Dewan Guru dan Staf Tata Usaha dalam Rapat Dinas Pleno Persiapan Penilaian Akhir Semester (PAS) Ganjil Tahun Ajaran 2026/2027 yang akan dilaksanakan pada:' }]
+        },
+        {
+          type: 'identityTable',
+          rows: [
+            { label: 'Hari / Tanggal', value: 'Senin, 10 November 2026' },
+            { label: 'Waktu', value: '09.00 WIB s.d. Selesai' },
+            { label: 'Tempat', value: 'Ruang Rapat SMK IT Al-Hawari' },
+            { label: 'Agenda', value: 'Koordinasi Jadwal, Kisi-kisi Soal, dan Administrasi Ujian' }
+          ]
+        },
+        {
+          type: 'paragraph',
+          style: 'letterBody',
+          alignment: 'justify',
+          runs: [{ text: 'Demikian undangan ini kami sampaikan. Mengingat pentingnya rapat tersebut, dimohon hadir tepat pada waktunya. Wassalamu\'alaikum Wr. Wb.' }]
+        },
+        {
+          type: 'letterSignature',
+          city: 'Garut',
+          date: '8 November 2026',
+          title: 'Kepala SMK IT Al-Hawari',
+          name: 'Dian Nurhamdani, S.Pd.',
+          nip: '-'
+        }
+      ]
+    },
     createdAt: '2026-11-08T10:00:00Z'
   },
   {
@@ -176,6 +295,256 @@ export const DEFAULT_LETTER_VAULT = [
   }
 ];
 
+function extractNormalizedSetupPatchFromDoc(docModel, baseOptions = {}, snapOpts = null) {
+  if (!docModel || typeof docModel !== 'object') {
+    return snapOpts && typeof snapOpts === 'object' ? normalizePageSetupOptions(snapOpts, baseOptions) : null;
+  }
+  const raw = {
+    ...(docModel.letterData?.options || {}),
+    ...(docModel.pageSetup || {}),
+    ...(snapOpts || {}),
+    ...(docModel.paperSize ? { paperSize: docModel.paperSize } : {}),
+    ...(docModel.orientation ? { orientation: docModel.orientation } : {}),
+    ...(docModel.fontFamily ? { fontFamily: docModel.fontFamily } : {}),
+    ...(docModel.fontSize ? { fontSize: docModel.fontSize } : {}),
+    ...(docModel.lineSpacing ? { lineSpacing: docModel.lineSpacing } : {}),
+    ...(docModel.paragraphSpacing !== undefined ? { paragraphSpacing: docModel.paragraphSpacing } : {}),
+    ...(docModel.pageNumbering !== undefined ? { pageNumbering: docModel.pageNumbering } : {})
+  };
+  const rawM = snapOpts?.margins || docModel.pageSetup?.margins || docModel.letterData?.options?.margins || docModel.customMargins;
+  if (rawM && typeof rawM === 'object') {
+    raw.margins = {
+      top: clampMarginCm(rawM.top, baseOptions?.margins?.top ?? 2.0),
+      bottom: clampMarginCm(rawM.bottom, baseOptions?.margins?.bottom ?? 2.0),
+      left: clampMarginCm(rawM.left, baseOptions?.margins?.left ?? 2.5),
+      right: clampMarginCm(rawM.right, baseOptions?.margins?.right ?? 2.0)
+    };
+  }
+  return normalizePageSetupOptions(raw, baseOptions);
+}
+
+function adaptHtmlTextPreservingTags(html = '', targetUnitId = '') {
+  const raw = String(html || '');
+  if (!raw || !targetUnitId) return raw;
+  return raw.replace(/>([^<]+)</g, (_, text) => `>${adaptTextForSchoolUnit(text, targetUnitId)}<`);
+}
+
+function cleanSmartPagesForClone(pages = [], nextNomor = '', targetUnitId = '') {
+  if (!Array.isArray(pages)) return [];
+  return pages.map((p, idx) => {
+    let html = String(p?.html || '');
+    html = html.replace(/<div[^>]*(?:data-floating-qr|data-qr-floating)=["']?(?:true|1)["']?[^>]*>[\s\S]*?<\/div>\s*/gi, '');
+    if (targetUnitId) {
+      html = adaptHtmlTextPreservingTags(html, targetUnitId);
+    }
+    if (idx === 0 && nextNomor) {
+      const fullNomor = /^nomor\s*:/i.test(nextNomor) ? nextNomor : `Nomor: ${nextNomor}`;
+      html = html.replace(
+        /(<(?:p|div)[^>]*data-smart-role=["']nomor["'][^>]*>)([\s\S]*?)(<\/(?:p|div)>)/i,
+        (_, openTag, _old, closeTag) => `${openTag}${fullNomor}${closeTag}`
+      );
+    }
+    return {
+      id: `spage-${Date.now()}-${idx + 1}`,
+      html,
+      isManualBreak: Boolean(p?.isManualBreak)
+    };
+  });
+}
+
+function buildDocModelFromUploadedDocxMeta(uploadedDocx = {}, targetSchool = DEFAULT_SCHOOL_PROFILE) {
+  const s = uploadedDocx.structured || {};
+  const paras = Array.isArray(uploadedDocx.paragraphs) ? uploadedDocx.paragraphs : [];
+  const titleText = s.title?.text || uploadedDocx.parsedMeta?.title || 'SURAT DINAS';
+  const nomorText = s.nomor?.text || uploadedDocx.parsedMeta?.nomor || '';
+  const blocks = [
+    { type: 'letterKop', school: targetSchool, image: targetSchool.kopImage || DEFAULT_KOP_DATA_URL },
+    {
+      type: 'letterTitle',
+      title: titleText,
+      nomor: nomorText ? (/^nomor\s*:/i.test(nomorText) ? nomorText : `Nomor: ${nomorText}`) : 'Nomor: -',
+      ...(s.metaRows?.length || s.recipientLines?.length
+        ? { metaRecipient: { metaRows: s.metaRows || [], recipientLines: s.recipientLines || [] } }
+        : {})
+    }
+  ];
+  const bodyParas = Array.isArray(s.bodyParagraphs) && s.bodyParagraphs.length > 0
+    ? s.bodyParagraphs
+    : paras.filter(p => p && p.role !== 'kop' && p.role !== 'title' && p.role !== 'nomor');
+  for (const p of bodyParas) {
+    const t = String(p.currentText ?? p.text ?? p.originalText ?? '').trim();
+    if (!t) continue;
+    blocks.push({
+      type: 'paragraph',
+      style: 'letterBody',
+      alignment: p.alignment || 'justify',
+      runs: [{ text: t, ...(p.isBold ? { bold: true } : {}) }]
+    });
+  }
+  if (Array.isArray(s.identityRows) && s.identityRows.length > 0) {
+    blocks.push({
+      type: 'identityTable',
+      rows: s.identityRows.map(r => ({ label: r.label || '', value: r.value || '' }))
+    });
+  }
+  if (s.closing?.currentText || s.closing?.text) {
+    blocks.push({
+      type: 'paragraph',
+      style: 'letterBody',
+      alignment: 'justify',
+      runs: [{ text: String(s.closing.currentText || s.closing.text).trim() }]
+    });
+  }
+  blocks.push({
+    type: 'letterSignature',
+    city: targetSchool.city || 'Garut',
+    date: (s.signature?.date || '').replace(/^[^,]+,\s*/, '') || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }),
+    title: s.signature?.title || targetSchool.principalTitle || 'Kepala Sekolah',
+    name: s.signature?.signer || targetSchool.principalName || 'Kepala Sekolah',
+    nip: s.signature?.nip || targetSchool.principalNip || '-'
+  });
+  return {
+    targetUnitId: targetSchool.unitId || 'smk',
+    meta: { title: titleText, author: targetSchool.schoolName || 'SMK IT Al-Hawari', year: new Date().getFullYear().toString() },
+    profile: 'suratDinas',
+    paperSize: 'a4',
+    orientation: 'portrait',
+    letterData: { schoolProfile: stripLargeProfileMedia(targetSchool), kopImage: targetSchool.kopImage || DEFAULT_KOP_DATA_URL },
+    blocks
+  };
+}
+
+function normalizeUploadedDocxPayload(uploadedDocx) {
+  if (!uploadedDocx || typeof uploadedDocx !== 'object') return null;
+  const rawBytesSrc = uploadedDocx.rawBytes;
+  const { rawBytes: _omitRaw, ...rest } = uploadedDocx;
+  const cloned = JSON.parse(JSON.stringify(rest));
+  if (rawBytesSrc) {
+    if (rawBytesSrc instanceof Uint8Array) {
+      cloned.rawBytes = new Uint8Array(rawBytesSrc);
+    } else if (Array.isArray(rawBytesSrc)) {
+      cloned.rawBytes = Uint8Array.from(rawBytesSrc);
+    } else if (rawBytesSrc instanceof ArrayBuffer) {
+      cloned.rawBytes = new Uint8Array(rawBytesSrc.slice(0));
+    } else if (typeof rawBytesSrc === 'object') {
+      const numericKeys = Object.keys(rawBytesSrc)
+        .filter(k => /^\d+$/.test(k))
+        .sort((a, b) => Number(a) - Number(b));
+      if (numericKeys.length > 0) {
+        cloned.rawBytes = Uint8Array.from(numericKeys.map(k => Number(rawBytesSrc[k]) & 0xff));
+      }
+    }
+  }
+  return cloned;
+}
+
+function buildFallbackDocModelFromVaultEntry(target = {}, targetSchool = DEFAULT_SCHOOL_PROFILE, { nomorSurat = '', options = {} } = {}) {
+  const unitId = normalizeUnitId(target.unitId || targetSchool.unitId || 'smk');
+  const titleText = adaptTextForSchoolUnit(String(target.title || 'SURAT DINAS').trim(), unitId);
+  const resolvedNomor = adaptTextForSchoolUnit(String(nomorSurat || target.nomorSurat || '').trim(), unitId);
+  const perihalText = adaptTextForSchoolUnit(String(target.perihal || '').trim(), unitId);
+  const targetPerson = adaptTextForSchoolUnit(String(target.targetPerson || '').trim(), unitId);
+  const summaryText = adaptTextForSchoolUnit(
+    String(target.summary || (perihalText ? `Sehubungan dengan ${perihalText}, bersama ini kami sampaikan pemberitahuan resmi terkait pelaksanaan kegiatan dimaksud.` : `Dengan hormat, bersama ini kami sampaikan ${titleText.toLowerCase()} untuk ditindaklanjuti sebagaimana mestinya.`)).trim(),
+    unitId
+  );
+  const dateText = String(target.tanggalSurat || '').trim()
+    || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+  const leanSchool = stripLargeProfileMedia(targetSchool);
+  const blocks = [];
+  if (options?.showKop !== false) {
+    blocks.push({ type: 'letterKop', school: leanSchool, image: targetSchool.kopImage || DEFAULT_KOP_DATA_URL });
+  }
+  blocks.push({
+    type: 'letterTitle',
+    title: titleText,
+    nomor: resolvedNomor ? (/^nomor\s*:/i.test(resolvedNomor) ? resolvedNomor : `Nomor: ${resolvedNomor}`) : 'Nomor: -',
+    ...(perihalText || targetPerson
+      ? {
+          metaRecipient: {
+            metaRows: perihalText ? [{ label: 'Perihal', value: perihalText }] : [],
+            recipientLines: ['Kepada', `Yth. ${targetPerson || 'Bapak/Ibu Penerima'}`, 'di Tempat']
+          }
+        }
+      : {})
+  });
+  blocks.push({
+    type: 'paragraph',
+    style: 'letterBody',
+    alignment: 'justify',
+    runs: [{ text: summaryText }]
+  });
+  blocks.push({
+    type: 'letterSignature',
+    city: targetSchool.city || 'Garut',
+    date: dateText,
+    title: targetSchool.principalTitle || `Kepala ${targetSchool.schoolName}`,
+    name: targetSchool.principalName,
+    nip: targetSchool.principalNip || '-'
+  });
+  return {
+    targetUnitId: unitId,
+    meta: { title: titleText, author: targetSchool.schoolName || 'SMK IT Al-Hawari', year: new Date().getFullYear().toString() },
+    profile: options?.paperSize === 'f4' ? 'suratDinasF4' : 'suratDinas',
+    paperSize: options?.paperSize || 'a4',
+    orientation: options?.orientation || 'portrait',
+    customMargins: options?.margins || { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 },
+    letterData: { schoolProfile: leanSchool, kopImage: targetSchool.kopImage || DEFAULT_KOP_DATA_URL },
+    blocks
+  };
+}
+
+function upgradeDraftDocStNomor(docObj, unitId = 'smk') {
+  if (!docObj || typeof docObj !== 'object' || docObj.verification?.isVerifiedSah) return docObj;
+  let next = docObj;
+  if (Array.isArray(docObj.blocks)) {
+    let changed = false;
+    const blocks = docObj.blocks.map(b => {
+      if (b?.type === 'letterTitle' && b.nomor && /\b800\b/.test(b.nomor)) {
+        const cleaned = normalizeLegacySuratTugasNomor(b.nomor, unitId);
+        if (cleaned !== b.nomor) { changed = true; return { ...b, nomor: cleaned }; }
+      }
+      return b;
+    });
+    if (changed) next = { ...next, blocks };
+  }
+  if (Array.isArray(docObj.pages)) {
+    let changed = false;
+    const pages = docObj.pages.map(p => {
+      if (p?.html && /\b800\b/.test(p.html)) {
+        const cleaned = normalizeLegacySuratTugasNomor(p.html, unitId);
+        if (cleaned !== p.html) { changed = true; return { ...p, html: cleaned }; }
+      }
+      return p;
+    });
+    if (changed) next = { ...next, pages };
+  }
+  if (docObj.meta?.nomorSurat && /\b800\b/.test(docObj.meta.nomorSurat)) {
+    const cleanedMeta = normalizeLegacySuratTugasNomor(docObj.meta.nomorSurat, unitId);
+    if (cleanedMeta !== docObj.meta.nomorSurat) {
+      next = { ...next, meta: { ...docObj.meta, nomorSurat: cleanedMeta } };
+    }
+  }
+  if (docObj.pendingDocModel) {
+    const nextPending = upgradeDraftDocStNomor(docObj.pendingDocModel, unitId);
+    if (nextPending !== docObj.pendingDocModel) {
+      next = { ...next, pendingDocModel: nextPending };
+    }
+  }
+  return next;
+}
+
+function upgradeVaultStNomor(vaultList, unitId = 'smk') {
+  if (!Array.isArray(vaultList)) return vaultList;
+  return vaultList.map(item => {
+    if (!item || typeof item !== 'object') return item;
+    const nextNomor = normalizeLegacySuratTugasNomor(item.nomorSurat || '', unitId);
+    const nextDoc = item.document ? upgradeDraftDocStNomor(item.document, unitId) : item.document;
+    if (nextNomor === item.nomorSurat && nextDoc === item.document) return item;
+    return { ...item, nomorSurat: nextNomor, ...(nextDoc ? { document: nextDoc } : {}) };
+  });
+}
+
 function buildDefaultVaultForUnit(unitId = 'smk') {
   const unit = normalizeUnitId(unitId);
   const rawList = JSON.parse(JSON.stringify(DEFAULT_LETTER_VAULT));
@@ -193,7 +562,9 @@ function buildDefaultVaultForUnit(unitId = 'smk') {
 const SYSTEM_API_SEEDS = {
   'gemini-auto': '=E1MNd3bIJWamNndLV2U6ZGWohVS4RXRtF3T481TFBVanVDbmJGUOZHcmNkS24kU4IWQuEVQ',
   'groq-fast': '=YmQHFnVUllcVRTZ5gFesh3SZZ0QFhjN2llRzIWekd0VQh2dRdkbqh1UuRTW1EHTLxkNRd2XrN3Z',
-  'deepseek-v3': '=UGN1M2NkVTZmJzYlVjNwkjNilDNjFTO4E2YmFDZhFDOts2c'
+  'deepseek-v3': '=UGN1M2NkVTZmJzYlVjNwkjNilDNjFTO4E2YmFDZhFDOts2c',
+  'openai-chatgpt': '=E0cFlkYDJHeSlXQaBzMuVjbRVXU1czNWFHbrlHZlFTZxVnaFBVWGJWREhmeRhmdzpUaLJURtVXOxkUQzdWYON3Y5ljYXVUZwBzUKZ0aixmQzQVSylGa1B3XwoGZChWNjdzTiFDZkNTVzxWeIFWWolkW6dVd5dXQ4NnVaFnZRBTR6VVZllkbEBHUPFzbwEmeKtmN6BFW5AlSG1EZ51iavJHcts2c',
+  'openai-chatgpt-2': '=EUUjFTd0E3Yz5ULEBFOVZ0S6lDWRpXSMJmZCFTahlFN6N0Q0gEb54kWFJ1bhBTNLJVYpxmU5QkY3YHdxRFZhJVdORTW4cmS3wkTKZ0aixmQzQ1QyMXVkhGN3UnZ2VXZKZjY1MFSml2dTlTY18ldk5kdWZnUXh1ZIJDWE9GUhhja51GOr5kNQ12YEplWzx0T1VWZBZldNdjbqxmN21iavJHcts2c'
 };
 
 function decodeSystemKey(seed) {
@@ -248,6 +619,26 @@ export const DEFAULT_API_VAULT = [
     isBuiltin: true
   },
   {
+    id: 'openai-chatgpt',
+    label: 'ChatGPT - OpenAI GPT-4o Mini',
+    provider: 'openai',
+    model: 'gpt-4o-mini',
+    apiKey: getBuiltinSystemKey('openai-chatgpt'),
+    baseUrl: 'https://api.openai.com/v1',
+    isActive: false,
+    isBuiltin: true
+  },
+  {
+    id: 'openai-chatgpt-2',
+    label: 'ChatGPT Cadangan - OpenAI GPT-4.1 Mini',
+    provider: 'openai',
+    model: 'gpt-4.1-mini',
+    apiKey: getBuiltinSystemKey('openai-chatgpt-2'),
+    baseUrl: 'https://api.openai.com/v1',
+    isActive: false,
+    isBuiltin: true
+  },
+  {
     id: 'qwen-openrouter',
     label: 'Qwen 2.5 72B (OpenRouter / DashScope)',
     provider: 'qwen',
@@ -258,6 +649,34 @@ export const DEFAULT_API_VAULT = [
     isBuiltin: true
   }
 ];
+
+export function backfillBuiltinVaultEntries(entries = []) {
+  const list = Array.isArray(entries) ? entries.map(item => ({ ...item })) : [];
+  let changed = false;
+  const seenIds = new Set();
+
+  const hydrated = list.map(entry => {
+    if (entry?.id) seenIds.add(entry.id);
+    if (entry?.id && !(entry.apiKey || '').trim()) {
+      const builtinKey = getBuiltinSystemKey(entry.id);
+      if (builtinKey) {
+        changed = true;
+        return { ...entry, apiKey: builtinKey };
+      }
+    }
+    return entry;
+  });
+
+  for (const preset of DEFAULT_API_VAULT) {
+    if (!seenIds.has(preset.id)) {
+      changed = true;
+      hydrated.push({ ...preset, isActive: false });
+      seenIds.add(preset.id);
+    }
+  }
+
+  return { items: hydrated, changed };
+}
 
 export function getBuiltinFallbackConfigs() {
   return DEFAULT_API_VAULT
@@ -338,6 +757,8 @@ class StateStore {
     this.state = {
       activeTab: 'letter',
       schoolProfile: initialSchool,
+      staffDirectory: normalizeStaffDirectory(DEFAULT_TEACHERS),
+      staffDirectoryCustomized: false,
       currentTemplateId: 'surat_keterangan',
       currentLetterForm: initialForm,
       letterOptions: initialOptions,
@@ -347,7 +768,7 @@ class StateStore {
       agendaBook: [],
       apiVault: initialVault,
       activeApiId: initialVault.find(v => v.isActive)?.id || 'gemini-auto',
-      kopGallery: JSON.parse(JSON.stringify(DEFAULT_KOP_GALLERY)),
+      kopGallery: getUnifiedKopGallery('smk'),
       zoomLevel: computeDefaultDesktopZoom(),
       zoomUserAdjusted: false,
       letterVault: JSON.parse(JSON.stringify(DEFAULT_LETTER_VAULT)),
@@ -464,7 +885,12 @@ class StateStore {
       this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_smart_document'), this.state.smartDocument);
     }
     if (nextState.schoolProfile) {
-      this.saveToIndexedDb(STORE_SCHOOL, this._unitKey('profile'), this.state.schoolProfile);
+      const persistedProfile = {
+        ...this.state.schoolProfile,
+        staffDirectory: Array.isArray(this.state.staffDirectory) ? this.state.staffDirectory : normalizeStaffDirectory(DEFAULT_TEACHERS),
+        staffDirectoryCustomized: Boolean(this.state.staffDirectoryCustomized)
+      };
+      this.saveToIndexedDb(STORE_SCHOOL, this._unitKey('profile'), persistedProfile);
     }
     if (nextState.agendaBook) {
       this.saveToIndexedDb(STORE_AGENDA, this._unitKey('agenda_list'), this.state.agendaBook);
@@ -501,24 +927,130 @@ class StateStore {
     return resolveDocumentSchoolProfile(targetDoc, this.getSchoolProfile(), this.state.kopGallery || []);
   }
 
-  updateSchoolProfile(newProfile) {
-    const updated = { ...this.state.schoolProfile, ...newProfile };
+  updateSchoolProfile(newProfile, explicitUnitId = '') {
+    const rawIncomingAll = (newProfile && typeof newProfile === 'object') ? newProfile : {};
+    const { _editUnitId, ...rawIncoming } = rawIncomingAll;
+    const requestedEditUnit = explicitUnitId || _editUnitId || '';
+    const nextStaff = Array.isArray(rawIncoming.staffDirectory)
+      ? normalizeStaffDirectory(rawIncoming.staffDirectory)
+      : this.getStaffDirectory();
+    const nextCustomized = rawIncoming.staffDirectoryCustomized !== undefined
+      ? Boolean(rawIncoming.staffDirectoryCustomized)
+      : Boolean(this.state.staffDirectoryCustomized);
+
+    const prevSchool = this.state.schoolProfile || getDefaultSchoolProfileForUnit(this.getActiveUnitId());
+    const rootUnit = normalizeUnitId(prevSchool.unitId || 'smk');
+    const editingSmpSubProfile = Boolean(requestedEditUnit && normalizeUnitId(requestedEditUnit) === 'smp' && rootUnit !== 'smp');
+
+    let cleanUpdated;
+    if (editingSmpSubProfile) {
+      const prevSmp = (prevSchool.smpProfile && typeof prevSchool.smpProfile === 'object')
+        ? prevSchool.smpProfile
+        : getDefaultSchoolProfileForUnit('smp');
+      const nextSmpRaw = {
+        ...getDefaultSchoolProfileForUnit('smp'),
+        ...prevSmp,
+        ...rawIncoming,
+        unitId: 'smp',
+        schoolCode: rawIncoming.schoolCode || prevSmp.schoolCode || 'SMPITA'
+      };
+      delete nextSmpRaw.smpProfile;
+      delete nextSmpRaw.smkProfile;
+      cleanUpdated = normalizeSchoolProfileNaming({
+        ...prevSchool,
+        smpProfile: nextSmpRaw,
+        ...(nextSmpRaw.principalSignatureImage !== undefined ? { smpPrincipalSignatureImage: nextSmpRaw.principalSignatureImage } : {}),
+        ...(nextSmpRaw.signatureUpdatedAt !== undefined ? { smpSignatureUpdatedAt: nextSmpRaw.signatureUpdatedAt } : {})
+      });
+    } else {
+      cleanUpdated = normalizeSchoolProfileNaming({
+        ...prevSchool,
+        ...rawIncoming
+      });
+    }
+
+    const activeDocSchool = resolveDocumentSchoolProfile(this.state.document, cleanUpdated, this.state.kopGallery || []);
+    const leanDocSchool = stripLargeProfileMedia(activeDocSchool);
     const curDoc = this.state.document;
     let newDoc;
     if (!curDoc || curDoc.isBlankDraft) {
-      newDoc = createEmptyDocumentModel(updated, this.getLetterOptions());
+      newDoc = createEmptyDocumentModel(leanDocSchool, this.getLetterOptions());
     } else {
       newDoc = {
         ...curDoc,
-        blocks: (curDoc.blocks || []).map(b => (b.type === 'letterKop' ? { ...b, school: updated, image: updated.kopImage || b.image } : b))
+        blocks: (curDoc.blocks || []).map(b => (b.type === 'letterKop' ? { ...b, school: leanDocSchool, image: leanDocSchool.kopImage || b.image } : b))
       };
     }
 
     this.setState({
-      schoolProfile: updated,
+      schoolProfile: cleanUpdated,
+      staffDirectory: nextStaff,
+      staffDirectoryCustomized: nextCustomized,
       document: newDoc
     }, true);
-    this.queueCloudSyncPatch({ schoolProfile: updated });
+    this.queueCloudSyncPatch({
+      schoolProfile: {
+        ...cleanUpdated,
+        staffDirectory: nextStaff,
+        staffDirectoryCustomized: nextCustomized
+      }
+    });
+  }
+
+  getStaffDirectory() {
+    if (this.state.staffDirectoryCustomized && Array.isArray(this.state.staffDirectory)) {
+      return normalizeStaffDirectory(this.state.staffDirectory);
+    }
+    return mergeStaffDirectoryWithDefaults(this.state.staffDirectory, DEFAULT_TEACHERS);
+  }
+
+  setStaffDirectory(nextList = [], { customized = true } = {}) {
+    const cleanList = normalizeStaffDirectory(nextList);
+    this.updateSchoolProfile({
+      staffDirectory: cleanList,
+      staffDirectoryCustomized: Boolean(customized)
+    });
+    return cleanList;
+  }
+
+  addStaffMember(entry = {}) {
+    const current = this.getStaffDirectory();
+    const rec = normalizeTeacherRecord({
+      ...entry,
+      id: entry.id || `guru-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
+    }, current.length);
+    if (!rec) return null;
+    const filtered = current.filter(t => t.baseName.toLowerCase() !== rec.baseName.toLowerCase());
+    this.setStaffDirectory([rec, ...filtered], { customized: true });
+    return rec;
+  }
+
+  updateStaffMember(id, patch = {}) {
+    const current = this.getStaffDirectory();
+    let updatedItem = null;
+    const next = current.map((item, idx) => {
+      if (item.id !== id) return item;
+      updatedItem = normalizeTeacherRecord({ ...item, ...patch, id }, idx);
+      return updatedItem || item;
+    });
+    this.setStaffDirectory(next, { customized: true });
+    return updatedItem;
+  }
+
+  removeStaffMember(id) {
+    const current = this.getStaffDirectory();
+    const next = current.filter(item => item.id !== id);
+    this.setStaffDirectory(next, { customized: true });
+    return next.length !== current.length;
+  }
+
+  resetStaffDirectory() {
+    const cleanDefaults = normalizeStaffDirectory(DEFAULT_TEACHERS);
+    this.updateSchoolProfile({
+      staffDirectory: cleanDefaults,
+      staffDirectoryCustomized: false
+    });
+    return cleanDefaults;
   }
 
   saveSchoolProfile(profile) {
@@ -603,13 +1135,7 @@ class StateStore {
         }
       }
     }
-    const hydrated = Array.from(byId.values()).map(entry => {
-      if (!(entry.apiKey || '').trim()) {
-        const builtinKey = getBuiltinSystemKey(entry.id);
-        if (builtinKey) return { ...entry, apiKey: builtinKey };
-      }
-      return entry;
-    });
+    const { items: hydrated } = backfillBuiltinVaultEntries(Array.from(byId.values()));
     const activeId = remoteVaultObj?.activeApiId || hydrated.find(v => v.isActive)?.id || hydrated[0]?.id || 'gemini-auto';
     return {
       activeId,
@@ -637,19 +1163,27 @@ class StateStore {
         unitId
       });
 
-      const resolvedGallery = (Array.isArray(ws.kopGallery) && ws.kopGallery.length > 0)
+      const unifiedBaseGallery = getUnifiedKopGallery(unitId);
+      const rawRemoteGallery = Array.isArray(ws.kopGallery) && ws.kopGallery.length > 0
         ? ws.kopGallery.map(k => (unitId === 'smk' ? {
             ...k,
             name: normalizeSmkText(k.name),
             description: normalizeSmkText(k.description),
-            dataUrl: typeof k.dataUrl === 'string' && k.dataUrl.startsWith('data:image/svg+xml')
-              ? k.dataUrl.replace(/SMKS(?=(%20|\s))/g, 'SMK')
-              : k.dataUrl
-          } : { ...k }))
-        : getDefaultKopGalleryForUnit(unitId);
+            dataUrl: sanitizeSvgKopDataUrl(
+              typeof k.dataUrl === 'string' && k.dataUrl.startsWith('data:image/svg+xml')
+                ? k.dataUrl.replace(/SMKS(?=(%20|\s))/g, 'SMK')
+                : k.dataUrl
+            )
+          } : { ...k, dataUrl: sanitizeSvgKopDataUrl(k.dataUrl) }))
+        : [];
+      const seenKopIds = new Set(rawRemoteGallery.map(k => k?.id).filter(Boolean));
+      const resolvedGallery = [
+        ...rawRemoteGallery,
+        ...unifiedBaseGallery.filter(k => k?.id && !seenKopIds.has(k.id))
+      ];
 
       const resolvedVault = (Array.isArray(ws.letterVault) && ws.letterVault.length > 0)
-        ? ws.letterVault
+        ? upgradeVaultStNomor(ws.letterVault, unitId)
         : buildDefaultVaultForUnit(unitId);
 
       // Pulihkan Ruang Kerja Pribadi & Chat AI eksklusif untuk akun + unit ini saja
@@ -699,17 +1233,20 @@ class StateStore {
         pageNumbering: { ...PAGE_NUMBERING_DEFAULT }
       };
 
+      const leanCloudSchool = stripLargeProfileMedia(normalizedSchool);
       const nextDoc = priv?.document && typeof priv.document === 'object'
         ? (!priv.document.isBlankDraft
-            ? {
+            ? upgradeDraftDocStNomor({
                 ...priv.document,
                 blocks: (priv.document.blocks || []).map(b => (
-                  b?.type === 'letterKop' ? { ...b, school: normalizedSchool, image: normalizedSchool.kopImage || b.image } : b
+                  b?.type === 'letterKop' ? { ...b, school: leanCloudSchool, image: leanCloudSchool.kopImage || b.image } : b
                 ))
-              }
+              }, unitId)
             : createEmptyDocumentModel(normalizedSchool, finalOpts))
         : createEmptyDocumentModel(normalizedSchool, finalOpts);
 
+      const resolvedStaffFromCloud = resolveStaffDirectoryForProfile(ws.schoolProfile || {});
+      const staffCustomFlag = Boolean(ws.schoolProfile?.staffDirectoryCustomized);
       const nextPatch = {
         authUser: resolvedUser,
         activeUnitId: unitId,
@@ -720,6 +1257,8 @@ class StateStore {
         cloudLastSyncAt: payload.syncedAt || new Date().toISOString(),
         syncRev: Number(payload.syncRev || payload.rev) || this.state.syncRev || 1,
         schoolProfile: normalizedSchool,
+        staffDirectory: resolvedStaffFromCloud,
+        staffDirectoryCustomized: staffCustomFlag,
         kopGallery: resolvedGallery,
         letterVault: resolvedVault,
         agendaBook: Array.isArray(ws.agendaBook) ? ws.agendaBook : [],
@@ -727,7 +1266,7 @@ class StateStore {
         incomingLetters: Array.isArray(ws.incomingLetters) ? ws.incomingLetters : [],
         letterOptions: finalOpts,
         document: nextDoc,
-        smartDocument: priv?.smartDocument || null,
+        smartDocument: priv?.smartDocument ? upgradeDraftDocStNomor(priv.smartDocument, unitId) : null,
         activeUploadedDocx: null,
         activeVaultId: priv?.activeVaultId || null,
         activeSmartVaultId: priv?.activeSmartVaultId || null,
@@ -1121,7 +1660,10 @@ class StateStore {
 
   // --- GUDANG KOP SURAT (KOP GALLERY) METHODS ---
   getKopGallery() {
-    return this.state.kopGallery || [];
+    const raw = this.state.kopGallery || [];
+    return raw.map(k => (k && typeof k.dataUrl === 'string' && k.dataUrl.startsWith('data:image/svg+xml')
+      ? { ...k, dataUrl: sanitizeSvgKopDataUrl(k.dataUrl) }
+      : k));
   }
 
   addKopGalleryEntry({ name, dataUrl, category = 'Kustom' }) {
@@ -1153,8 +1695,20 @@ class StateStore {
     const kop = this.getKopGallery().find(k => k.id === id);
     if (!kop) return;
 
-    this.updateSchoolProfile({ kopImage: kop.dataUrl });
+    const kopUnit = kop.unitId === 'smp' || /\bsmp\b|kop-smp/i.test(`${kop.id || ''} ${kop.name || ''}`)
+      ? 'smp'
+      : 'smk';
+    this.updateSchoolProfile({ kopImage: kop.dataUrl }, kopUnit);
     this.updateLetterOptions({ showKop: true });
+    const curDoc = this.state.document;
+    if (curDoc && Array.isArray(curDoc.blocks)) {
+      const nextDoc = {
+        ...curDoc,
+        targetUnitId: kopUnit,
+        blocks: curDoc.blocks.map(b => (b?.type === 'letterKop' ? { ...b, image: kop.dataUrl } : b))
+      };
+      this.setState({ document: nextDoc }, true);
+    }
   }
 
   // --- GUDANG SURAT (LETTER VAULT) METHODS ---
@@ -1205,6 +1759,8 @@ class StateStore {
       isMasterTemplate: Boolean(entry.isMasterTemplate),
       isLockedTemplate: Boolean(entry.isLockedTemplate || entry.isMasterTemplate),
       source: entry.source || 'builder',
+      preferSmartCanvas: Boolean(entry.preferSmartCanvas),
+      ...(entry.smartPagesSnapshot ? { smartPagesSnapshot: entry.smartPagesSnapshot } : {}),
       document: entry.document || null,
       uploadedDocx: entry.uploadedDocx || null,
       versionHistory: initialHistory,
@@ -1434,16 +1990,29 @@ class StateStore {
     );
   }
 
-  loadLetterToCanvas(id, { targetUnitId = '' } = {}) {
+  loadLetterToCanvas(id, { targetUnitId = '', targetEditor = 'auto', fallbackDocModel = null } = {}) {
     const vault = this.getLetterVault();
     const target = vault.find(v => v.id === id);
     if (!target) return false;
 
     const effectiveUnit = targetUnitId ? normalizeUnitId(targetUnitId) : this.getActiveUnitId();
     const targetSchool = resolveSchoolProfileForUnit(effectiveUnit, this.state.schoolProfile, this.state.kopGallery || []);
+    const hasSmartSnap = Boolean(Array.isArray(target.smartPagesSnapshot?.pages) && target.smartPagesSnapshot.pages.length > 0);
+    const desiredEditor = (targetEditor === 'canvas' || targetEditor === 'smart')
+      ? targetEditor
+      : ((target.preferSmartCanvas || hasSmartSnap || (target.document && this.isSmartTemplateDocument(target.document))) ? 'smart' : 'canvas');
+
+    const persistOpts = (syncedOpts) => {
+      if (!syncedOpts || typeof localStorage === 'undefined') return;
+      try {
+        const uid = this.state.authUser?.id || '';
+        const optKey = uid ? `letter_options__${this.getPrivateStorageScope()}` : 'letter_options';
+        localStorage.setItem(optKey, JSON.stringify(syncedOpts));
+      } catch {}
+    };
 
     if (target.uploadedDocx) {
-      const clonedUpload = JSON.parse(JSON.stringify(target.uploadedDocx));
+      const clonedUpload = normalizeUploadedDocxPayload(target.uploadedDocx);
       if (targetUnitId) {
         if (clonedUpload.parsedMeta) {
           clonedUpload.parsedMeta = {
@@ -1471,32 +2040,72 @@ class StateStore {
         clonedUpload.targetSchoolProfile = targetSchool;
       }
 
-      const nextDoc = target.document
+      const rawBaseDoc = target.document
         ? adaptDocumentModelForUnit(target.document, effectiveUnit, {
             activeSchoolProfile: this.state.schoolProfile,
             kopGallery: this.state.kopGallery || []
           })
-        : (this.state.document && targetUnitId
-            ? adaptDocumentModelForUnit(this.state.document, effectiveUnit, {
+        : (fallbackDocModel
+            ? adaptDocumentModelForUnit(fallbackDocModel, effectiveUnit, {
                 activeSchoolProfile: this.state.schoolProfile,
                 kopGallery: this.state.kopGallery || []
               })
-            : this.state.document);
+            : buildDocModelFromUploadedDocxMeta(clonedUpload, targetSchool));
+
+      const syncedOpts = extractNormalizedSetupPatchFromDoc(rawBaseDoc, this.getLetterOptions(), target.smartPagesSnapshot?.letterOptions);
+
+      if (desiredEditor === 'smart') {
+        const smartNext = hasSmartSnap
+          ? {
+              pages: cleanSmartPagesForClone(target.smartPagesSnapshot.pages, '', targetUnitId ? effectiveUnit : ''),
+              targetUnitId: effectiveUnit,
+              schoolProfile: targetSchool,
+              meta: { title: rawBaseDoc?.meta?.title || target.title || 'Dokumen Word Pro', nomorSurat: target.nomorSurat || '' }
+            }
+          : {
+              pages: [],
+              pendingDocModel: rawBaseDoc,
+              targetUnitId: effectiveUnit,
+              schoolProfile: targetSchool,
+              meta: { title: rawBaseDoc?.meta?.title || target.title || 'Dokumen Word Pro', nomorSurat: target.nomorSurat || '' }
+            };
+        this.setState({
+          activeUploadedDocx: null,
+          activeVaultId: null,
+          activeSmartVaultId: id,
+          docxViewMode: 'canvas',
+          ...(syncedOpts ? { letterOptions: syncedOpts } : {}),
+          document: rawBaseDoc,
+          smartDocument: smartNext
+        }, true);
+        persistOpts(syncedOpts);
+        this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_vault_refs'), {
+          activeVaultId: null,
+          activeSmartVaultId: id
+        });
+        return true;
+      }
 
       this.setState({
         activeUploadedDocx: clonedUpload,
         activeVaultId: id,
-        document: nextDoc
+        activeSmartVaultId: null,
+        smartDocument: null,
+        docxViewMode: 'canvas',
+        ...(syncedOpts ? { letterOptions: syncedOpts } : {}),
+        document: rawBaseDoc
       }, true);
+      persistOpts(syncedOpts);
       this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_vault_refs'), {
         activeVaultId: id,
-        activeSmartVaultId: this.state.activeSmartVaultId || null
+        activeSmartVaultId: null
       });
       return true;
     }
 
-    if (target.document) {
-      const titleRaw = (target.document.blocks || []).find(b => b.type === 'letterTitle');
+    const baseSourceDoc = target.document || fallbackDocModel;
+    if (baseSourceDoc) {
+      const titleRaw = (baseSourceDoc.blocks || []).find(b => b.type === 'letterTitle');
       const nextInfo = titleRaw
         ? this.getNextFormattedOutgoingNomor({
             title: titleRaw.title || target.title,
@@ -1505,72 +2114,116 @@ class StateStore {
             schoolProfile: targetSchool
           })
         : null;
-      const cloned = adaptDocumentModelForUnit(target.document, effectiveUnit, {
+      const cloned = adaptDocumentModelForUnit(baseSourceDoc, effectiveUnit, {
         activeSchoolProfile: this.state.schoolProfile,
         kopGallery: this.state.kopGallery || [],
         nextNomorSurat: nextInfo?.nomorSurat || ''
       });
       const titleBlock = (cloned.blocks || []).find(b => b.type === 'letterTitle');
-      if (target.preferSmartCanvas || this.isSmartTemplateDocument(cloned)) {
+      const resolvedNomor = titleBlock ? (titleBlock.nomor || '').replace(/^Nomor\s*:\s*/i, '').trim() : (nextInfo?.nomorSurat || target.nomorSurat || '');
+      const syncedOpts = extractNormalizedSetupPatchFromDoc(cloned, this.getLetterOptions(), target.smartPagesSnapshot?.letterOptions);
+
+      if (desiredEditor === 'smart') {
+        const smartDocNext = hasSmartSnap
+          ? {
+              pages: cleanSmartPagesForClone(target.smartPagesSnapshot.pages, resolvedNomor, targetUnitId ? effectiveUnit : ''),
+              targetUnitId: effectiveUnit,
+              schoolProfile: targetSchool,
+              meta: {
+                title: cloned.meta?.title || target.title || 'Dokumen Word Pro',
+                nomorSurat: resolvedNomor
+              }
+            }
+          : {
+              pages: [],
+              pendingDocModel: cloned,
+              targetUnitId: effectiveUnit,
+              schoolProfile: targetSchool,
+              meta: {
+                title: cloned.meta?.title || target.title || 'Dokumen Word Pro',
+                nomorSurat: resolvedNomor
+              }
+            };
         this.setState({
           activeUploadedDocx: null,
+          activeVaultId: null,
           activeSmartVaultId: id,
+          docxViewMode: 'canvas',
+          ...(syncedOpts ? { letterOptions: syncedOpts } : {}),
           document: cloned,
-          smartDocument: {
-            pages: [],
-            pendingDocModel: cloned,
-            targetUnitId: effectiveUnit,
-            schoolProfile: targetSchool,
-            meta: {
-              title: cloned.meta?.title || target.title || 'Dokumen Word Pro',
-              nomorSurat: titleBlock ? (titleBlock.nomor || '').replace(/^Nomor\s*:\s*/i, '').trim() : (target.nomorSurat || '')
-            }
-          }
+          smartDocument: smartDocNext
         }, true);
+        persistOpts(syncedOpts);
         this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_vault_refs'), {
-          activeVaultId: this.state.activeVaultId || null,
+          activeVaultId: null,
           activeSmartVaultId: id
         });
         return true;
       }
+
       this.setState({
         activeUploadedDocx: null,
         activeVaultId: id,
+        activeSmartVaultId: null,
+        smartDocument: null,
+        docxViewMode: 'canvas',
+        ...(syncedOpts ? { letterOptions: syncedOpts } : {}),
         document: cloned
       }, true);
+      persistOpts(syncedOpts);
       this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_vault_refs'), {
         activeVaultId: id,
-        activeSmartVaultId: this.state.activeSmartVaultId || null
+        activeSmartVaultId: null
       });
       return true;
     }
 
-    // Jika surat tidak memiliki model docx terpisah, adaptasi ke dokumen kanvas saat ini dengan identitas & Kepsek unit terpilih
-    const adaptedDoc = adaptDocumentModelForUnit(
-      JSON.parse(JSON.stringify(this.state.document || createEmptyDocumentModel(targetSchool, this.getLetterOptions()))),
-      effectiveUnit,
-      {
-        activeSchoolProfile: this.state.schoolProfile,
-        kopGallery: this.state.kopGallery || [],
-        nextNomorSurat: this.getNextFormattedOutgoingNomor({
-          title: target.title,
-          perihal: target.perihal,
-          currentNomor: target.nomorSurat,
-          schoolProfile: targetSchool
-        }).nomorSurat
-      }
-    );
+    // Jika surat tidak memiliki model docx terpisah, bangun DocumentModel bersih dari metadata arsip target (jangan kloning dokumen SPPD/kanvas aktif!)
+    const fallbackNomor = this.getNextFormattedOutgoingNomor({
+      title: target.title,
+      perihal: target.perihal,
+      currentNomor: target.nomorSurat,
+      schoolProfile: targetSchool
+    }).nomorSurat;
+    const adaptedDoc = buildFallbackDocModelFromVaultEntry(target, targetSchool, {
+      nomorSurat: fallbackNomor,
+      options: this.getLetterOptions()
+    });
     if (!adaptedDoc.metadata) adaptedDoc.metadata = {};
     adaptedDoc.metadata.title = adaptTextForSchoolUnit(target.title || 'SURAT DINAS', effectiveUnit);
-    adaptedDoc.metadata.nomorSurat = adaptTextForSchoolUnit(target.nomorSurat || '', effectiveUnit);
+    adaptedDoc.metadata.nomorSurat = adaptTextForSchoolUnit(target.nomorSurat || fallbackNomor || '', effectiveUnit);
+    if (desiredEditor === 'smart') {
+      this.setState({
+        activeUploadedDocx: null,
+        activeVaultId: null,
+        activeSmartVaultId: id,
+        docxViewMode: 'canvas',
+        document: adaptedDoc,
+        smartDocument: {
+          pages: hasSmartSnap ? cleanSmartPagesForClone(target.smartPagesSnapshot.pages, fallbackNomor, effectiveUnit) : [],
+          ...(!hasSmartSnap ? { pendingDocModel: adaptedDoc } : {}),
+          targetUnitId: effectiveUnit,
+          schoolProfile: targetSchool,
+          meta: { title: adaptedDoc.metadata.title, nomorSurat: fallbackNomor }
+        }
+      }, true);
+      this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_vault_refs'), {
+        activeVaultId: null,
+        activeSmartVaultId: id
+      });
+      return true;
+    }
     this.setState({
       activeUploadedDocx: null,
       activeVaultId: id,
+      activeSmartVaultId: null,
+      smartDocument: null,
+      docxViewMode: 'canvas',
       document: adaptedDoc
     }, true);
     this.saveToIndexedDb(STORE_PROJECTS, this._projectKey('active_vault_refs'), {
       activeVaultId: id,
-      activeSmartVaultId: this.state.activeSmartVaultId || null
+      activeSmartVaultId: null
     });
     return true;
   }
@@ -1849,31 +2502,87 @@ class StateStore {
   /**
    * Menyalin isi surat keluar menjadi draf baru di kanvas tanpa pernah mengubah catatan arsip surat keluar aslinya
    */
-  cloneOutgoingToNewDraft(id) {
+  cloneOutgoingToNewDraft(id, { targetEditor = 'auto', fallbackDocModel = null } = {}) {
     const target = this.getOutgoingLetters().find(item => item.id === id);
-    if (!target || !target.documentSnapshot) return false;
-    const clonedDoc = JSON.parse(JSON.stringify(target.documentSnapshot));
-    delete clonedDoc.verification;
-    delete clonedDoc.qrPlacement;
-    for (const blk of (clonedDoc.blocks || [])) {
-      if (blk?.type === 'letterSignature') {
-        delete blk.signatureMode;
-        delete blk.qrImage;
-        delete blk.qrCaption;
-        delete blk.verificationUrl;
-      }
-    }
+    if (!target) return false;
+    const hasSnap = Boolean(Array.isArray(target.smartPagesSnapshot?.pages) && target.smartPagesSnapshot.pages.length > 0);
+    const srcDocRaw = target.documentSnapshot || fallbackDocModel || (target.uploadedDocx ? buildDocModelFromUploadedDocxMeta(target.uploadedDocx, this.getEffectiveSchoolForDocument(target)) : null);
+    if (!srcDocRaw && !hasSnap) return false;
+
+    const docSchool = this.getEffectiveSchoolForDocument(srcDocRaw || target);
     const nextInfo = this.getNextFormattedOutgoingNomor({
       title: target.title,
       perihal: target.perihal,
-      forcedTypeCode: target.typeCode
+      forcedTypeCode: target.typeCode,
+      schoolProfile: docSchool
     });
-    const titleBlock = (clonedDoc.blocks || []).find(b => b.type === 'letterTitle');
-    if (titleBlock) {
-      titleBlock.nomor = `Nomor: ${nextInfo.nomorSurat}`;
+
+    let clonedDoc = srcDocRaw ? JSON.parse(JSON.stringify(srcDocRaw)) : null;
+    if (clonedDoc) {
+      delete clonedDoc.verification;
+      delete clonedDoc.qrPlacement;
+      for (const blk of (clonedDoc.blocks || [])) {
+        if (blk?.type === 'letterSignature') {
+          delete blk.signatureMode;
+          delete blk.qrImage;
+          delete blk.qrCaption;
+          delete blk.verificationUrl;
+        }
+      }
+      const titleBlock = (clonedDoc.blocks || []).find(b => b.type === 'letterTitle');
+      if (titleBlock) {
+        titleBlock.nomor = `Nomor: ${nextInfo.nomorSurat}`;
+      }
     }
+
+    const syncedOpts = extractNormalizedSetupPatchFromDoc(clonedDoc, this.getLetterOptions(), target.smartPagesSnapshot?.letterOptions);
+    const resolvedEditor = (targetEditor === 'canvas' || targetEditor === 'smart')
+      ? targetEditor
+      : ((target.sourceMode === 'smart' || hasSnap) ? 'smart' : 'canvas');
+
+    if (syncedOpts && typeof localStorage !== 'undefined') {
+      try {
+        const uid = this.state.authUser?.id || '';
+        const optKey = uid ? `letter_options__${this.getPrivateStorageScope()}` : 'letter_options';
+        localStorage.setItem(optKey, JSON.stringify(syncedOpts));
+      } catch {}
+    }
+
+    if (resolvedEditor === 'smart') {
+      const smartDocNext = hasSnap
+        ? {
+            pages: cleanSmartPagesForClone(target.smartPagesSnapshot.pages, nextInfo.nomorSurat),
+            targetUnitId: docSchool.unitId || clonedDoc?.targetUnitId || this.getActiveUnitId(),
+            schoolProfile: docSchool,
+            meta: {
+              title: clonedDoc?.meta?.title || target.title || 'Dokumen Word Pro',
+              nomorSurat: nextInfo.nomorSurat
+            }
+          }
+        : {
+            pages: [],
+            pendingDocModel: clonedDoc,
+            targetUnitId: docSchool.unitId || clonedDoc?.targetUnitId || this.getActiveUnitId(),
+            schoolProfile: docSchool,
+            meta: {
+              title: clonedDoc?.meta?.title || target.title || 'Dokumen Word Pro',
+              nomorSurat: nextInfo.nomorSurat
+            }
+          };
+      this.setState({
+        activeUploadedDocx: null,
+        activeSmartVaultId: null,
+        ...(syncedOpts ? { letterOptions: syncedOpts } : {}),
+        ...(clonedDoc ? { document: clonedDoc } : {}),
+        smartDocument: smartDocNext
+      }, true);
+      return true;
+    }
+
     this.setState({
-      activeUploadedDocx: null,
+      activeUploadedDocx: !target.documentSnapshot && target.uploadedDocx ? JSON.parse(JSON.stringify(target.uploadedDocx)) : null,
+      activeVaultId: null,
+      ...(syncedOpts ? { letterOptions: syncedOpts } : {}),
       document: clonedDoc
     }, true);
     return true;
@@ -2244,15 +2953,15 @@ class StateStore {
 
     const patch = {};
     if (docRec && typeof docRec === 'object' && !docRec.isBlankDraft) {
-      patch.document = {
+      patch.document = upgradeDraftDocStNomor({
         ...docRec,
         blocks: (docRec.blocks || []).map(b => (
           b?.type === 'letterKop' ? { ...b, school: schoolProfile, image: schoolProfile.kopImage || b.image } : b
         ))
-      };
+      }, unitId);
     }
     if (smartRec && Array.isArray(smartRec.pages)) {
-      patch.smartDocument = smartRec;
+      patch.smartDocument = upgradeDraftDocStNomor(smartRec, unitId);
     }
     if (refsRec && typeof refsRec === 'object') {
       patch.activeVaultId = refsRec.activeVaultId || null;
@@ -2293,8 +3002,11 @@ class StateStore {
         const found = reqSchool.result;
         if (found) {
           const loadedSchool = normalizeSchoolProfileNaming(found);
+          const loadedStaff = resolveStaffDirectoryForProfile(found);
           this.setState({
             schoolProfile: loadedSchool,
+            staffDirectory: loadedStaff,
+            staffDirectoryCustomized: Boolean(found.staffDirectoryCustomized),
             document: this.regenerateActiveDocument(this.state.currentLetterForm, loadedSchool, this.state.letterOptions)
           }, false);
         }
@@ -2342,17 +3054,7 @@ class StateStore {
             return entry;
           });
 
-          let backfilled = false;
-          const hydratedVault = migratedVault.map(entry => {
-            if (!(entry.apiKey || '').trim()) {
-              const builtinKey = getBuiltinSystemKey(entry.id);
-              if (builtinKey) {
-                backfilled = true;
-                return { ...entry, apiKey: builtinKey };
-              }
-            }
-            return entry;
-          });
+          const { items: hydratedVault, changed: backfilled } = backfillBuiltinVaultEntries(migratedVault);
 
           const activeEntry = hydratedVault.find(v => v.isActive) || hydratedVault[0];
           this.setState({
@@ -2369,7 +3071,14 @@ class StateStore {
       const reqKop = txKop.objectStore(STORE_KOP_GALLERY).get(uKey('gallery_list'));
       reqKop.onsuccess = () => {
         if (!this.state.authUser?.id && Array.isArray(reqKop.result) && reqKop.result.length > 0) {
-          this.setState({ kopGallery: reqKop.result }, false);
+          const baseUnified = getUnifiedKopGallery('smk');
+          const healedLocal = reqKop.result.map(k => (k && typeof k.dataUrl === 'string' && k.dataUrl.startsWith('data:image/svg+xml')
+            ? { ...k, dataUrl: sanitizeSvgKopDataUrl(k.dataUrl) }
+            : k));
+          const seen = new Set(healedLocal.map(k => k?.id).filter(Boolean));
+          this.setState({
+            kopGallery: [...healedLocal, ...baseUnified.filter(k => k?.id && !seen.has(k.id))]
+          }, false);
         }
       };
     } catch (e) {}
@@ -2380,7 +3089,7 @@ class StateStore {
       const reqLetter = txLetter.objectStore(STORE_LETTER_VAULT).get(uKey('vault_list'));
       reqLetter.onsuccess = () => {
         if (!this.state.authUser?.id && Array.isArray(reqLetter.result)) {
-          this.setState({ letterVault: reqLetter.result }, false);
+          this.setState({ letterVault: upgradeVaultStNomor(reqLetter.result, unitId) }, false);
         }
       };
     } catch (e) {}
@@ -2414,7 +3123,7 @@ class StateStore {
       const reqSmart = storeProjects.get(pKey('active_smart_document'));
       reqSmart.onsuccess = () => {
         if (!this.state.authUser?.id && reqSmart.result && Array.isArray(reqSmart.result.pages)) {
-          this.setState({ smartDocument: reqSmart.result }, false);
+          this.setState({ smartDocument: upgradeDraftDocStNomor(reqSmart.result, unitId) }, false);
         }
       };
       const reqRefs = storeProjects.get(pKey('active_vault_refs'));

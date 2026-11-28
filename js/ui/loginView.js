@@ -44,16 +44,10 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
           ${uiIcon('shieldCheck', 13)}<span>Admin Yayasan</span>
         </button>
         <button type="button" class="auth-role-pill" data-username="kepsek">
-          ${uiIcon('school', 13)}<span>Kepsek SMK</span>
+          ${uiIcon('school', 13)}<span>Kepala Sekolah</span>
         </button>
         <button type="button" class="auth-role-pill" data-username="tu">
-          ${uiIcon('docClean', 13)}<span>TU SMK</span>
-        </button>
-        <button type="button" class="auth-role-pill" data-username="kepsek_smp">
-          ${uiIcon('school', 13)}<span>Kepsek SMP</span>
-        </button>
-        <button type="button" class="auth-role-pill" data-username="tu_smp">
-          ${uiIcon('docClean', 13)}<span>TU SMP</span>
+          ${uiIcon('docClean', 13)}<span>Tata Usaha (TU)</span>
         </button>
       </div>
 
@@ -63,7 +57,7 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
       <form id="form-workspace-login" class="auth-login-form">
         <div class="form-group">
           <label for="login-username">Username Akun</label>
-          <input type="text" id="login-username" class="form-control" value="admin" placeholder="Masukkan username (admin / kepsek / tu / kepsek_smp / tu_smp)" autocomplete="username" required />
+          <input type="text" id="login-username" class="form-control" value="admin" placeholder="Masukkan username (admin / kepsek / tu)" autocomplete="username" required />
         </div>
 
         <div class="form-group">
@@ -80,7 +74,7 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
       </form>
 
       <div class="auth-gate-footer">
-        <div>${uiIcon('lock', 12)} Setiap akun &amp; unit sekolah (SMP / SMK) memiliki ruang kerja &amp; percakapan AI terpisah.</div>
+        <div>${uiIcon('lock', 12)} Setiap akun memiliki percakapan AI pribadi. Persuratan SMP &amp; SMK tergabung dalam 1 ruang kerja cerdas.</div>
         <div>Scan QR Verifikasi keaslian surat tetap terbuka publik lewat tautan <code>?v=...</code></div>
       </div>
     </div>

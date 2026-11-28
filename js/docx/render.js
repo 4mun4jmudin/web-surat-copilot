@@ -53,6 +53,183 @@ export function getProfile(profileName) {
   return PROFILES[key] || PROFILES.suratdinas;
 }
 
+function normalizeOoxmlHexColor(val) {
+  if (!val) return '';
+  const raw = String(val).trim();
+  if (!raw || raw === 'transparent' || raw === 'inherit') return '';
+  const hexMatch = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(raw);
+  if (hexMatch) {
+    let h = hexMatch[1].toUpperCase();
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    return h;
+  }
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(raw);
+  if (rgbMatch) {
+    const r = Math.min(255, Math.max(0, Number(rgbMatch[1]))).toString(16).padStart(2, '0');
+    const g = Math.min(255, Math.max(0, Number(rgbMatch[2]))).toString(16).padStart(2, '0');
+    const b = Math.min(255, Math.max(0, Number(rgbMatch[3]))).toString(16).padStart(2, '0');
+    return `${r}${g}${b}`.toUpperCase();
+  }
+  return '';
+}
+
+function safeParseEmbeddedImage(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const cleaned = dataUrl.trim().replace(/^([^,]+,)(.+)$/s, (_, head, body) => `${head}${body.replace(/\s+/g, '')}`);
+  return parseBase64Image(cleaned);
+}
+
+function collectDynamicBodyImages(docModel = {}) {
+  const list = [];
+  const blocks = Array.isArray(docModel?.blocks) ? docModel.blocks : [];
+  let seq = 1;
+  blocks.forEach((blk, idx) => {
+    if (!blk || (blk.type !== 'image' && blk.type !== 'figure')) return;
+    if (!blk.src) return;
+    const parsed = safeParseEmbeddedImage(blk.src);
+    if (!parsed || !parsed.bytes?.length) return;
+    const widthCm = Math.min(16.5, Math.max(1.8, Number(blk.widthCm) || 9.0));
+    const heightCm = Math.min(24.0, Math.max(1.2, Number(blk.heightCm) || Math.round(widthCm * 0.65 * 100) / 100));
+    const ext = parsed.extension || 'png';
+    list.push({
+      blockIdx: idx,
+      docPrId: 200 + seq,
+      relId: `rIdDynImg_${seq}`,
+      fileName: `dyn_img_${seq}.${ext}`,
+      parsed,
+      widthCm,
+      heightCm,
+      alignment: blk.alignment || 'center',
+      caption: String(blk.caption || '').trim(),
+      border: Boolean(blk.border)
+    });
+    seq++;
+  });
+  return list;
+}
+
+/**
+ * Mengumpulkan semua gambar QR unik per blok signature & TTD digital Admin (dideduplikasi)
+ * sehingga Mail Merge gabungan puluhan/ratusan halaman mendukung QR unik tiap halaman.
+ */
+function collectSignatureMediaEntries(docModel = {}, legacyQrDataUrl = '') {
+  const mediaFiles = [];
+  const blockRelMap = new Map();
+  const seenQrByUrl = new Map();
+  const seenAdminByUrl = new Map();
+  const seenRightSigByUrl = new Map();
+  let qrSeq = 0;
+  let adminSeq = 0;
+  let rightSigSeq = 0;
+
+  if (legacyQrDataUrl) {
+    const parsedLegacy = safeParseEmbeddedImage(legacyQrDataUrl);
+    if (parsedLegacy?.bytes?.length) {
+      seenQrByUrl.set(legacyQrDataUrl, 'rIdQr');
+    }
+  }
+
+  const blocks = Array.isArray(docModel?.blocks) ? docModel.blocks : [];
+  blocks.forEach((blk, idx) => {
+    if (!blk || blk.type !== 'letterSignature') return;
+    let qrRelId = '';
+    let leftSigRelId = '';
+    let rightSigRelId = '';
+
+    if (blk.signatureMode === 'qr' && blk.qrImage) {
+      if (seenQrByUrl.has(blk.qrImage)) {
+        qrRelId = seenQrByUrl.get(blk.qrImage);
+      } else {
+        const parsedQr = safeParseEmbeddedImage(blk.qrImage);
+        if (parsedQr?.bytes?.length) {
+          qrSeq++;
+          const relId = qrSeq === 1 && !legacyQrDataUrl ? 'rIdQr' : `rIdSigQr_${qrSeq}`;
+          const fileName = relId === 'rIdQr' ? 'qr.png' : `sig_qr_${qrSeq}.${parsedQr.extension || 'png'}`;
+          seenQrByUrl.set(blk.qrImage, relId);
+          if (relId !== 'rIdQr') {
+            mediaFiles.push({ relId, fileName, parsed: parsedQr });
+          }
+          qrRelId = relId;
+        }
+      }
+    }
+
+    if (blk.showLeftAdminSig && blk.useAdminSigImage !== false && blk.leftSignatureImage) {
+      if (seenAdminByUrl.has(blk.leftSignatureImage)) {
+        leftSigRelId = seenAdminByUrl.get(blk.leftSignatureImage);
+      } else {
+        const parsedAdmin = safeParseEmbeddedImage(blk.leftSignatureImage);
+        if (parsedAdmin?.bytes?.length) {
+          adminSeq++;
+          const relId = `rIdSigAdmin_${adminSeq}`;
+          const fileName = `sig_admin_${adminSeq}.${parsedAdmin.extension || 'png'}`;
+          seenAdminByUrl.set(blk.leftSignatureImage, relId);
+          mediaFiles.push({ relId, fileName, parsed: parsedAdmin });
+          leftSigRelId = relId;
+        }
+      }
+    }
+
+    if (blk.signatureMode === 'digital' && blk.rightSignatureImage) {
+      if (seenRightSigByUrl.has(blk.rightSignatureImage)) {
+        rightSigRelId = seenRightSigByUrl.get(blk.rightSignatureImage);
+      } else {
+        const parsedRight = safeParseEmbeddedImage(blk.rightSignatureImage);
+        if (parsedRight?.bytes?.length) {
+          rightSigSeq++;
+          const relId = `rIdSigRight_${rightSigSeq}`;
+          const fileName = `sig_right_${rightSigSeq}.${parsedRight.extension || 'png'}`;
+          seenRightSigByUrl.set(blk.rightSignatureImage, relId);
+          mediaFiles.push({ relId, fileName, parsed: parsedRight });
+          rightSigRelId = relId;
+        }
+      }
+    }
+
+    blockRelMap.set(idx, { qrRelId, leftSigRelId, rightSigRelId });
+  });
+
+  return { mediaFiles, blockRelMap };
+}
+
+function buildBodyImageDrawingXml(imgSpec) {
+  const cx = Math.round(Number(imgSpec.widthCm || 9) * 360000);
+  const cy = Math.round(Number(imgSpec.heightCm || 6) * 360000);
+  const borderXml = imgSpec.border
+    ? '<a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>'
+    : '';
+  return `
+    <w:drawing>
+      <wp:inline distT="0" distB="0" distL="0" distR="0">
+        <wp:extent cx="${cx}" cy="${cy}"/>
+        <wp:docPr id="${imgSpec.docPrId}" name="${escapeXml(imgSpec.fileName)}"/>
+        <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+            <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+              <pic:nvPicPr>
+                <pic:cNvPr id="${imgSpec.docPrId}" name="${escapeXml(imgSpec.fileName)}"/>
+                <pic:cNvPicPr/>
+              </pic:nvPicPr>
+              <pic:blipFill>
+                <a:blip r:embed="${imgSpec.relId}"/>
+                <a:stretch><a:fillRect/></a:stretch>
+              </pic:blipFill>
+              <pic:spPr>
+                <a:xfrm>
+                  <a:off x="0" y="0"/>
+                  <a:ext cx="${cx}" cy="${cy}"/>
+                </a:xfrm>
+                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                ${borderXml}
+              </pic:spPr>
+            </pic:pic>
+          </a:graphicData>
+        </a:graphic>
+      </wp:inline>
+    </w:drawing>
+  `.trim();
+}
+
 function renderRuns(runs = []) {
   return runs.map((run, idx) => {
     const rPrParts = [];
@@ -63,6 +240,7 @@ function renderRuns(runs = []) {
     if (run.bold) rPrParts.push('<w:b/>');
     if (run.italic) rPrParts.push('<w:i/>');
     if (run.underline) rPrParts.push('<w:u w:val="single"/>');
+    if (run.strike) rPrParts.push('<w:strike/>');
     if (run.letterSpacing) rPrParts.push(`<w:spacing w:val="${Math.round(Number(run.letterSpacing) * 20)}"/>`);
     if (run.fontSizeHalfPt) {
       rPrParts.push(`<w:sz w:val="${Math.round(Number(run.fontSizeHalfPt))}"/>`);
@@ -70,7 +248,10 @@ function renderRuns(runs = []) {
     }
     if (run.sup) rPrParts.push('<w:vertAlign w:val="superscript"/>');
     if (run.sub) rPrParts.push('<w:vertAlign w:val="subscript"/>');
-    if (run.color) rPrParts.push(`<w:color w:val="${escapeXml(String(run.color).replace(/^#/, ''))}"/>`);
+    const hexColor = normalizeOoxmlHexColor(run.color);
+    if (hexColor) rPrParts.push(`<w:color w:val="${escapeXml(hexColor)}"/>`);
+    const hexHighlight = normalizeOoxmlHexColor(run.highlight);
+    if (hexHighlight) rPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${escapeXml(hexHighlight)}"/>`);
 
     const rPrXml = rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
     const rawText = String(run.text || '');
@@ -397,11 +578,12 @@ function buildSectPr(profile, numberFormat = 'none', restartNumbering = false, f
   `.trim();
 }
 
-export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage = false, customListStartMap = null) {
+export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage = false, customListStartMap = null, dynamicImages = []) {
   const bodyXmlParts = [];
   let figureCounter = 0;
   let tableCounter = 0;
   let bookmarkCounter = 200;
+  const dynImgByIdx = new Map((Array.isArray(dynamicImages) ? dynamicImages : []).map(item => [item.blockIdx, item]));
 
   const isLetter = doc.profile && doc.profile.toLowerCase().startsWith('suratdinas');
   let currentSectionFormat = isLetter ? 'none' : 'none';
@@ -440,7 +622,13 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
 
       // 4. BLOK TANDA TANGAN RESMI
       case 'letterSignature': {
-        bodyXmlParts.push(buildLetterSignatureXml(block, { hasQrImage }));
+        const sigRel = dynamicImages?._sigRelMap?.get(i) || {};
+        bodyXmlParts.push(buildLetterSignatureXml(block, {
+          hasQrImage: hasQrImage || Boolean(sigRel.qrRelId),
+          qrRelId: sigRel.qrRelId || (hasQrImage ? 'rIdQr' : ''),
+          leftSigRelId: sigRel.leftSigRelId || '',
+          rightSigRelId: sigRel.rightSigRelId || ''
+        }));
         break;
       }
 
@@ -573,11 +761,88 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
         break;
       }
 
+      case 'image': {
+        const dynImg = dynImgByIdx.get(i);
+        if (dynImg) {
+          const jcVal = dynImg.alignment === 'right' || dynImg.alignment === 'float-right'
+            ? 'right'
+            : (dynImg.alignment === 'left' || dynImg.alignment === 'float-left' ? 'left' : 'center');
+          bodyXmlParts.push(`
+            <w:p>
+              <w:pPr>
+                <w:pStyle w:val="Normal"/>
+                <w:jc w:val="${jcVal}"/>
+                <w:spacing w:before="100" w:after="${dynImg.caption ? 40 : 140}"/>
+              </w:pPr>
+              <w:r>${buildBodyImageDrawingXml(dynImg)}</w:r>
+            </w:p>
+          `);
+          if (dynImg.caption) {
+            bodyXmlParts.push(`
+              <w:p>
+                <w:pPr>
+                  <w:pStyle w:val="Normal"/>
+                  <w:jc w:val="${jcVal}"/>
+                  <w:spacing w:before="0" w:after="140"/>
+                </w:pPr>
+                ${renderRuns([{ text: dynImg.caption, italic: true, fontSizeHalfPt: 18, color: '475569' }])}
+              </w:p>
+            `);
+          }
+        }
+        break;
+      }
+
+      case 'divider': {
+        const divHex = normalizeOoxmlHexColor(block.color) || '334155';
+        const divVal = block.double ? 'double' : 'single';
+        const divSz = block.double ? '6' : '12';
+        bodyXmlParts.push(`
+          <w:p>
+            <w:pPr>
+              <w:pStyle w:val="Normal"/>
+              <w:pBdr>
+                <w:bottom w:val="${divVal}" w:sz="${divSz}" w:space="4" w:color="${divHex}"/>
+              </w:pBdr>
+              <w:spacing w:before="80" w:after="120"/>
+            </w:pPr>
+          </w:p>
+        `);
+        break;
+      }
+
+      case 'callout':
+      case 'blockquote': {
+        const cRuns = block.runs?.length ? block.runs : [{ text: String(block.text || '') }];
+        const accentHex = normalizeOoxmlHexColor(block.accentColor) || '16A34A';
+        const fillHex = normalizeOoxmlHexColor(block.bgColor) || 'F0FDF4';
+        bodyXmlParts.push(`
+          <w:p>
+            <w:pPr>
+              <w:pStyle w:val="Normal"/>
+              <w:ind w:left="280" w:right="200"/>
+              <w:pBdr>
+                <w:left w:val="single" w:sz="24" w:space="12" w:color="${accentHex}"/>
+                <w:top w:val="single" w:sz="4" w:space="8" w:color="DCFCE7"/>
+                <w:bottom w:val="single" w:sz="4" w:space="8" w:color="DCFCE7"/>
+                <w:right w:val="single" w:sz="4" w:space="12" w:color="DCFCE7"/>
+              </w:pBdr>
+              <w:shd w:val="clear" w:color="auto" w:fill="${fillHex}"/>
+              <w:spacing w:before="100" w:line="276" w:lineRule="auto" w:after="140"/>
+              <w:jc w:val="${block.alignment || 'left'}"/>
+            </w:pPr>
+            ${renderRuns(cRuns)}
+          </w:p>
+        `);
+        break;
+      }
+
       case 'figure': {
         figureCounter++;
         const figCaption = block.caption || `Gambar ${figureCounter}`;
         const bId = block.id || `fig_${figureCounter}`;
         bookmarkCounter++;
+        const dynFig = dynImgByIdx.get(i);
 
         bodyXmlParts.push(`
           <w:p>
@@ -586,10 +851,10 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
               <w:jc w:val="center"/>
               <w:spacing w:before="120" w:after="120"/>
             </w:pPr>
-            <w:r>
-              <w:rPr><w:b/><w:color w:val="666666"/></w:rPr>
-              <w:t>[ Ilustrasi: ${escapeXml(figCaption)} ]</w:t>
-            </w:r>
+            ${dynFig
+              ? `<w:r>${buildBodyImageDrawingXml(dynFig)}</w:r>`
+              : `<w:r><w:rPr><w:b/><w:color w:val="666666"/></w:rPr><w:t>[ Ilustrasi: ${escapeXml(figCaption)} ]</w:t></w:r>`
+            }
           </w:p>
           <w:p>
             <w:pPr>
@@ -696,8 +961,8 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
   `.trim();
 }
 
-export function buildDocumentXml(doc, profile, hasKopImage = false, hasQrImage = false, customListStartMap = null) {
-  const bodyXml = renderDocumentBody(doc, profile, hasKopImage, hasQrImage, customListStartMap);
+export function buildDocumentXml(doc, profile, hasKopImage = false, hasQrImage = false, customListStartMap = null, dynamicImages = []) {
+  const bodyXml = renderDocumentBody(doc, profile, hasKopImage, hasQrImage, customListStartMap, dynamicImages);
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -709,13 +974,13 @@ export function buildDocumentXml(doc, profile, hasKopImage = false, hasQrImage =
 </w:document>`.trim();
 }
 
-export function buildContentTypesXml(hasKopImage = false, hasQrImage = false) {
-  const hasAnyImage = hasKopImage || hasQrImage;
+export function buildContentTypesXml(hasKopImage = false, hasQrImage = false, dynamicImages = []) {
+  const hasAnyImage = hasKopImage || hasQrImage || (Array.isArray(dynamicImages) && dynamicImages.length > 0);
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
-  ${hasAnyImage ? '<Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Default Extension="svg" ContentType="image/svg+xml"/>' : ''}
+  ${hasAnyImage ? '<Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="webp" ContentType="image/webp"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Default Extension="svg" ContentType="image/svg+xml"/>' : ''}
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
@@ -733,7 +998,10 @@ export function buildRootRelsXml() {
 </Relationships>`.trim();
 }
 
-export function buildDocRelsXml(hasKopImage = false, hasQrImage = false) {
+export function buildDocRelsXml(hasKopImage = false, hasQrImage = false, dynamicImages = []) {
+  const dynRels = (Array.isArray(dynamicImages) ? dynamicImages : [])
+    .map(img => `<Relationship Id="${escapeXml(img.relId)}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${escapeXml(img.fileName)}"/>`)
+    .join('');
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
@@ -744,6 +1012,7 @@ export function buildDocRelsXml(hasKopImage = false, hasQrImage = false) {
   <Relationship Id="rIdFooter2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/>
   ${hasKopImage ? '<Relationship Id="rIdKop" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/kop.png"/><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>' : ''}
   ${hasQrImage ? '<Relationship Id="rIdQr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/qr.png"/>' : ''}
+  ${dynRels}
 </Relationships>`.trim();
 }
 
@@ -874,27 +1143,28 @@ export async function renderDocx(docModel, outputType = 'blob') {
   }
 
   // Cari gambar Barcode QR pengesahan jika signatureMode === 'qr'
-  let qrParsed = null;
-  const sigBlock = (docModel.blocks || []).find(b => b.type === 'letterSignature' && b.signatureMode === 'qr' && b.qrImage);
-  const qrDataUrl = sigBlock?.qrImage || docModel.qrSignatureOverlay?.qrImage || '';
-  if (qrDataUrl) {
-    qrParsed = parseBase64Image(qrDataUrl);
-  }
+  const firstQrBlk = (docModel.blocks || []).find(b => b.type === 'letterSignature' && b.signatureMode === 'qr' && b.qrImage);
+  const qrDataUrl = docModel.qrSignatureOverlay?.qrImage || firstQrBlk?.qrImage || '';
+  const qrParsed = qrDataUrl ? safeParseEmbeddedImage(qrDataUrl) : null;
 
   const hasKopImage = !!kopParsed;
   const hasQrImage = !!qrParsed;
+  const bodyImages = collectDynamicBodyImages(docModel);
+  const sigMedia = collectSignatureMediaEntries(docModel, qrDataUrl);
+  const dynamicImages = [...bodyImages, ...sigMedia.mediaFiles];
+  dynamicImages._sigRelMap = sigMedia.blockRelMap;
 
   const files = {
-    '[Content_Types].xml': buildContentTypesXml(hasKopImage, hasQrImage),
+    '[Content_Types].xml': buildContentTypesXml(hasKopImage, hasQrImage, dynamicImages),
     '_rels/.rels': buildRootRelsXml(),
-    'word/_rels/document.xml.rels': buildDocRelsXml(hasKopImage, hasQrImage),
+    'word/_rels/document.xml.rels': buildDocRelsXml(hasKopImage, hasQrImage, dynamicImages),
     'word/settings.xml': buildSettingsXml(),
     'word/styles.xml': buildStylesXml(profile),
     'word/numbering.xml': buildNumberingXml(customNumberingOverrides),
     'word/header1.xml': buildHeader1Xml(),
     'word/footer1.xml': buildFooter1Xml(),
     'word/footer2.xml': buildFooter2Xml(),
-    'word/document.xml': buildDocumentXml(docModel, profile, hasKopImage, hasQrImage, customListStartMap)
+    'word/document.xml': buildDocumentXml(docModel, profile, hasKopImage, hasQrImage, customListStartMap, dynamicImages)
   };
 
   if (hasKopImage) {
@@ -904,6 +1174,10 @@ export async function renderDocx(docModel, outputType = 'blob') {
 
   if (hasQrImage) {
     files['word/media/qr.png'] = qrParsed.bytes;
+  }
+
+  for (const dynImg of dynamicImages) {
+    files[`word/media/${dynImg.fileName}`] = dynImg.parsed.bytes;
   }
 
   return createZipPackage(files, outputType);

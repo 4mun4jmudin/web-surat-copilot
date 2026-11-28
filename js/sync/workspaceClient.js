@@ -274,19 +274,108 @@ export function cancelAccCloud(outgoingId) {
   return requestWorkspace('cancel_acc', { method: 'POST', body: { outgoingId }, timeoutMs: 15000 });
 }
 
-export function recordIncomingCloud(payload) {
+const INCOMING_DIRECT_B64_LIMIT = 3_800_000; // ~2.85 MB biner aman dalam 1 request JSON Netlify (< 6 MB)
+const INCOMING_CHUNK_B64_SIZE = 2_800_000;   // ~2.1 MB biner per chunk agar selalu jauh di bawah limit 6 MB Netlify
+
+async function uploadIncomingBase64InChunks(fileBase64 = '', onProgress = null) {
+  const b64 = String(fileBase64 || '').trim();
+  if (!b64 || b64.length <= INCOMING_DIRECT_B64_LIMIT) {
+    return { directFileBase64: b64, uploadId: '', totalChunks: 0 };
+  }
+  const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const totalChunks = Math.ceil(b64.length / INCOMING_CHUNK_B64_SIZE);
+  for (let i = 0; i < totalChunks; i++) {
+    const chunkData = b64.slice(i * INCOMING_CHUNK_B64_SIZE, (i + 1) * INCOMING_CHUNK_B64_SIZE);
+    onProgress?.({
+      percent: Math.round(((i + 0.5) / (totalChunks + 1)) * 100),
+      label: `Mengunggah bagian ${i + 1}/${totalChunks} ke server...`
+    });
+    const chunkRes = await requestWorkspace('upload_incoming_chunk', {
+      method: 'POST',
+      body: { uploadId, chunkIndex: i, totalChunks, chunkData },
+      timeoutMs: 35000
+    });
+    if (!chunkRes.ok) {
+      return { ok: false, error: chunkRes.error || `Gagal mengunggah bagian ${i + 1}/${totalChunks}.` };
+    }
+  }
+  onProgress?.({ percent: 90, label: 'Menggabungkan berkas & mengirim ke Google Drive...' });
+  return { ok: true, directFileBase64: '', uploadId, totalChunks };
+}
+
+export async function recordIncomingCloud(payload = {}, options = {}) {
+  const onProgress = typeof options?.onProgress === 'function' ? options.onProgress : null;
+  const rawB64 = String(payload.fileBase64 || '').trim();
+  if (rawB64.length > INCOMING_DIRECT_B64_LIMIT) {
+    const chunked = await uploadIncomingBase64InChunks(rawB64, onProgress);
+    if (chunked.ok === false) return chunked;
+    return requestWorkspace('record_incoming', {
+      method: 'POST',
+      body: {
+        entry: payload.entry,
+        uploadId: chunked.uploadId,
+        totalChunks: chunked.totalChunks
+      },
+      timeoutMs: 60000
+    });
+  }
   return requestWorkspace('record_incoming', { method: 'POST', body: payload, timeoutMs: 45000 });
 }
 
-export function fetchIncomingFileCloud(incomingId) {
-  return requestWorkspace('get_incoming_file', { method: 'GET', query: { id: incomingId }, timeoutMs: 25000 });
+export async function fetchIncomingFileCloud(incomingId) {
+  const firstRes = await requestWorkspace('get_incoming_file', {
+    method: 'GET',
+    query: { id: incomingId },
+    timeoutMs: 35000
+  });
+  if (!firstRes.ok || !firstRes.chunked || !firstRes.totalChunks) {
+    return firstRes;
+  }
+  const totalChunks = Number(firstRes.totalChunks) || 0;
+  const chunkSize = Number(firstRes.chunkSize) || INCOMING_CHUNK_B64_SIZE;
+  const pieces = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const cRes = await requestWorkspace('get_incoming_file', {
+      method: 'GET',
+      query: { id: incomingId, chunkIndex: i, chunkSize },
+      timeoutMs: 35000
+    });
+    if (!cRes.ok || typeof cRes.chunkData !== 'string') {
+      return { ok: false, error: cRes.error || `Gagal mengambil bagian berkas ${i + 1}/${totalChunks}.` };
+    }
+    pieces.push(cRes.chunkData);
+  }
+  return {
+    ...firstRes,
+    fileBase64: pieces.join('')
+  };
 }
 
-export function syncIncomingDriveCloud(incomingId, fileBase64 = '') {
+export async function syncIncomingDriveCloud(incomingId, fileBase64 = '', options = {}) {
+  const onProgress = typeof options?.onProgress === 'function' ? options.onProgress : null;
+  const rawB64 = String(fileBase64 || '').trim();
+  if (rawB64.length > INCOMING_DIRECT_B64_LIMIT) {
+    // Cek dulu apakah server cloud sudah menyimpan salinannya (hemat bandwidth)
+    const directRes = await requestWorkspace('sync_incoming_drive', {
+      method: 'POST',
+      body: { incomingId },
+      timeoutMs: 50000
+    });
+    if (directRes.ok || directRes.status !== 404) {
+      return directRes;
+    }
+    const chunked = await uploadIncomingBase64InChunks(rawB64, onProgress);
+    if (chunked.ok === false) return chunked;
+    return requestWorkspace('sync_incoming_drive', {
+      method: 'POST',
+      body: { incomingId, uploadId: chunked.uploadId, totalChunks: chunked.totalChunks },
+      timeoutMs: 60000
+    });
+  }
   return requestWorkspace('sync_incoming_drive', {
     method: 'POST',
-    body: { incomingId, ...(fileBase64 ? { fileBase64 } : {}) },
-    timeoutMs: 40000
+    body: { incomingId, ...(rawB64 ? { fileBase64: rawB64 } : {}) },
+    timeoutMs: 45000
   });
 }
 

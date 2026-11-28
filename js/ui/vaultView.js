@@ -17,6 +17,7 @@ import {
 } from '../letters/schoolProfile.js';
 import { extractDocumentMetadata, buildDocumentDownloadFilename } from '../letters/smartNaming.js';
 import { buildMetaAutoScanBarHtml, wireMetaAutoScanBar } from './vaultSaveHelper.js';
+import { buildDocModelFromSmartPagesData } from './smartWordCanvas.js';
 
 let currentSearchQuery = '';
 let currentCategoryFilter = 'all';
@@ -623,6 +624,7 @@ function buildVaultCardsHtml(allLetters) {
                   <td data-label="Tindakan" class="td-actions-cell" style="text-align: right;">
                     <div class="table-action-group">
                       <button class="btn btn-sm btn-primary btn-load-letter" data-id="${letter.id}">${uiIcon('docClean', 13)}<span>Buka di Word</span></button>
+                      <button class="btn btn-sm btn-secondary btn-vault-mail-merge" data-id="${letter.id}" title="Jadikan template Mail Merge massal Excel">${uiIcon('spreadsheet', 13)}<span>Merge</span></button>
                       <button class="btn btn-sm btn-secondary btn-download-vault-letter" data-id="${letter.id}">${V_SVG_DL_13}<span>.docx</span></button>
                       <button class="btn btn-sm btn-secondary btn-square-sm btn-rename-vault-letter" data-id="${letter.id}" title="Rapikan / Ubah Nama Dokumen (Format Sistem / AI)">${uiIcon('edit', 13)}</button>
                       <button class="btn btn-sm btn-secondary btn-vault-history" data-id="${letter.id}" title="Lihat &amp; Pulihkan Riwayat Versi">${uiIcon('history', 13)}<span>${Array.isArray(letter.versionHistory) ? letter.versionHistory.length : 1}</span></button>
@@ -694,9 +696,13 @@ function buildVaultCardsHtml(allLetters) {
             </div>
 
             <div style="padding-top: 6px; border-top: 1px solid #f1f5f9; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-              <button class="btn btn-sm btn-primary btn-load-letter" data-id="${letter.id}" style="flex: 1; min-width: 110px; height: 34px; font-weight: 600; border-radius: 8px;">
+              <button class="btn btn-sm btn-primary btn-load-letter" data-id="${letter.id}" style="flex: 1; min-width: 105px; height: 34px; font-weight: 600; border-radius: 8px;">
                 ${uiIcon('docClean', 13)}
                 <span>Buka di Word</span>
+              </button>
+              <button class="btn btn-sm btn-secondary btn-vault-mail-merge" data-id="${letter.id}" title="Gunakan surat rapi ini sebagai template Mail Merge massal" style="height: 34px; padding: 0 10px; border-radius: 8px; font-weight: 600;">
+                ${uiIcon('spreadsheet', 13)}
+                <span>Mail Merge</span>
               </button>
               <button class="btn btn-sm btn-secondary btn-download-vault-letter" data-id="${letter.id}" title="Unduh berkas .docx" style="height: 34px; padding: 0 10px; border-radius: 8px; font-weight: 600;">
                 ${V_SVG_DL_13}
@@ -937,60 +943,90 @@ function bindVaultCardActions(container) {
     };
   });
 
-function promptUnitChoiceForVaultLetter(letter, container, onPicked) {
-  if (selectedVaultTargetMode === 'smp' || selectedVaultTargetMode === 'smk') {
-    onPicked(selectedVaultTargetMode);
-    return;
-  }
-
-  const activeUnit = store.getActiveUnitId();
+function promptOpenVaultChoiceModal(letter, container, onPicked) {
+  const activeUnit = (selectedVaultTargetMode === 'smp' || selectedVaultTargetMode === 'smk')
+    ? selectedVaultTargetMode
+    : store.getActiveUnitId();
   container.querySelector('#vault-unit-choice-modal')?.remove();
   const overlay = document.createElement('div');
   overlay.id = 'vault-unit-choice-modal';
   overlay.className = 'modal-overlay';
 
+  const hasSmartOrigin = Boolean(
+    letter?.preferSmartCanvas ||
+    (Array.isArray(letter?.smartPagesSnapshot?.pages) && letter.smartPagesSnapshot.pages.length > 0) ||
+    (letter?.document && store.isSmartTemplateDocument(letter.document))
+  );
+  let chosenUnit = normalizeUnitId(activeUnit);
   const units = [SCHOOL_UNITS.smp, SCHOOL_UNITS.smk];
+
   overlay.innerHTML = `
-    <div class="modal-card" style="max-width: 620px; width: 95%;">
+    <div class="modal-card" style="max-width: 650px; width: 95%;">
       <div class="modal-header">
-        <h3>${uiIcon('building', 17)}<span>Pilih Sekolah &amp; Pejabat Penanda Tangan</span></h3>
+        <h3>${uiIcon('docClean', 17)}<span>Buka &amp; Edit Dokumen Gudang</span></h3>
         <button type="button" class="btn btn-sm btn-secondary btn-square-sm" id="btn-close-vault-unit" aria-label="Tutup">${uiIcon('x', 15)}</button>
       </div>
-      <div class="modal-body" style="display: grid; gap: 12px;">
-        <div style="font-size: 13px; color: #334155;">
-          Dokumen <strong>${escapeHtml(letter?.title || 'Surat Gudang')}</strong> akan disesuaikan kop, kode nomor surat, serta nama Kepala Sekolah secara otomatis sesuai unit yang Anda pilih:
+      <div class="modal-body" style="display: grid; gap: 14px;">
+        <div style="font-size: 13px; color: #334155; line-height: 1.5;">
+          Dokumen <strong>${escapeHtml(letter?.title || 'Surat Gudang')}</strong> akan dibuka tanpa merusak format asli yang tersimpan (ukuran kertas, margin, tabel, &amp; gaya teks tetap terjaga).
         </div>
-        <div class="vault-unit-modal-grid">
-          ${units.map(u => {
-            const isActive = u.unitId === activeUnit;
-            const accent = u.unitId === 'smp' ? '#1d4ed8' : '#15803d';
-            const bgTint = u.unitId === 'smp' ? '#eff6ff' : '#f0fdf4';
-            const borderTint = u.unitId === 'smp' ? '#bfdbfe' : '#bbf7d0';
-            return `
-              <button type="button" class="vault-unit-choice-card" data-pick-unit="${u.unitId}" style="border-color: ${borderTint};">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
-                  <span style="font-size:11px; font-weight:800; padding:2px 8px; border-radius:999px; background:${bgTint}; color:${accent}; border:1px solid ${borderTint};">
-                    ${u.unitShortBadge} &bull; ${u.schoolCode}
-                  </span>
-                  ${isActive ? `<span class="status-chip status-chip-green" style="font-size:10px;">Unit Aktif</span>` : ''}
-                </div>
-                <strong style="font-size:14px; color:#0f172a; display:block; margin-bottom:4px;">${escapeHtml(u.schoolName)}</strong>
-                <div style="font-size:12px; color:#475569; margin-bottom:8px; line-height:1.45;">
-                  <div>Kepsek: <strong style="color:#0f172a;">${escapeHtml(u.principalName)}</strong></div>
-                  <div>NPSN: ${escapeHtml(u.npsn)} &bull; Pola: ${escapeHtml(u.numberingPattern.replace('{urut}', '001').replace('{bulanRomawi}', 'XI').replace('{tahun}', '2026'))}</div>
-                </div>
-                <div style="font-size:12px; font-weight:700; color:${accent}; display:inline-flex; align-items:center; gap:5px;">
-                  ${uiIcon('docClean', 13)}
-                  <span>Buka &amp; Edit untuk ${u.unitShortBadge} →</span>
-                </div>
-              </button>
-            `;
-          }).join('')}
+
+        <div>
+          <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:7px;">1. Pilih Sekolah &amp; Pejabat Penanda Tangan:</div>
+          <div class="vault-unit-modal-grid">
+            ${units.map(u => {
+              const isSelected = u.unitId === chosenUnit;
+              const accent = u.unitId === 'smp' ? '#1d4ed8' : '#15803d';
+              const bgTint = u.unitId === 'smp' ? '#eff6ff' : '#f0fdf4';
+              const borderTint = isSelected ? accent : (u.unitId === 'smp' ? '#bfdbfe' : '#bbf7d0');
+              return `
+                <button type="button" class="vault-unit-choice-card ${isSelected ? 'is-selected-unit' : ''}" data-pick-unit="${u.unitId}" style="border-width:${isSelected ? '2px' : '1.5px'}; border-color:${borderTint}; background:${isSelected ? bgTint : '#ffffff'};">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px;">
+                    <span style="font-size:11px; font-weight:800; padding:2px 8px; border-radius:999px; background:${bgTint}; color:${accent}; border:1px solid ${borderTint};">
+                      ${u.unitShortBadge} &bull; ${u.schoolCode}
+                    </span>
+                    <span class="unit-selected-tag status-chip status-chip-green" style="font-size:10px;${isSelected ? '' : 'display:none;'}">Terpilih</span>
+                  </div>
+                  <strong style="font-size:13.5px; color:#0f172a; display:block; margin-bottom:3px;">${escapeHtml(u.schoolName)}</strong>
+                  <div style="font-size:11.8px; color:#475569; line-height:1.45;">
+                    <div>Kepsek: <strong style="color:#0f172a;">${escapeHtml(u.principalName)}</strong></div>
+                    <div>NPSN: ${escapeHtml(u.npsn)} &bull; Pola: ${escapeHtml(u.numberingPattern.replace('{urut}', '001').replace('{bulanRomawi}', 'XI').replace('{tahun}', '2026'))}</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:7px; font-size:12px; color:#475569; cursor:pointer; margin-top:8px;">
+            <input type="checkbox" id="chk-remember-vault-unit" ${selectedVaultTargetMode !== 'ask' ? 'checked' : ''} style="width:15px;height:15px;" />
+            <span>Ingat pilihan sekolah ini selama di halaman Gudang Surat</span>
+          </label>
         </div>
-        <label style="display:inline-flex; align-items:center; gap:7px; font-size:12px; color:#475569; cursor:pointer;">
-          <input type="checkbox" id="chk-remember-vault-unit" style="width:15px;height:15px;" />
-          <span>Ingat pilihan sekolah ini selama di halaman Gudang Surat</span>
-        </label>
+
+        <div style="border-top:1px dashed #cbd5e1; padding-top:12px;">
+          <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:7px;">2. Pilih Editor untuk Membuka Dokumen:</div>
+          <div class="vault-unit-modal-grid">
+            <button type="button" class="vault-unit-choice-card" data-pick-editor="canvas" style="border-color:${!hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+                <span class="status-chip status-chip-green" style="font-size:10.5px;">Halaman Kerja</span>
+                ${!hasSmartOrigin ? '<span class="status-chip status-chip-blue" style="font-size:10px;">Disarankan</span>' : ''}
+              </div>
+              <strong style="font-size:13.5px;color:#0f172a;display:block;margin-bottom:3px;">Buka di Halaman Kerja →</strong>
+              <div style="font-size:11.8px;color:#475569;line-height:1.45;">
+                Editor blok standar (judul, isi, tabel, TTD) &amp; mendukung mode berkas impor <code>.docx</code>.
+              </div>
+            </button>
+            <button type="button" class="vault-unit-choice-card" data-pick-editor="smart" style="border-color:${hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+                <span class="status-chip status-chip-blue" style="font-size:10.5px;">Word Pro</span>
+                ${hasSmartOrigin ? '<span class="status-chip status-chip-green" style="font-size:10px;">Disarankan</span>' : ''}
+              </div>
+              <strong style="font-size:13.5px;color:#0f172a;display:block;margin-bottom:3px;">Buka di Word Pro →</strong>
+              <div style="font-size:11.8px;color:#475569;line-height:1.45;">
+                Editor MS Word 1:1 bebas lintas halaman, ideal untuk SPPD, tabel merger &amp; tata letak kompleks.
+              </div>
+            </button>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="btn-cancel-vault-unit">Batal</button>
@@ -1005,31 +1041,68 @@ function promptUnitChoiceForVaultLetter(letter, container, onPicked) {
   overlay.addEventListener('click', (ev) => {
     if (ev.target === overlay) close();
   });
+
   overlay.querySelectorAll('[data-pick-unit]').forEach(cardBtn => {
     cardBtn.onclick = () => {
-      const pickedUnit = normalizeUnitId(cardBtn.dataset.pickUnit);
+      chosenUnit = normalizeUnitId(cardBtn.dataset.pickUnit);
+      overlay.querySelectorAll('[data-pick-unit]').forEach(other => {
+        const uId = other.dataset.pickUnit;
+        const selected = uId === chosenUnit;
+        const accent = uId === 'smp' ? '#1d4ed8' : '#15803d';
+        const bgTint = uId === 'smp' ? '#eff6ff' : '#f0fdf4';
+        const borderTint = selected ? accent : (uId === 'smp' ? '#bfdbfe' : '#bbf7d0');
+        other.style.borderWidth = selected ? '2px' : '1.5px';
+        other.style.borderColor = borderTint;
+        other.style.background = selected ? bgTint : '#ffffff';
+        const tag = other.querySelector('.unit-selected-tag');
+        if (tag) tag.style.display = selected ? '' : 'none';
+      });
+    };
+  });
+
+  overlay.querySelectorAll('[data-pick-editor]').forEach(edBtn => {
+    edBtn.onclick = () => {
+      const pickedEditor = edBtn.dataset.pickEditor === 'smart' ? 'smart' : 'canvas';
       const remember = Boolean(overlay.querySelector('#chk-remember-vault-unit')?.checked);
       if (remember) {
-        selectedVaultTargetMode = pickedUnit;
+        selectedVaultTargetMode = chosenUnit;
       }
       close();
-      onPicked(pickedUnit);
+      onPicked(chosenUnit, pickedEditor);
     };
   });
 }
 
-function openVaultLetterWithUnit(letter, container, targetUnitId) {
+function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor = 'auto') {
   const unitId = normalizeUnitId(targetUnitId);
   const unitInfo = SCHOOL_UNITS[unitId] || SCHOOL_UNITS.smk;
-  const isSmartTarget = Boolean(letter?.preferSmartCanvas || (letter?.document && store.isSmartTemplateDocument(letter.document)));
-  const success = store.loadLetterToCanvas(letter.id, { targetUnitId: unitId });
+  const hasSmartSnap = Boolean(Array.isArray(letter?.smartPagesSnapshot?.pages) && letter.smartPagesSnapshot.pages.length > 0);
+  const isSmartTarget = (targetEditor === 'smart' || targetEditor === 'canvas')
+    ? targetEditor === 'smart'
+    : Boolean(letter?.preferSmartCanvas || hasSmartSnap || (letter?.document && store.isSmartTemplateDocument(letter.document)));
+
+  let fallbackDocModel = null;
+  if (!isSmartTarget && !letter?.document && hasSmartSnap) {
+    fallbackDocModel = buildDocModelFromSmartPagesData({
+      pages: letter.smartPagesSnapshot.pages,
+      schoolProfile: unitInfo,
+      letterOptions: letter.smartPagesSnapshot.letterOptions || store.getLetterOptions(),
+      meta: { title: letter.title, nomorSurat: letter.nomorSurat }
+    });
+  }
+
+  const success = store.loadLetterToCanvas(letter.id, {
+    targetUnitId: unitId,
+    targetEditor: isSmartTarget ? 'smart' : 'canvas',
+    fallbackDocModel
+  });
   if (success) {
     if (isSmartTarget) {
       showToast(`✓ Dimuat ke Word Pro untuk ${unitInfo.unitLabel} (Kepsek: ${unitInfo.principalName})!`, 'success');
       const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
       if (smartTab) smartTab.click();
     } else {
-      showToast(`✓ Dimuat ke Lembar Kerja untuk ${unitInfo.unitLabel} (Kepsek: ${unitInfo.principalName})!`, 'success');
+      showToast(`✓ Dimuat ke Halaman Kerja untuk ${unitInfo.unitLabel} (Kepsek: ${unitInfo.principalName})!`, 'success');
       const canvasTab = document.querySelector('.nav-tab[data-tab="canvas"]');
       if (canvasTab) canvasTab.click();
     }
@@ -1038,15 +1111,32 @@ function openVaultLetterWithUnit(letter, container, targetUnitId) {
   }
 }
 
-  // 8. Buka di Word Canvas / Word Pro (Pilih SMP atau SMK & Kepsek otomatis terpilih)
+  // 8. Buka di Halaman Kerja / Word Pro (Pilih Unit SMP/SMK & Editor tujuan)
   container.querySelectorAll('.btn-load-letter').forEach(btn => {
     btn.onclick = () => {
       const id = btn.dataset.id;
       const letter = store.getLetterVault().find(l => l.id === id);
       if (!letter) return;
-      promptUnitChoiceForVaultLetter(letter, container, (pickedUnit) => {
-        openVaultLetterWithUnit(letter, container, pickedUnit);
+      promptOpenVaultChoiceModal(letter, container, (pickedUnit, pickedEditor) => {
+        openVaultLetterWithUnit(letter, container, pickedUnit, pickedEditor);
       });
+    };
+  });
+
+  // 8B. Jadikan Template Mail Merge Massal
+  container.querySelectorAll('.btn-vault-mail-merge').forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id;
+      const letter = store.getLetterVault().find(l => l.id === id);
+      if (!letter) return;
+      try {
+        const { importDocumentToMailMergeSession } = await import('./mailMergeView.js');
+        importDocumentToMailMergeSession({ sourceType: 'vault', vaultLetter: letter });
+        showToast(`✓ Template "${letter.title}" dikirim ke Mail Merge!`, 'success');
+        document.querySelector('.nav-tab[data-tab="mail-merge"]')?.click();
+      } catch (err) {
+        showToast(err.message || 'Gagal mengirim ke Mail Merge.', 'error');
+      }
     };
   });
 
@@ -1347,10 +1437,13 @@ async function processUploadedDocx(file, container) {
       uploadedDocx: uploadedPayload
     });
 
-    // Otomatis atur berkas aktif di Lembar Kerja Word
-    store.setActiveUploadedDocx(newEntry.uploadedDocx);
-
-    showToast(`Berkas "${file.name}" berhasil disimpan ke Gudang Surat & siap diedit!`, 'success');
+    // Otomatis muat berkas baru ini ke Lembar Kerja Word dan bersihkan state SPPD/dokumen sebelumnya
+    store.loadLetterToCanvas(newEntry.id, {
+      targetUnitId: newEntry.unitId || store.getActiveUnitId(),
+      targetEditor: 'canvas'
+    });
+    const refreshedVault = store.getLetterVault();
+    selectedIds = [newEntry.id];
     renderVaultView(container);
 
     // Tanya pengguna apakah ingin langsung membukanya di Word

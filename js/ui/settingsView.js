@@ -5,7 +5,15 @@
  */
 
 import { store, isUsingBuiltinSystemKey, getBuiltinSystemKey } from '../state.js';
-import { executeAiRequest, detectActiveGeminiModel, detectActiveGroqModel, LATEST_GEMINI_DEFAULT_MODEL, LATEST_GROQ_DEFAULT_MODEL } from '../ai/client.js';
+import {
+  executeAiRequest,
+  detectActiveGeminiModel,
+  detectActiveGroqModel,
+  detectActiveOpenAiModel,
+  LATEST_GEMINI_DEFAULT_MODEL,
+  LATEST_GROQ_DEFAULT_MODEL,
+  LATEST_OPENAI_DEFAULT_MODEL
+} from '../ai/client.js';
 import { canManageApiVault } from '../auth/permissions.js';
 import { showToast } from './notification.js';
 import { uiIcon } from './icons.js';
@@ -57,10 +65,11 @@ function renderProviderBrand(provider) {
     };
   }
   return {
-    name: 'OpenAI / Custom',
+    name: 'ChatGPT / OpenAI',
     logoHtml: `
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#156c3b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#10a37f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2a4.5 4.5 0 0 1 4.2 6.1l3.1 1.8a4.5 4.5 0 0 1-1.6 8.4l-.6.1a4.5 4.5 0 0 1-8.2 1.2l-.6.1a4.5 4.5 0 0 1-4.8-5.9l-.6-.3A4.5 4.5 0 0 1 5.6 5l.6-.1A4.5 4.5 0 0 1 12 2Z"/>
+        <circle cx="12" cy="12" r="2.3" fill="#10a37f"/>
       </svg>
     `,
     bg: '#ecfdf5'
@@ -238,7 +247,7 @@ export function renderSettingsView(container) {
                   <option value="groq">Groq (GPT-OSS 120B - Ultra Cepat)</option>
                   <option value="deepseek">DeepSeek (DeepSeek V3 / R1)</option>
                   <option value="qwen">Qwen / Alibaba (via OpenRouter)</option>
-                  <option value="openai">OpenAI / Custom Compatible</option>
+                  <option value="openai">ChatGPT / OpenAI (GPT-4o Mini / GPT-4.1 / GPT-5)</option>
                 </select>
               </div>
 
@@ -325,10 +334,10 @@ function bindSettingsEvents(container) {
       hint: 'Model rekomendasi: qwen/qwen-2.5-72b-instruct'
     },
     openai: {
-      label: 'OpenAI GPT-4o Mini',
-      model: 'gpt-4o-mini',
+      label: 'ChatGPT - OpenAI GPT-4o Mini',
+      model: LATEST_OPENAI_DEFAULT_MODEL,
       baseUrl: 'https://api.openai.com/v1',
-      hint: 'Dapat digunakan untuk OpenAI asli atau server lokal seperti Ollama/LMStudio'
+      hint: 'Model ChatGPT OpenAI: gpt-4o-mini, gpt-4.1-mini, gpt-4o, gpt-5-nano (atau Custom/Ollama)'
     }
   };
 
@@ -501,7 +510,7 @@ function bindSettingsEvents(container) {
           }
         }
 
-        // Untuk Groq: Otomatis deteksi model aktif terlebih dahulu
+        // Untuk Groq / OpenAI: Otomatis deteksi model aktif terlebih dahulu
         if (entry.provider === 'groq' && entry.apiKey) {
           const detected = await detectActiveGroqModel(entry.apiKey, entry.baseUrl);
           if (detected) {
@@ -511,6 +520,12 @@ function bindSettingsEvents(container) {
               model: detected,
               label: `Groq (${detected.split('/')[1] || detected})`
             });
+          }
+        } else if (entry.provider === 'openai' && entry.apiKey && (entry.baseUrl || '').includes('openai.com')) {
+          const detected = await detectActiveOpenAiModel(entry.apiKey, entry.baseUrl);
+          if (detected) {
+            activeModelLabel = detected;
+            entry.model = entry.model || detected;
           }
         }
 

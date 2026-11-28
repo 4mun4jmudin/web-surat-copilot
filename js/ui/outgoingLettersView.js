@@ -21,8 +21,14 @@ import {
   registerVerificationInCloud,
   updateCloudVerificationStatus
 } from '../letters/verification.js';
-import { openPrintSignatureChoiceModal, buildPrintQrBoxHtml, runSafeWindowPrint } from './printChoiceModal.js';
-import { docModelToSmartPages, escapeHtmlText } from './smartWordCanvas.js';
+import {
+  openPrintSignatureChoiceModal,
+  createSahkanProgressController,
+  buildPrintQrBoxHtml,
+  runSafeWindowPrint,
+  normalizeMarginToCm
+} from './printChoiceModal.js';
+import { docModelToSmartPages, buildDocModelFromSmartPagesData, escapeHtmlText } from './smartWordCanvas.js';
 import { DEFAULT_KOP_DATA_URL } from '../letters/defaultKop.js';
 import {
   computePrintableDimsMm,
@@ -64,11 +70,27 @@ import { uiIcon } from './icons.js';
 
 let outgoingSearchQuery = '';
 let outgoingTypeFilter = 'all';
+let outgoingUnitFilter = 'all';
 let outgoingMonthFilter = 'all';
 let outgoingYearFilter = 'all';
 let outgoingSortMode = 'seq_desc';
 let showDeleteActions = false;
 let activeAltDHandler = null;
+
+function resolveOutgoingUnitId(item = {}) {
+  if (!item || typeof item !== 'object') return 'smk';
+  const raw = String(
+    item.unitId ||
+    item.targetUnitId ||
+    item.documentSnapshot?.targetUnitId ||
+    item.verificationDetails?.unitId ||
+    ''
+  ).toLowerCase();
+  if (raw === 'smp' || raw === 'smk') return raw;
+  const hay = `${item.nomorSurat || ''} ${item.schoolName || ''} ${item.title || ''} ${item.signerName || ''}`;
+  if (/SMPITA|SMP\s*IT|421\.2|Yangyang\s*Budiman|20279898/i.test(hay)) return 'smp';
+  return 'smk';
+}
 
 function escapeHtml(str) {
   const div = document.createElement('div');
@@ -138,6 +160,9 @@ function getFilteredAndSortedOutgoing() {
 
   let filtered = periodFiltered.filter(item => {
     if (outgoingTypeFilter !== 'all' && (item.typeCode || '').toUpperCase() !== outgoingTypeFilter) {
+      return false;
+    }
+    if (outgoingUnitFilter !== 'all' && resolveOutgoingUnitId(item) !== outgoingUnitFilter) {
       return false;
     }
     if (!q) return true;
@@ -289,6 +314,14 @@ export function renderOutgoingLettersView(container) {
             <input type="text" id="input-outgoing-search" class="icon-input-control"
               value="${escapeHtml(outgoingSearchQuery)}"
               placeholder="Cari atas nama seseorang, judul surat, nomor surat, atau perihal (mendukung typo)...">
+          </div>
+          <div class="icon-input-wrap" style="width: 175px;">
+            <span class="icon-input-leading">${uiIcon('building', 14)}</span>
+            <select id="select-outgoing-unit" class="icon-input-control" style="cursor: pointer;" title="Filter Sekolah (SMP / SMK)">
+              <option value="all" ${outgoingUnitFilter === 'all' ? 'selected' : ''}>Semua Unit (SMP+SMK)</option>
+              <option value="smk" ${outgoingUnitFilter === 'smk' ? 'selected' : ''}>SMK IT Al-Hawari</option>
+              <option value="smp" ${outgoingUnitFilter === 'smp' ? 'selected' : ''}>SMP IT Al-Hawari</option>
+            </select>
           </div>
           <div class="icon-input-wrap" style="width: 205px;">
             <span class="icon-input-leading">${OUT_SVG_LAYERS}</span>
@@ -483,9 +516,8 @@ function updateOutgoingListInPlace(container) {
                 : item.signerRole === 'kepsek_dan_tu'
                 ? 'a.n. Kepsek & TU'
                 : 'a.n. Kepala Sekolah';
-              const unitLabel = item.unitId
-                ? String(item.unitId).toUpperCase()
-                : (/SMPITA/i.test(item.nomorSurat || '') ? 'SMP' : (/SMKITA/i.test(item.nomorSurat || '') ? 'SMK' : ''));
+              const resolvedUnit = resolveOutgoingUnitId(item);
+              const unitLabel = resolvedUnit.toUpperCase();
               const statusChipHtml = isRevoked
                 ? `<span class="status-chip" style="background:#fee2e2;color:#b91c1c;font-size:10px;padding:2px 7px;">${uiIcon('ban', 11)}<span>Dicabut</span></span>`
                 : isPendingAcc
@@ -514,7 +546,7 @@ function updateOutgoingListInPlace(container) {
                     <span>#${String(item.sequenceNumber || 0).padStart(3, '0')}</span>
                     <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
                       <span class="status-chip status-chip-blue" style="font-size: 10px; padding: 1px 6px;">${escapeHtml(item.typeCode || 'DINAS')}</span>
-                      ${unitLabel ? `<span class="status-chip status-chip-green" style="font-size: 10px; padding: 1px 6px;">${escapeHtml(unitLabel)}</span>` : ''}
+                      <span class="status-chip ${unitLabel === 'SMP' ? 'status-chip-blue' : 'status-chip-green'}" style="font-size: 10px; padding: 1px 6px;">${escapeHtml(unitLabel)}</span>
                     </div>
                   </div>
                 </td>
@@ -574,6 +606,7 @@ function updateOutgoingListInPlace(container) {
 
 function bindOutgoingEvents(container) {
   const searchInput = container.querySelector('#input-outgoing-search');
+  const unitSelect = container.querySelector('#select-outgoing-unit');
   const typeSelect = container.querySelector('#select-outgoing-type');
   const monthSelect = container.querySelector('#select-outgoing-month');
   const yearSelect = container.querySelector('#select-outgoing-year');
@@ -585,6 +618,13 @@ function bindOutgoingEvents(container) {
   if (searchInput) {
     searchInput.addEventListener('input', () => {
       outgoingSearchQuery = searchInput.value;
+      updateOutgoingListInPlace(container);
+    });
+  }
+
+  if (unitSelect) {
+    unitSelect.addEventListener('change', () => {
+      outgoingUnitFilter = unitSelect.value;
       updateOutgoingListInPlace(container);
     });
   }
@@ -822,7 +862,7 @@ function bindOutgoingRowActions(container) {
       if (btnModalClone) {
         btnModalClone.onclick = () => {
           modal.classList.add('hidden');
-          cloneOutgoingItem(item);
+          openOutgoingCloneChoiceModal(item, container);
         };
       }
     });
@@ -852,7 +892,7 @@ function bindOutgoingRowActions(container) {
   container.querySelectorAll('.btn-out-clone').forEach(btn => {
     btn.addEventListener('click', () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
-      if (item) cloneOutgoingItem(item);
+      if (item) openOutgoingCloneChoiceModal(item, container);
     });
   });
 }
@@ -866,6 +906,18 @@ async function authorizeExistingOutgoingItem(item, signerRole = 'kepala_sekolah'
     return item;
   }
 
+  const progress = createSahkanProgressController({
+    title: 'Memproses Pengesahan Surat Keluar',
+    subtitle: `Surat #${String(item.sequenceNumber || '').padStart(3, '0')} (${item.nomorSurat || '-'})`,
+    steps: [
+      'Validasi data surat & otorisasi',
+      'Membangun Barcode QR unik',
+      'Mendaftarkan status SAH ke server cloud',
+      'Memperbarui arsip Surat Keluar'
+    ]
+  });
+
+  progress.update(18, 'Menyiapkan payload pengesahan resmi...', 0);
   const payload = buildVerificationPayload({
     entry: {
       ...item,
@@ -876,10 +928,12 @@ async function authorizeExistingOutgoingItem(item, signerRole = 'kepala_sekolah'
     school,
     signerRole
   });
+  progress.update(45, 'Menerbitkan Barcode QR verifikasi...', 1);
   const qrDataUrl = item.qrDataUrl && item.verificationId === payload.verificationId
     ? item.qrDataUrl
     : generateQrPngDataUrl(payload.verificationUrl);
 
+  progress.update(72, 'Mendaftarkan pengesahan ke server cloud...', 2);
   if (getStoredAuthToken()) {
     const res = await authorizeOutgoingCloud({
       outgoingId: item.id,
@@ -888,11 +942,13 @@ async function authorizeExistingOutgoingItem(item, signerRole = 'kepala_sekolah'
       qrDataUrl
     });
     if (res.forbidden) {
+      await progress.fail(res.error || 'Pengesahan ditolak oleh server.', 2);
       showToast(res.error || 'Pengesahan ditolak oleh server.', 'error');
       return item;
     }
     if (res.ok && res.item) {
       const updatedCloud = store.upsertOutgoingLetterFromCloud(res.item);
+      await progress.complete(`Surat #${String(item.sequenceNumber).padStart(3, '0')} resmi SAH & tersinkron!`);
       showToast(`✓ Surat #${String(item.sequenceNumber).padStart(3, '0')} disahkan & tersinkron ke cloud!`, 'success');
       return updatedCloud;
     }
@@ -927,8 +983,10 @@ async function authorizeExistingOutgoingItem(item, signerRole = 'kepala_sekolah'
   });
 
   if (cloudResult.ok) {
+    await progress.complete(`Surat #${String(item.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan QR!`);
     showToast(`✓ Surat #${String(item.sequenceNumber).padStart(3, '0')} disahkan & tersinkron ke cloud!`, 'success');
   } else {
+    await progress.fail(`Gagal menyinkronkan ke cloud (${cloudResult.error || 'offline'}). Disimpan lokal.`, 2);
     showToast(`Surat #${String(item.sequenceNumber).padStart(3, '0')} disahkan secara lokal (${cloudResult.error || 'offline'}). Klik Sinkron Cloud nanti.`, 'warning');
   }
   return updated || item;
@@ -949,15 +1007,22 @@ export function printOutgoingItem(item, { mode = 'manual' } = {}) {
 
   const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
   const doc = item.documentSnapshot || {};
+  const rawPrintMargins = doc?.pageSetup?.margins || doc?.letterData?.options?.margins || snapOpts.margins || doc?.customMargins || {};
+  const normalizedPrintMargins = {
+    top: normalizeMarginToCm(rawPrintMargins.top, 2.0),
+    bottom: normalizeMarginToCm(rawPrintMargins.bottom, 2.0),
+    left: normalizeMarginToCm(rawPrintMargins.left, 2.5),
+    right: normalizeMarginToCm(rawPrintMargins.right, 2.0)
+  };
   const cleanup = () => {
     document.body.classList.remove('printing-outgoing-item');
     sandbox.remove();
   };
 
   runSafeWindowPrint({
-    paperSize: doc.paperSize || snapOpts.paperSize,
-    orientation: doc.orientation || snapOpts.orientation,
-    margins: doc.customMargins || snapOpts.margins,
+    paperSize: doc.paperSize || doc?.pageSetup?.paperSize || snapOpts.paperSize,
+    orientation: doc.orientation || doc?.pageSetup?.orientation || snapOpts.orientation,
+    margins: normalizedPrintMargins,
     onAfterPrint: cleanup
   });
 }
@@ -967,6 +1032,13 @@ export function promptOutgoingActionWithChoice(item, actionType, container) {
   const isPendingAcc = item.verificationStatus === 'pending_acc' || item.accStatus === 'pending';
   const isRejectedAcc = item.verificationStatus === 'rejected';
   const isVerifiedSah = Boolean((item.verificationStatus === 'sah' || item.isVerifiedSah) && !isRevoked && item.qrDataUrl);
+
+  // Tombol Cetak tidak boleh memicu/menampilkan pengesahan:
+  // langsung tampilkan pratinjau cetak (tanpa barcode bila belum SAH; pakai QR bila sudah SAH).
+  if (actionType === 'print') {
+    printOutgoingItem(item, { mode: isVerifiedSah ? 'qr' : 'manual' });
+    return;
+  }
   const itemSchool = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
   const signerInfo = buildSignerSelectionInfo(itemSchool, item.signerRole || 'kepala_sekolah');
 
@@ -1431,12 +1503,92 @@ export async function downloadOutgoingItem(item, { mode = 'manual' } = {}) {
   showToast('Snapshot dokumen tidak tersedia untuk item ini.', 'warning');
 }
 
-function cloneOutgoingItem(item) {
-  if (store.cloneOutgoingToNewDraft(item.id)) {
-    showToast(`Isi surat "${item.title}" disalin menjadi draf baru dengan nomor urut berikutnya (arsip lama tetap terkunci).`, 'success');
-    const canvasTab = document.querySelector('.nav-tab[data-tab="canvas"]');
-    if (canvasTab) canvasTab.click();
+function cloneOutgoingItem(item, targetEditor = 'auto') {
+  const hasDoc = Boolean(item?.documentSnapshot?.blocks?.length);
+  const hasSnap = Boolean(Array.isArray(item?.smartPagesSnapshot?.pages) && item.smartPagesSnapshot.pages.length > 0);
+  const resolved = (targetEditor === 'canvas' || targetEditor === 'smart')
+    ? targetEditor
+    : ((item?.sourceMode === 'smart' || hasSnap) ? 'smart' : 'canvas');
+  let fallbackDocModel = null;
+  if (resolved === 'canvas' && !hasDoc && hasSnap) {
+    const school = store.getEffectiveSchoolForDocument(item) || store.getSchoolProfile();
+    fallbackDocModel = buildDocModelFromSmartPagesData({
+      pages: item.smartPagesSnapshot.pages,
+      schoolProfile: school,
+      letterOptions: item.smartPagesSnapshot.letterOptions || store.getLetterOptions(),
+      meta: { title: item.title, nomorSurat: item.nomorSurat }
+    });
   }
+  if (store.cloneOutgoingToNewDraft(item.id, { targetEditor: resolved, fallbackDocModel })) {
+    const editorLabel = resolved === 'smart' ? 'Word Pro' : 'Halaman Kerja';
+    showToast(`✓ Isi surat "${item.title}" disalin ke ${editorLabel} sebagai draf baru (arsip lama tetap terkunci).`, 'success');
+    const tabSelector = resolved === 'smart' ? '.nav-tab[data-tab="smart-canvas"]' : '.nav-tab[data-tab="canvas"]';
+    const targetTab = document.querySelector(tabSelector);
+    if (targetTab) targetTab.click();
+  } else {
+    showToast('Snapshot isi surat tidak tersedia untuk disalin.', 'warning');
+  }
+}
+
+function openOutgoingCloneChoiceModal(item, container) {
+  if (!item) return;
+  const host = container || document.body;
+  host.querySelector('#outgoing-clone-choice-modal')?.remove();
+
+  const hasSmartOrigin = item.sourceMode === 'smart' || (Array.isArray(item.smartPagesSnapshot?.pages) && item.smartPagesSnapshot.pages.length > 0);
+  const overlay = document.createElement('div');
+  overlay.id = 'outgoing-clone-choice-modal';
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-card" style="max-width: 560px; width: 94%;">
+      <div class="modal-header">
+        <h3 style="margin:0;display:inline-flex;align-items:center;gap:8px;">${uiIcon('copy', 17)}<span>Pilih Editor Tujuan Salin Surat Keluar</span></h3>
+        <button type="button" class="btn btn-sm btn-secondary btn-square-sm" id="btn-close-clone-choice" aria-label="Tutup">${uiIcon('x', 14)}</button>
+      </div>
+      <div class="modal-body" style="display: grid; gap: 12px;">
+        <div style="font-size: 12.8px; color: #334155; line-height: 1.5;">
+          Surat <strong>${escapeHtml(item.title || 'Surat Keluar')}</strong> (<span style="font-family:Consolas,monospace;">${escapeHtml(item.nomorSurat || '-')}</span>) akan disalin menjadi draf baru dengan nomor urut berikutnya tanpa mengubah arsip terkunci ini. Format &amp; ukuran kertas asli tetap dipertahankan.
+        </div>
+        <div class="vault-unit-modal-grid">
+          <button type="button" class="vault-unit-choice-card" data-clone-editor="canvas" style="border-color:${!hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+              <span class="status-chip status-chip-green" style="font-size:10.5px;">Halaman Kerja</span>
+              ${!hasSmartOrigin ? '<span class="status-chip status-chip-blue" style="font-size:10px;">Disarankan (Asal)</span>' : ''}
+            </div>
+            <strong style="font-size:14px;color:#0f172a;display:block;margin-bottom:4px;">Salin ke Halaman Kerja</strong>
+            <div style="font-size:12px;color:#475569;line-height:1.45;">
+              Edit per blok (judul, tabel, paragraf, TTD) serta mendukung dokumen impor <code>.docx</code>.
+            </div>
+          </button>
+          <button type="button" class="vault-unit-choice-card" data-clone-editor="smart" style="border-color:${hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+              <span class="status-chip status-chip-blue" style="font-size:10.5px;">Word Pro</span>
+              ${hasSmartOrigin ? '<span class="status-chip status-chip-green" style="font-size:10px;">Disarankan (Asal)</span>' : ''}
+            </div>
+            <strong style="font-size:14px;color:#0f172a;display:block;margin-bottom:4px;">Salin ke Word Pro</strong>
+            <div style="font-size:12px;color:#475569;line-height:1.45;">
+              Editor MS Word 1:1 lintas halaman dengan tata letak bebas &amp; tabel SPPD kompleks utuh.
+            </div>
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-cancel-clone-choice">Batal</button>
+      </div>
+    </div>
+  `;
+  host.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelector('#btn-close-clone-choice').onclick = close;
+  overlay.querySelector('#btn-cancel-clone-choice').onclick = close;
+  overlay.addEventListener('click', (ev) => { if (ev.target === overlay) close(); });
+  overlay.querySelectorAll('[data-clone-editor]').forEach(btn => {
+    btn.onclick = () => {
+      const targetEditor = btn.dataset.cloneEditor === 'smart' ? 'smart' : 'canvas';
+      close();
+      cloneOutgoingItem(item, targetEditor);
+    };
+  });
 }
 
 function syncSmartNomorInHtml(html = '', nomorSurat = '') {
@@ -1519,13 +1671,15 @@ function syncOutgoingPreviewContainer(modalBody, item) {
   const sheets = [...modalBody.querySelectorAll('.outgoing-sheet-zoom-slot')];
   if (sheets.length > 0) {
     const firstPaper = sheets[0].querySelector('.smart-paper-sheet');
-    const sheetWidthPx = firstPaper?.offsetWidth || 794;
+    const modalBodyRectW = modalBody.clientWidth || modalBody.getBoundingClientRect().width || 760;
+    const basePaperW = firstPaper?.offsetWidth && firstPaper.offsetWidth < 3000 ? firstPaper.offsetWidth : 794;
+    const sheetWidthPx = basePaperW;
     const modalCard = modalBody.closest('.modal-card');
     const rectW = modalBody.getBoundingClientRect ? modalBody.getBoundingClientRect().width : 0;
     const cardInnerW = modalCard?.clientWidth ? Math.max(260, modalCard.clientWidth - 48) : 0;
     const viewportW = typeof window !== 'undefined' ? Math.max(280, window.innerWidth - 72) : 760;
-    const measuredW = modalBody.clientWidth >= 320
-      ? modalBody.clientWidth
+    const measuredW = modalBodyRectW >= 320
+      ? modalBodyRectW
       : (rectW >= 320 ? rectW : (cardInnerW >= 320 ? cardInnerW : Math.min(880, viewportW)));
     const availW = Math.max(260, measuredW - 28);
     const scale = Math.min(1, Math.max(0.35, Number((availW / sheetWidthPx).toFixed(3))));
@@ -1533,8 +1687,8 @@ function syncOutgoingPreviewContainer(modalBody, item) {
     if (stack) stack.style.setProperty('--prev-scale', String(scale));
     sheets.forEach((slot) => {
       const paper = slot.querySelector('.smart-paper-sheet');
-      const pw = paper?.offsetWidth || sheetWidthPx;
-      const ph = paper?.offsetHeight || Math.round(pw * 1.414);
+      const pw = paper?.offsetWidth && paper.offsetWidth < 3000 ? paper.offsetWidth : sheetWidthPx;
+      const ph = paper?.offsetHeight && paper.offsetHeight < 3000 ? paper.offsetHeight : Math.round(pw * 1.414);
       slot.style.width = `${Math.round(pw * scale)}px`;
       slot.style.height = `${Math.round(ph * scale)}px`;
       if (paper) {
@@ -1556,14 +1710,20 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
 
   const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
   const defaultOpts = store.getLetterOptions();
-  const paperSize = String(doc?.paperSize || snapOpts.paperSize || defaultOpts.paperSize || 'a4').toLowerCase();
-  const orientation = String(doc?.orientation || snapOpts.orientation || defaultOpts.orientation || 'portrait').toLowerCase();
-  const margins = doc?.customMargins || snapOpts.margins || doc?.letterData?.options?.margins || defaultOpts.margins || { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 };
-  const fontFamily = snapOpts.fontFamily || defaultOpts.fontFamily || 'Times New Roman';
-  const fontSize = snapOpts.fontSize || defaultOpts.fontSize || '12';
-  const lineSpacing = snapOpts.lineSpacing || defaultOpts.lineSpacing || '1.15';
+  const paperSize = String(doc?.paperSize || doc?.pageSetup?.paperSize || snapOpts.paperSize || defaultOpts.paperSize || 'a4').toLowerCase();
+  const orientation = String(doc?.orientation || doc?.pageSetup?.orientation || snapOpts.orientation || defaultOpts.orientation || 'portrait').toLowerCase();
+  const rawMargins = doc?.pageSetup?.margins || doc?.letterData?.options?.margins || snapOpts.margins || doc?.customMargins || defaultOpts.margins || { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 };
+  const margins = {
+    top: normalizeMarginToCm(rawMargins.top, 2.0),
+    bottom: normalizeMarginToCm(rawMargins.bottom, 2.0),
+    left: normalizeMarginToCm(rawMargins.left, 2.5),
+    right: normalizeMarginToCm(rawMargins.right, 2.0)
+  };
+  const fontFamily = doc?.fontFamily || doc?.pageSetup?.fontFamily || doc?.letterData?.options?.fontFamily || snapOpts.fontFamily || defaultOpts.fontFamily || 'Times New Roman';
+  const fontSize = doc?.fontSize || doc?.pageSetup?.fontSize || doc?.letterData?.options?.fontSize || snapOpts.fontSize || defaultOpts.fontSize || '12';
+  const lineSpacing = doc?.lineSpacing || doc?.pageSetup?.lineSpacing || doc?.letterData?.options?.lineSpacing || snapOpts.lineSpacing || defaultOpts.lineSpacing || '1.15';
   const hasDocKop = Array.isArray(doc?.blocks) ? doc.blocks.some(b => b?.type === 'letterKop') : true;
-  const showKop = snapOpts.showKop !== undefined ? snapOpts.showKop !== false : hasDocKop;
+  const showKop = snapOpts.showKop !== undefined ? snapOpts.showKop !== false : (doc?.letterData?.options?.showKop !== undefined ? doc.letterData.options.showKop !== false : hasDocKop);
   const kopBlock = (doc?.blocks || []).find(b => b?.type === 'letterKop');
   const kopUrl = kopBlock?.image || doc?.letterData?.kopImage || school.kopImage || DEFAULT_KOP_DATA_URL;
   const dims = computePrintableDimsMm({ paperSize, orientation, margins });
