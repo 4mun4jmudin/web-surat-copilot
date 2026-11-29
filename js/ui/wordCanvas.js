@@ -479,6 +479,10 @@ export function renderWordCanvas(container) {
                   📊
                   <span>Mail Merge</span>
                 </button>
+                <button id="btn-word-simdik-picker" class="ribbon-tile is-compact-row" type="button" title="Cari &amp; isi otomatis data live Siswa / Guru dari database SIMDIK Sekolah">
+                  🎓
+                  <span>SIMDIK</span>
+                </button>
               </div>
               <div class="ribbon-row">
                 <button id="cmd-undo" class="ribbon-btn-icon-sq" type="button" title="Urungkan Perubahan (Ctrl+Z)">
@@ -1588,6 +1592,72 @@ function bindRibbonControls(container) {
     } catch (err) {
       showToast(err.message || 'Gagal mengirim ke Mail Merge.', 'error');
     }
+  });
+
+  container.querySelector('#btn-word-simdik-picker')?.addEventListener('click', async () => {
+    const {
+      openSimdikPickerModal,
+      buildSuratKeteranganDocFromSimdikStudent,
+      buildSuratTugasSppdFromSimdikTeachers
+    } = await import('./simdikPickerModal.js');
+    openSimdikPickerModal({
+      initialTab: 'students',
+      onApplyStudentLetter: (stu) => {
+        const { docModel, formPatch } = buildSuratKeteranganDocFromSimdikStudent(stu);
+        store.updateLetterForm(formPatch);
+        store.setState({ activeVaultId: null, activeUploadedDocx: null, document: docModel }, true);
+        showToast(`✓ Surat Keterangan Aktif untuk "${stu.name}" (${stu.schoolLevel}) siap di Lembar Kerja!`, 'success');
+      },
+      onInsertStudentBlock: (stu) => {
+        const curDoc = buildModelFromCanvas(container);
+        const blocks = [...(curDoc.blocks || [])];
+        const sigIdx = blocks.findIndex(b => b.type === 'letterSignature');
+        const idBlock = {
+          type: 'identityTable',
+          rows: [
+            { label: 'Nama Lengkap', value: stu.name || '-' },
+            { label: 'NIS / NISN', value: [stu.nis, stu.nisn].filter(Boolean).join(' / ') || '-' },
+            { label: 'Tempat, Tanggal Lahir', value: stu.ttl || '-' },
+            { label: 'Kelas / Jurusan', value: stu.kelasJurusan || stu.className || '-' },
+            ...(stu.parentName ? [{ label: 'Nama Orang Tua', value: stu.parentName }] : []),
+            ...(stu.address ? [{ label: 'Alamat', value: stu.address }] : [])
+          ]
+        };
+        if (sigIdx >= 0) blocks.splice(sigIdx, 0, idBlock);
+        else blocks.push(idBlock);
+        store.updateDocument({ ...curDoc, blocks }, true);
+        showToast(`✓ Biodata "${stu.name}" disisipkan ke dokumen.`, 'success');
+      },
+      onApplyTeacherSppd: async (teachers) => {
+        const { docModel, unitId, school } = buildSuratTugasSppdFromSimdikTeachers(teachers);
+        const { docModelToSmartPages } = await import('./smartWordCanvas.js');
+        const pages = docModelToSmartPages(docModel, school, store.getLetterOptions());
+        store.setState({
+          activeSmartVaultId: null,
+          document: docModel,
+          smartDocument: { pages, targetUnitId: unitId, schoolProfile: school, meta: { title: 'SURAT TUGAS & SPPD' } }
+        }, true);
+        document.querySelector('.nav-tab[data-tab="smart-canvas"]')?.click();
+        showToast(`✓ Surat Tugas & SPPD untuk ${teachers.length} guru dibuka di Word Pro!`, 'success');
+      },
+      onInsertTeacherBlock: (teacher) => {
+        const curDoc = buildModelFromCanvas(container);
+        const blocks = [...(curDoc.blocks || [])];
+        const sigIdx = blocks.findIndex(b => b.type === 'letterSignature');
+        const tBlock = {
+          type: 'identityTable',
+          rows: [
+            { label: 'Nama Lengkap', value: teacher.name || '-' },
+            { label: 'NIP', value: teacher.nip || '-' },
+            { label: 'Jabatan', value: teacher.jabatan || 'Guru' }
+          ]
+        };
+        if (sigIdx >= 0) blocks.splice(sigIdx, 0, tBlock);
+        else blocks.push(tBlock);
+        store.updateDocument({ ...curDoc, blocks }, true);
+        showToast(`✓ Data guru "${teacher.name}" disisipkan ke dokumen.`, 'success');
+      }
+    });
   });
 
   // Gudang & Arsip Surat: Buka & Unggah Berkas .docx Luar

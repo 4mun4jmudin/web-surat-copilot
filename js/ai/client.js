@@ -34,6 +34,7 @@ import {
   adaptTextForSchoolUnit
 } from '../letters/schoolProfile.js';
 import { applyStaffMatchesToAiResult } from '../letters/staffDirectory.js';
+import { fetchSimdikStudentsCloud, getStoredAuthToken } from '../sync/workspaceClient.js';
 import { shouldAllowLayoutRestructure } from './surgicalEdit.js';
 import {
   extractPageSetupFromAiPayload,
@@ -42,7 +43,65 @@ import {
   ptToTwips
 } from '../letters/wordFormat.js';
 
-// Proxy default Cloudflare Functions (produksi)
+async function buildSimdikStudentPromptSupplement(userMessage = '') {
+  if (typeof window === 'undefined' || !getStoredAuthToken()) return { text: '', detectedUnit: '' };
+  const raw = String(userMessage || '').trim();
+  if (!raw || raw.length < 4) return { text: '', detectedUnit: '' };
+
+  const nisMatch = raw.match(/\b(\d{8,12})\b/);
+  const hasStudentCue = /\b(siswa|siswi|murid|peserta\s+didik|anak|keterangan|aktif|panggilan|ortu|orang\s+tua|wali|pindah|mutasi|dispensasi|beasiswa|kelakuan\s+baik|skkb|nis|nisn|atas\s+nama|a\.n\.?)\b/i.test(raw);
+  if (!nisMatch && !hasStudentCue) return { text: '', detectedUnit: '' };
+
+  const stop = new Set([
+    'buat', 'buatkan', 'bikinkan', 'tolong', 'surat', 'keterangan', 'siswa', 'siswi', 'murid',
+    'aktif', 'untuk', 'atas', 'nama', 'panggilan', 'orang', 'tua', 'ortu', 'wali', 'pindah',
+    'sekolah', 'mutasi', 'dispensasi', 'kelas', 'jurusan', 'smk', 'smp', 'al', 'hawari',
+    'yang', 'bernama', 'dengan', 'nis', 'nisn', 'beasiswa', 'lomba', 'resmi', 'hari', 'ini'
+  ]);
+
+  let candidates = [];
+  if (nisMatch) {
+    candidates.push(nisMatch[1]);
+  } else {
+    const afterCue = raw.match(/(?:untuk|atas\s+nama|a\.n\.?|siswa|siswi|bernama)\s+([A-Za-zÀ-ÖØ-öø-ÿ'.\-]{3,}(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ'.\-]{2,})?)/i);
+    if (afterCue?.[1]) {
+      const cleanedPhrase = afterCue[1]
+        .split(/\s+/)
+        .filter(w => !stop.has(w.toLowerCase()))
+        .slice(0, 2)
+        .join(' ')
+        .trim();
+      if (cleanedPhrase.length >= 3) candidates.push(cleanedPhrase);
+    }
+    if (candidates.length === 0) {
+      const words = raw
+        .replace(/[^A-Za-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(w => w.length >= 4 && !stop.has(w.toLowerCase()));
+      if (words.length > 0) candidates.push(words[0]);
+    }
+  }
+
+  if (candidates.length === 0) return { text: '', detectedUnit: '' };
+
+  try {
+    const res = await fetchSimdikStudentsCloud({ q: candidates[0], activeOnly: 'false', limit: 6 });
+    if (!res?.ok || !Array.isArray(res.students) || res.students.length === 0) {
+      return { text: '', detectedUnit: '' };
+    }
+    const items = res.students.slice(0, 5);
+    const lines = items.map((s, idx) =>
+      `${idx + 1}. Nama: "${s.name}" | NIS: ${s.nis || '-'} | NISN: ${s.nisn || '-'} | Kelas/Jurusan: ${s.kelasJurusan || s.className || '-'} | Jenjang: ${s.schoolLevel || '-'} | TTL: ${s.ttl || '-'} | JK: ${s.gender || '-'} | Ortu: ${s.parentName || '-'} | Alamat: ${s.address || '-'} | TA: ${s.academicYear || '-'} | Status: ${s.isActive ? 'Aktif' : 'Non-Aktif/Alumni'}`
+    );
+    const detectedUnit = items.length === 1 ? (items[0].unitId || '') : '';
+    return {
+      detectedUnit,
+      text: `\n\nDATA SISWA TERVERIFIKASI DARI DATABASE LIVE SIMDIK SEKOLAH (Gunakan biodata resmi ini secara persis tanpa mengarang angka NIS/kelas):\n${lines.join('\n')}`
+    };
+  } catch {
+    return { text: '', detectedUnit: '' };
+  }
+}
 const DEFAULT_PROXY_ENDPOINT = '/api/ai';
 
 // Daftar prioritas model Google Gemini yang stabil (GA) pada Free Tier (Sesuai AI Studio Rate Limits)
@@ -899,8 +958,10 @@ export async function callAiChatTurn({
     : null;
   const recentHistoryText = (conversationHistory || []).slice(-3).map(m => m?.text || '').join(' ');
   const detectedFromHistory = detectTargetUnitFromText(recentHistoryText, null);
+  const simdikSupplement = await buildSimdikStudentPromptSupplement(userMessage);
   const resolvedUnitId = explicitUnit
     || detectedFromPrompt
+    || simdikSupplement.detectedUnit
     || detectedFromOpenDoc
     || detectedFromHistory
     || baseSchool?.unitId
@@ -933,7 +994,7 @@ export async function callAiChatTurn({
     allowLayoutRestructure: allowRestructure,
     attachmentsMeta,
     executionMode
-  });
+  }) + (simdikSupplement.text || '');
 
   const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const historySlice = buildConversationHistoryForAi(conversationHistory, 8);

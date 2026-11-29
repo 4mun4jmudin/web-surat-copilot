@@ -2334,6 +2334,10 @@ export function renderSmartWordCanvas(container) {
                   📊
                   <span>Merge</span>
                 </button>
+                <button class="ribbon-tile is-compact-row" id="smart-btn-simdik-picker" title="Cari &amp; isi otomatis data live Siswa / Guru dari database SIMDIK Sekolah">
+                  🎓
+                  <span>SIMDIK</span>
+                </button>
               </div>
             </div>
             <button class="ribbon-tile is-hero ${copilotVisible ? 'active' : ''}" id="smart-btn-toggle-copilot" title="Tampilkan / Sembunyikan AI Copilot">
@@ -6306,6 +6310,68 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
     } catch (err) {
       showToast(err.message || 'Gagal mengirim ke Mail Merge.', 'error');
     }
+  });
+
+  container.querySelector('#smart-btn-simdik-picker')?.addEventListener('click', async () => {
+    const {
+      openSimdikPickerModal,
+      buildSuratKeteranganDocFromSimdikStudent,
+      buildSuratTugasSppdFromSimdikTeachers
+    } = await import('./simdikPickerModal.js');
+    const escTxt = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    openSimdikPickerModal({
+      initialTab: 'students',
+      onApplyStudentLetter: (stu) => {
+        const { docModel, unitId, school } = buildSuratKeteranganDocFromSimdikStudent(stu);
+        const pages = docModelToSmartPages(docModel, school, store.getLetterOptions());
+        store.setState({
+          activeSmartVaultId: null,
+          document: docModel,
+          smartDocument: { pages, targetUnitId: unitId, schoolProfile: school, meta: { title: docModel.meta?.title || 'Surat Keterangan Siswa Aktif' } }
+        }, true);
+        showToast(`✓ Surat Keterangan Siswa Aktif untuk "${stu.name}" (${stu.schoolLevel}) siap di Word Pro!`, 'success');
+      },
+      onInsertStudentBlock: (stu) => {
+        const targetPage = pagesStack.querySelector('.smart-editable-page:focus') || pagesStack.querySelector('.smart-editable-page');
+        if (!targetPage) return;
+        const rows = [
+          ['Nama Lengkap', stu.name || '-'],
+          ['NIS / NISN', [stu.nis, stu.nisn].filter(Boolean).join(' / ') || '-'],
+          ['Tempat, Tanggal Lahir', stu.ttl || '-'],
+          ['Kelas / Jurusan', stu.kelasJurusan || stu.className || '-'],
+          ...(stu.parentName ? [['Nama Orang Tua', stu.parentName]] : []),
+          ...(stu.address ? [['Alamat', stu.address]] : [])
+        ];
+        const htmlTable = `<table class="smart-identity-table" style="width:100%;border-collapse:collapse;border:none;margin:6pt 0 8pt 18pt;font-family:'Times New Roman',serif;font-size:12pt;"><tbody>${rows.map(([k, v]) => `<tr><td style="width:165px;border:none;padding:1.5pt 4pt 1.5pt 0;vertical-align:top;">${escTxt(k)}</td><td style="width:14px;border:none;padding:1.5pt 4pt;vertical-align:top;">:</td><td style="border:none;padding:1.5pt 0;vertical-align:top;"><strong>${k === 'Nama Lengkap' ? escTxt(v) : ''}</strong>${k === 'Nama Lengkap' ? '' : escTxt(v)}</td></tr>`).join('')}</tbody></table>`;
+        targetPage.insertAdjacentHTML('beforeend', htmlTable);
+        targetPage.dispatchEvent(new Event('input', { bubbles: true }));
+        showToast(`✓ Biodata "${stu.name}" disisipkan ke kertas Word Pro.`, 'success');
+      },
+      onApplyTeacherSppd: (teachers) => {
+        const { docModel, unitId, school } = buildSuratTugasSppdFromSimdikTeachers(teachers);
+        const pages = docModelToSmartPages(docModel, school, store.getLetterOptions());
+        store.setState({
+          activeSmartVaultId: null,
+          document: docModel,
+          smartDocument: { pages, targetUnitId: unitId, schoolProfile: school, meta: { title: 'SURAT TUGAS & SPPD' } }
+        }, true);
+        showToast(`✓ Surat Tugas & SPPD 3 halaman untuk ${teachers.length} guru siap di Word Pro!`, 'success');
+      },
+      onInsertTeacherBlock: (teacher) => {
+        const targetPage = pagesStack.querySelector('.smart-editable-page:focus') || pagesStack.querySelector('.smart-editable-page');
+        if (!targetPage) return;
+        const rows = [
+          ['Nama Lengkap', teacher.name || '-'],
+          ['NIP', teacher.nip || '-'],
+          ['Jabatan', teacher.jabatan || 'Guru']
+        ];
+        const htmlTable = `<table class="smart-identity-table" style="width:100%;border-collapse:collapse;border:none;margin:6pt 0 8pt 18pt;font-family:'Times New Roman',serif;font-size:12pt;"><tbody>${rows.map(([k, v]) => `<tr><td style="width:165px;border:none;padding:1.5pt 4pt 1.5pt 0;vertical-align:top;">${escTxt(k)}</td><td style="width:14px;border:none;padding:1.5pt 4pt;vertical-align:top;">:</td><td style="border:none;padding:1.5pt 0;vertical-align:top;">${escTxt(v)}</td></tr>`).join('')}</tbody></table>`;
+        targetPage.insertAdjacentHTML('beforeend', htmlTable);
+        targetPage.dispatchEvent(new Event('input', { bubbles: true }));
+        showToast(`✓ Data guru "${teacher.name}" disisipkan ke kertas Word Pro.`, 'success');
+      }
+    });
   });
 
   // =========================================================================

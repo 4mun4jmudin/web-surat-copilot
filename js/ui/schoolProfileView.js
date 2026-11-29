@@ -10,6 +10,7 @@ import { processSignatureImageFile, sanitizeSignatureDataUrl } from '../letters/
 import { matchTeachersInText } from '../letters/staffDirectory.js';
 import { buildSuratTugasSppdDocModel } from '../letters/templates/suratTugasSppd.js';
 import { docModelToSmartPages } from './smartWordCanvas.js';
+import { getStoredAuthToken, syncSimdikDirectoryCloud } from '../sync/workspaceClient.js';
 import { showToast } from './notification.js';
 import { uiIcon } from './icons.js';
 
@@ -247,16 +248,25 @@ export function renderSchoolProfileView(container) {
                   Seluruh nama guru di bawah ini otomatis dibaca oleh <strong>AI Asisten</strong> &amp; <strong>Copilot</strong>. Menyebut nama panggilan/sepotong (mis. <em>"pak cecep"</em>, <em>"bu yola"</em>, atau <em>"taofik"</em>) otomatis dilengkapi gelar resminya.
                 </p>
               </div>
-              <button type="button" id="btn-reset-staff-default" class="btn btn-sm btn-secondary">
-                ${uiIcon('reset', 13)} <span>Reset ke Daftar Awal (27)</span>
-              </button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btn-sync-staff-simdik" class="btn btn-sm btn-primary" title="Tarik daftar guru, NIP, &amp; wali kelas terbaru langsung dari API Core SIMDIK">
+                  ${uiIcon('refresh', 13)} <span>Sinkronkan Live dari SIMDIK</span>
+                </button>
+                <button type="button" id="btn-reset-staff-default" class="btn btn-sm btn-secondary">
+                  ${uiIcon('reset', 13)} <span>Reset ke Daftar Awal (27)</span>
+                </button>
+              </div>
             </div>
 
             <!-- Form Tambah / Cari Guru -->
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:14px;">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap:10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:14px;">
               <div>
                 <label style="font-size:11.5px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Nama Lengkap &amp; Gelar *</label>
                 <input type="text" id="input-new-staff-name" class="form-input" placeholder="Mis. Ahmad Fauzi, S.Pd." style="height:36px;" />
+              </div>
+              <div>
+                <label style="font-size:11.5px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">NIP / NUPTK (Opsional)</label>
+                <input type="text" id="input-new-staff-nip" class="form-input" placeholder="Mis. 198706175288" style="height:36px;" />
               </div>
               <div>
                 <label style="font-size:11.5px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Jabatan</label>
@@ -312,8 +322,14 @@ export function renderSchoolProfileView(container) {
                         <td data-label="No" style="font-weight:700; color:#64748b;">${idx + 1}</td>
                         <td data-label="Nama">
                           ${isEditing
-                            ? `<input type="text" class="form-input staff-edit-name-input" data-id="${escapeHtml(t.id)}" value="${escapeHtml(t.name)}" style="height:32px; font-size:12.5px;" />`
-                            : `<strong style="color:#0f172a; font-size:13px;">${escapeHtml(t.name)}</strong>`
+                            ? `<div style="display:grid;gap:4px;">
+                                 <input type="text" class="form-input staff-edit-name-input" data-id="${escapeHtml(t.id)}" value="${escapeHtml(t.name)}" style="height:32px; font-size:12.5px;" placeholder="Nama Lengkap" />
+                                 <input type="text" class="form-input staff-edit-nip-input" data-id="${escapeHtml(t.id)}" value="${escapeHtml(t.nip || '')}" style="height:28px; font-size:11.5px;" placeholder="NIP / NUPTK (opsional)" />
+                               </div>`
+                            : `<div>
+                                 <strong style="color:#0f172a; font-size:13px;">${escapeHtml(t.name)}</strong>
+                                 ${t.nip ? `<div style="font-size:11px;color:#64748b;font-family:Consolas,monospace;">NIP: ${escapeHtml(t.nip)}</div>` : ''}
+                               </div>`
                           }
                         </td>
                         <td data-label="Jabatan">
@@ -649,6 +665,7 @@ export function renderSchoolProfileView(container) {
 
   container.querySelector('#btn-add-staff-member')?.addEventListener('click', () => {
     const nameEl = container.querySelector('#input-new-staff-name');
+    const nipEl = container.querySelector('#input-new-staff-nip');
     const roleEl = container.querySelector('#input-new-staff-role');
     const unitEl = container.querySelector('#select-new-staff-unit');
     const nameVal = String(nameEl?.value || '').trim();
@@ -658,11 +675,38 @@ export function renderSchoolProfileView(container) {
     }
     store.addStaffMember({
       name: nameVal,
+      nip: String(nipEl?.value || '').trim(),
       role: String(roleEl?.value || 'Guru').trim() || 'Guru',
       unitHint: unitEl?.value || 'yayasan'
     });
     showToast(`✓ Guru "${nameVal}" ditambahkan ke data sekolah & siap dikenali AI.`, 'success');
     renderSchoolProfileView(container);
+  });
+
+  container.querySelector('#btn-sync-staff-simdik')?.addEventListener('click', async (e) => {
+    if (!getStoredAuthToken()) {
+      showToast('Silakan login ke ruang kerja untuk menarik data live dari server SIMDIK.', 'warning');
+      return;
+    }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.innerHTML = `${uiIcon('loader', 13, 'spin-icon')} <span>Menarik SIMDIK...</span>`;
+    try {
+      const res = await syncSimdikDirectoryCloud();
+      if (res.simdikStatus) store.setAuthSessionData({ simdikStatus: res.simdikStatus });
+      if (res.ok && Array.isArray(res.staffDirectory)) {
+        store.setStaffDirectory(res.staffDirectory, { customized: true });
+        showToast(`✓ ${res.staffDirectory.length} Guru/Staf & NIP disinkronkan dari SIMDIK Core!`, 'success');
+        renderSchoolProfileView(container);
+      } else {
+        showToast(res.error || 'Gagal menyinkronkan guru dari SIMDIK.', 'error');
+      }
+    } finally {
+      if (document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.innerHTML = `${uiIcon('refresh', 13)} <span>Sinkronkan Live dari SIMDIK</span>`;
+      }
+    }
   });
 
   container.querySelector('#btn-reset-staff-default')?.addEventListener('click', () => {
@@ -692,12 +736,13 @@ export function renderSchoolProfileView(container) {
       const id = btn.dataset.id;
       const row = container.querySelector(`[data-staff-row="${CSS.escape(id)}"]`);
       const nextName = String(row?.querySelector('.staff-edit-name-input')?.value || '').trim();
+      const nextNip = String(row?.querySelector('.staff-edit-nip-input')?.value || '').trim();
       const nextRole = String(row?.querySelector('.staff-edit-role-input')?.value || 'Guru').trim();
       if (!nextName) {
         showToast('Nama guru tidak boleh kosong.', 'warning');
         return;
       }
-      store.updateStaffMember(id, { name: nextName, role: nextRole });
+      store.updateStaffMember(id, { name: nextName, nip: nextNip, role: nextRole });
       editingStaffId = '';
       showToast(`✓ Data guru "${nextName}" diperbarui.`, 'success');
       renderSchoolProfileView(container);

@@ -5,7 +5,9 @@
 
 import { store } from '../state.js';
 import { suratKeteranganTemplate } from '../letters/templates/suratKeterangan.js';
+import { buildStudentFormPatchFromSimdik, openSimdikPickerModal } from './simdikPickerModal.js';
 import { showToast } from './notification.js';
+import { uiIcon } from './icons.js';
 
 export function renderLetterFormView(container) {
   if (!container) return;
@@ -22,6 +24,9 @@ export function renderLetterFormView(container) {
             <h3>Pembuatan Surat Administrasi Sekolah</h3>
             <p class="text-muted">Pilih jenis template surat, sesuaikan pengaturan kertas, dan lengkapi rincian data.</p>
           </div>
+          <button type="button" id="btn-form-pick-simdik" class="btn btn-primary btn-sm" style="display:inline-flex;align-items:center;gap:6px;">
+            ${uiIcon('school', 14)} <span>Cari Siswa Live dari SIMDIK</span>
+          </button>
         </div>
 
         <!-- PENGATURAN TEMPLATE & KERTAS -->
@@ -105,6 +110,24 @@ export function renderLetterFormView(container) {
     store.updateLetterOptions({ paperSize: paperSelect.value });
     showToast(`Ukuran kertas diubah ke ${paperSelect.value.toUpperCase()}.`, 'info');
   };
+
+  container.querySelector('#btn-form-pick-simdik')?.addEventListener('click', () => {
+    openSimdikPickerModal({
+      initialTab: 'students',
+      onApplyStudentLetter: (stu) => {
+        const { formPatch } = buildStudentFormPatchFromSimdik(stu);
+        store.updateLetterForm(formPatch);
+        renderLetterFormView(container);
+        showToast(`✓ Biodata "${stu.name}" (${stu.className}) berhasil diisi dari SIMDIK!`, 'success');
+      },
+      onInsertStudentBlock: (stu) => {
+        const { formPatch } = buildStudentFormPatchFromSimdik(stu);
+        store.updateLetterForm(formPatch);
+        renderLetterFormView(container);
+        showToast(`✓ Biodata "${stu.name}" (${stu.className}) berhasil diisi dari SIMDIK!`, 'success');
+      }
+    });
+  });
 
   // Reset form
   container.querySelector('#btn-reset-form').onclick = () => {

@@ -18,6 +18,8 @@ export const BLOB_KEYS = Object.freeze({
   USERS_SMP_SEEDED: 'auth_users_smp_seeded_v1',
   PERMISSIONS: 'auth_permissions',
   DRIVE_CONFIG: 'drive_config',
+  SIMDIK_CONFIG: 'simdik_config',
+  SIMDIK_CACHE: 'simdik_cache_v1',
   SERVER_SECRET: 'server_hmac_secret',
   SCHOOL_PROFILE: 'data_school_profile',
   KOP_GALLERY: 'data_kop_gallery',
@@ -262,6 +264,24 @@ export function verifySignedToken(token, secret) {
   }
 }
 
+export const BUILT_IN_USERNAMES = Object.freeze(['admin', 'kepsek', 'tu', 'kepsek_smp', 'tu_smp']);
+export const BUILT_IN_USER_IDS = Object.freeze(['usr_admin_1', 'usr_kepsek_1', 'usr_tu_1', 'usr_kepsek_smp_1', 'usr_tu_smp_1']);
+
+export function isSuperAdminUser(user) {
+  if (!user || typeof user !== 'object') return false;
+  return user.id === 'usr_admin_1' || String(user.username || '').trim().toLowerCase() === 'admin';
+}
+
+export function isProtectedBuiltInAccount(userOrUsername) {
+  if (!userOrUsername) return false;
+  if (typeof userOrUsername === 'string') {
+    return BUILT_IN_USERNAMES.includes(userOrUsername.trim().toLowerCase());
+  }
+  const id = String(userOrUsername.id || '');
+  const uname = String(userOrUsername.username || '').trim().toLowerCase();
+  return BUILT_IN_USER_IDS.includes(id) || BUILT_IN_USERNAMES.includes(uname);
+}
+
 export function sanitizePublicUser(user) {
   if (!user) return null;
   const unitScope = normalizeUserUnitScope(user.unitId, user.role);
@@ -274,6 +294,11 @@ export function sanitizePublicUser(user) {
     defaultUnit: normalizeUnitId(user.defaultUnit || (unitScope === 'all' ? 'smk' : unitScope)),
     active: user.active !== false,
     isDefaultAccount: Boolean(user.isDefaultAccount),
+    isSuperAdmin: isSuperAdminUser(user),
+    isBuiltInAccount: isProtectedBuiltInAccount(user),
+    authSource: user.authSource || 'local',
+    nip: user.nip || '',
+    hasLocalPassword: Boolean(user.passwordSalt && user.passwordHash),
     createdAt: user.createdAt || '',
     updatedAt: user.updatedAt || '',
     lastLoginAt: user.lastLoginAt || ''

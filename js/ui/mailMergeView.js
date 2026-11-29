@@ -14,7 +14,12 @@ import { renderDocx } from '../docx/render.js';
 import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
 import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
 import { attachInteractiveImages, attachInteractiveSignatureElements } from './imageCanvasHelper.js';
-import { getStoredAuthToken, recordOutgoingCloud } from '../sync/workspaceClient.js';
+import {
+  fetchSimdikRombelsCloud,
+  fetchSimdikStudentsCloud,
+  getStoredAuthToken,
+  recordOutgoingCloud
+} from '../sync/workspaceClient.js';
 import { downloadFile } from '../utils/download.js';
 import { createZipPackage } from '../utils/zip.js';
 import { renderReadOnlyDocumentHtml } from './outgoingLettersView.js';
@@ -171,7 +176,10 @@ function initSessionState() {
     qrCache: new Map(),
     showSigTuneBar: false,
     authorizedBatchKey: '',
-    authorizedSummary: ''
+    authorizedSummary: '',
+    simdikFilter: 'LEVEL:SMK',
+    simdikBusy: false,
+    simdikRombels: null
   };
 }
 
@@ -1226,9 +1234,43 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     const filtered = getFilteredRecords(sheet);
     const activeCount = (sheet.records || []).filter(r => r._included !== false).length;
     const displayCols = (sheet.headers || []).slice(0, 12);
+    const activeRombels = Array.isArray(session.simdikRombels)
+      ? session.simdikRombels.filter(r => r.isActiveSemester)
+      : [];
 
     return `
       <div class="mm-panel-section">
+        <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:9px 11px;margin-bottom:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+            <strong style="font-size:12px;color:#065f46;display:inline-flex;align-items:center;gap:5px;">
+              ${uiIcon('school', 13)} <span>Tarik Data Siswa Live dari SIMDIK Sekolah</span>
+            </strong>
+            <span style="font-size:10.5px;color:#15803d;font-weight:600;">Otomatis SMP &amp; SMK</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="mm-simdik-filter" class="form-control" style="flex:1;min-width:155px;height:31px;font-size:11.5px;padding:3px 8px;">
+              <option value="LEVEL:SMK" ${session.simdikFilter === 'LEVEL:SMK' ? 'selected' : ''}>Semua Siswa Aktif SMK</option>
+              <option value="LEVEL:SMP" ${session.simdikFilter === 'LEVEL:SMP' ? 'selected' : ''}>Semua Siswa Aktif SMP</option>
+              <option value="LEVEL:ALL" ${session.simdikFilter === 'LEVEL:ALL' ? 'selected' : ''}>Semua Siswa Aktif (SMP &amp; SMK)</option>
+              ${activeRombels.length > 0 ? `
+                <optgroup label="Per Rombel / Kelas Aktif">
+                  ${activeRombels.map(r => {
+                    const val = `ROMBEL:${r.id}`;
+                    return `<option value="${esc(val)}" ${session.simdikFilter === val ? 'selected' : ''}>[${esc(r.schoolLevel)}] ${esc(r.className)} (${r.studentCount} siswa)</option>`;
+                  }).join('')}
+                </optgroup>
+              ` : ''}
+            </select>
+            <button type="button" id="mm-btn-fetch-simdik" class="btn btn-sm btn-primary" ${session.simdikBusy ? 'disabled' : ''} title="Muat daftar siswa live dari SIMDIK ke tabel Mail Merge">
+              ${uiIcon(session.simdikBusy ? 'loader' : 'download', 12, session.simdikBusy ? 'spin-icon' : '')}
+              <span>${session.simdikBusy ? 'Memuat...' : 'Tarik Siswa'}</span>
+            </button>
+            <button type="button" id="mm-btn-enrich-simdik" class="btn btn-sm btn-secondary" ${session.simdikBusy ? 'disabled' : ''} title="Lengkapi NIS, Kelas, Orang Tua, &amp; Alamat pada tabel Excel aktif berdasarkan kecocokan NIS/Nama">
+              ${uiIcon('plug', 12)} <span>Lengkapi Excel</span>
+            </button>
+          </div>
+        </div>
+
         <div class="mm-upload-dropzone" id="mm-dropzone">
           <div class="mm-upload-icon">${uiIcon('upload', 20)}</div>
           <div style="flex:1;min-width:170px;">
@@ -1986,7 +2028,178 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       }
     });
 
-    // Spreadsheet file upload + paste
+    // Spreadsheet file upload + paste + SIMDIK Live Pull
+    const mapStudentToRowObj = (stu, idx) => ({
+      _rowId: `simdik_${stu.id || idx + 1}`,
+      _rowNum: idx + 1,
+      _included: true,
+      NO: String(idx + 1),
+      NIS: stu.nis || '',
+      NISN: stu.nisn || '',
+      NAMA_SISWA: stu.name || '',
+      KELAS_JURUSAN: stu.kelasJurusan || stu.className || '',
+      KELAS: stu.className || '',
+      JURUSAN: stu.majorName || stu.majorCode || '',
+      JENJANG: stu.schoolLevel || '',
+      JENIS_KELAMIN: stu.gender || '',
+      TTL: stu.ttl || '',
+      ALAMAT: stu.address || '',
+      NAMA_ORTU: stu.parentName || '',
+      NO_HP_ORTU: stu.parentPhone || '',
+      WALI_KELAS: stu.homeroomTeacher || '',
+      TAHUN_AJARAN: stu.academicYear || ''
+    });
+
+    container.querySelector('#mm-simdik-filter')?.addEventListener('change', (e) => {
+      session.simdikFilter = e.target.value || 'LEVEL:SMK';
+    });
+
+    container.querySelector('#mm-btn-fetch-simdik')?.addEventListener('click', async () => {
+      if (!getStoredAuthToken()) {
+        showToast('Silakan login ke ruang kerja untuk menarik data live dari SIMDIK.', 'warning');
+        return;
+      }
+      const filterVal = container.querySelector('#mm-simdik-filter')?.value || session.simdikFilter || 'LEVEL:SMK';
+      session.simdikFilter = filterVal;
+      session.simdikBusy = true;
+      renderFull();
+
+      try {
+        const query = { activeOnly: 'true', allPages: 'true' };
+        let selectedRombel = null;
+        if (filterVal.startsWith('ROMBEL:')) {
+          const rId = filterVal.slice('ROMBEL:'.length);
+          query.rombelId = rId;
+          query.allPages = 'false';
+          query.limit = 200;
+          selectedRombel = (session.simdikRombels || []).find(r => r.id === rId) || null;
+        } else if (filterVal === 'LEVEL:SMP') {
+          query.schoolLevel = 'SMP';
+        } else if (filterVal === 'LEVEL:SMK') {
+          query.schoolLevel = 'SMK';
+        }
+
+        const res = await fetchSimdikStudentsCloud(query);
+        if (!res.ok || !Array.isArray(res.students)) {
+          showToast(res.error || 'Gagal menarik data siswa dari SIMDIK.', 'error');
+          return;
+        }
+        if (res.students.length === 0) {
+          showToast('Tidak ada data siswa aktif pada filter yang dipilih.', 'warning');
+          return;
+        }
+
+        const headers = [
+          'NO', 'NIS', 'NISN', 'NAMA_SISWA', 'KELAS_JURUSAN', 'KELAS', 'JURUSAN',
+          'JENJANG', 'JENIS_KELAMIN', 'TTL', 'ALAMAT', 'NAMA_ORTU', 'NO_HP_ORTU',
+          'WALI_KELAS', 'TAHUN_AJARAN'
+        ];
+
+        const sheetsToLoad = [];
+        if (filterVal === 'LEVEL:ALL') {
+          const allRecs = res.students.map((s, i) => mapStudentToRowObj(s, i));
+          const smkRecs = res.students.filter(s => s.schoolLevel === 'SMK').map((s, i) => mapStudentToRowObj(s, i));
+          const smpRecs = res.students.filter(s => s.schoolLevel === 'SMP').map((s, i) => mapStudentToRowObj(s, i));
+          sheetsToLoad.push({ name: 'SEMUA_SISWA_AKTIF', headers, records: allRecs });
+          if (smkRecs.length > 0) sheetsToLoad.push({ name: 'SISWA_SMK', headers, records: smkRecs });
+          if (smpRecs.length > 0) sheetsToLoad.push({ name: 'SISWA_SMP', headers, records: smpRecs });
+          session.template.unitMode = 'auto';
+        } else {
+          const sheetName = selectedRombel
+            ? `ROMBEL_${selectedRombel.className.replace(/[^A-Za-z0-9]+/g, '_')}`
+            : (filterVal === 'LEVEL:SMP' ? 'SISWA_SMP_AKTIF' : 'SISWA_SMK_AKTIF');
+          sheetsToLoad.push({
+            name: sheetName,
+            headers,
+            records: res.students.map((s, i) => mapStudentToRowObj(s, i))
+          });
+          session.template.unitMode = (filterVal === 'LEVEL:SMP' || selectedRombel?.schoolLevel === 'SMP') ? 'smp' : 'smk';
+        }
+
+        const labelSource = selectedRombel
+          ? `SIMDIK_${selectedRombel.className}.xlsx`
+          : `SIMDIK_${filterVal.replace(':', '_')}.xlsx`;
+
+        applyNewSpreadsheet({
+          sourceType: 'simdik',
+          fileName: labelSource,
+          activeSheetName: sheetsToLoad[0].name,
+          sheets: sheetsToLoad
+        }, { autoAnalyze: false });
+        session.aiAnalysisNote = `✓ ${res.students.length} siswa aktif berhasil ditarik live dari database SIMDIK Core. Klik tag seperti {{NAMA_SISWA}}, {{NIS}}, {{KELAS}}, atau {{NAMA_ORTU}} untuk menyisipkan ke surat.`;
+        showToast(`✓ ${res.students.length} siswa aktif berhasil ditarik dari SIMDIK!`, 'success');
+      } catch (err) {
+        showToast(err.message || 'Gagal menghubungi server SIMDIK.', 'error');
+      } finally {
+        session.simdikBusy = false;
+        renderFull();
+      }
+    });
+
+    container.querySelector('#mm-btn-enrich-simdik')?.addEventListener('click', async () => {
+      if (!getStoredAuthToken()) {
+        showToast('Silakan login ke ruang kerja terlebih dahulu.', 'warning');
+        return;
+      }
+      const activeSheet = getActiveSheet(session);
+      if (!activeSheet.records.length) {
+        showToast('Tabel masih kosong. Upload Excel terlebih dahulu atau klik Tarik Siswa.', 'warning');
+        return;
+      }
+      session.simdikBusy = true;
+      renderFull();
+      try {
+        const res = await fetchSimdikStudentsCloud({ activeOnly: 'false', allPages: 'true' });
+        if (!res.ok || !Array.isArray(res.students)) {
+          showToast(res.error || 'Gagal memuat referensi siswa SIMDIK.', 'error');
+          return;
+        }
+        const byNis = new Map();
+        const byName = new Map();
+        const normName = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        for (const s of res.students) {
+          if (s.nis) byNis.set(String(s.nis).trim(), s);
+          const nKey = normName(s.name);
+          if (nKey && (!byName.has(nKey) || s.isActive)) byName.set(nKey, s);
+        }
+
+        const extraCols = ['NIS', 'NISN', 'JENJANG', 'WALI_KELAS', 'NAMA_ORTU', 'NO_HP_ORTU', 'ALAMAT'];
+        const existingUpper = new Set(activeSheet.headers.map(h => h.toUpperCase()));
+        for (const col of extraCols) {
+          if (!existingUpper.has(col)) activeSheet.headers.push(col);
+        }
+
+        let matchedCount = 0;
+        activeSheet.records = activeSheet.records.map((rec) => {
+          const nisCandidate = String(rec.NIS || rec.nis || rec.USERNAME || '').trim();
+          const nameKey = Object.keys(rec).find(k => /nama/i.test(k) && !/ortu|ayah|ibu|wali/i.test(k));
+          const nameCandidate = nameKey ? normName(rec[nameKey]) : '';
+          const match = (nisCandidate && byNis.get(nisCandidate)) || (nameCandidate && byName.get(nameCandidate)) || null;
+          if (!match) return rec;
+          matchedCount += 1;
+          return {
+            ...rec,
+            NIS: rec.NIS || match.nis || '',
+            NISN: rec.NISN || match.nisn || '',
+            JENJANG: rec.JENJANG || match.schoolLevel || '',
+            WALI_KELAS: rec.WALI_KELAS || match.homeroomTeacher || '',
+            NAMA_ORTU: rec.NAMA_ORTU || match.parentName || '',
+            NO_HP_ORTU: rec.NO_HP_ORTU || match.parentPhone || '',
+            ALAMAT: rec.ALAMAT || match.address || ''
+          };
+        });
+
+        session.authorizedBatchKey = '';
+        session.aiAnalysisNote = `✓ ${matchedCount} dari ${activeSheet.records.length} baris berhasil dilengkapi biodata live SIMDIK (NIS, Jenjang, Wali Kelas, Ortu, Alamat).`;
+        showToast(`✓ ${matchedCount} siswa berhasil dicocokkan & dilengkapi dari SIMDIK!`, 'success');
+      } catch (err) {
+        showToast(err.message || 'Gagal melengkapi data dari SIMDIK.', 'error');
+      } finally {
+        session.simdikBusy = false;
+        renderFull();
+      }
+    });
+
     const handleSpreadsheetFile = async (file) => {
       if (!file) return;
       try {
@@ -3061,4 +3274,17 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
   };
 
   renderFull();
+
+  if (session.simdikRombels === null && getStoredAuthToken()) {
+    session.simdikRombels = [];
+    fetchSimdikRombelsCloud({ activeOnly: 'true' }).then((res) => {
+      if (res?.ok && Array.isArray(res.rombels)) {
+        session.simdikRombels = res.rombels;
+        const sel = container.querySelector('#mm-simdik-filter');
+        if (sel && document.body.contains(sel)) {
+          renderFull();
+        }
+      }
+    }).catch(() => {});
+  }
 }

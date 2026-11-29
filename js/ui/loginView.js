@@ -40,14 +40,17 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
       </div>
 
       <div class="auth-role-hints" id="auth-role-hints">
-        <button type="button" class="auth-role-pill active" data-username="admin">
-          ${uiIcon('shieldCheck', 13)}<span>Admin Yayasan</span>
+        <button type="button" class="auth-role-pill active" data-username="admin" data-placeholder="Masukkan username (admin)">
+          ${uiIcon('shieldCheck', 13)}<span>Super Admin</span>
         </button>
-        <button type="button" class="auth-role-pill" data-username="kepsek">
+        <button type="button" class="auth-role-pill" data-username="kepsek" data-placeholder="Masukkan username (kepsek / kepsek_smp)">
           ${uiIcon('school', 13)}<span>Kepala Sekolah</span>
         </button>
-        <button type="button" class="auth-role-pill" data-username="tu">
+        <button type="button" class="auth-role-pill" data-username="tu" data-placeholder="Masukkan username (tu / tu_smp)">
           ${uiIcon('docClean', 13)}<span>Tata Usaha (TU)</span>
+        </button>
+        <button type="button" class="auth-role-pill" data-username="" data-placeholder="Masukkan NIP, Email, atau Username SIMDIK Guru/Staf...">
+          ${uiIcon('users', 13)}<span>SSO SIMDIK</span>
         </button>
       </div>
 
@@ -56,8 +59,8 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
 
       <form id="form-workspace-login" class="auth-login-form">
         <div class="form-group">
-          <label for="login-username">Username Akun</label>
-          <input type="text" id="login-username" class="form-control" value="admin" placeholder="Masukkan username (admin / kepsek / tu)" autocomplete="username" required />
+          <label for="login-username">Username Sistem / NIP / Email SIMDIK</label>
+          <input type="text" id="login-username" class="form-control" value="admin" placeholder="Masukkan username bawaan (admin / kepsek / tu) atau NIP/Email SIMDIK" autocomplete="username" required />
         </div>
 
         <div class="form-group">
@@ -74,7 +77,7 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
       </form>
 
       <div class="auth-gate-footer">
-        <div>${uiIcon('lock', 12)} Setiap akun memiliki percakapan AI pribadi. Persuratan SMP &amp; SMK tergabung dalam 1 ruang kerja cerdas.</div>
+        <div>${uiIcon('lock', 12)} Akun Bawaan Sistem (<strong>Super Admin</strong>, Kepsek, TU) tetap aktif penuh &amp; memegang kendali password; terintegrasi pula dengan Login SSO SIMDIK Guru/Staf.</div>
         <div>Scan QR Verifikasi keaslian surat tetap terbuka publik lewat tautan <code>?v=...</code></div>
       </div>
     </div>
@@ -94,8 +97,16 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
     pill.addEventListener('click', () => {
       pills.forEach(p => p.classList.remove('active'));
       pill.classList.add('active');
-      usernameInput.value = pill.dataset.username || '';
-      passwordInput.focus();
+      const uname = pill.dataset.username || '';
+      usernameInput.value = uname;
+      if (pill.dataset.placeholder) {
+        usernameInput.placeholder = pill.dataset.placeholder;
+      }
+      if (uname) {
+        passwordInput.focus();
+      } else {
+        usernameInput.focus();
+      }
     });
   });
 
@@ -131,7 +142,8 @@ export function renderLoginView(rootContainer, { onAuthenticated, statusMessage 
         user: loginRes.user,
         unitId: initialUnitId,
         permissions: loginRes.permissions,
-        driveStatus: loginRes.driveStatus
+        driveStatus: loginRes.driveStatus,
+        simdikStatus: loginRes.simdikStatus
       });
 
       const bootRes = await fetchWorkspaceBootstrap(initialUnitId);

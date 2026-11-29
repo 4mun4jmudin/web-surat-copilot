@@ -825,7 +825,7 @@ export function formatStaffDirectoryForPrompt({
     ambiguousGroups: []
   };
 
-  const lines = normalized.map((t, idx) => `${idx + 1}. ${t.name} — ${t.role}`);
+  const lines = normalized.map((t, idx) => `${idx + 1}. ${t.name}${t.nip ? ` (NIP: ${t.nip})` : ''} — ${t.role}`);
   const matchHints = [];
   if (detection.matches.length > 0) {
     detection.matches.forEach(m => {

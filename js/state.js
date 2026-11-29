@@ -794,6 +794,14 @@ class StateStore {
         lastSyncAt: '',
         lastError: ''
       },
+      simdikStatus: {
+        configured: false,
+        baseUrl: 'https://app.al-hawari.sch.id',
+        ssoEnabled: true,
+        lastSyncAt: '',
+        lastError: '',
+        counts: null
+      },
       managedUsers: [],
       cloudSyncState: 'local',
       privateSyncState: 'local',
@@ -1061,7 +1069,7 @@ class StateStore {
     this.saveToIndexedDb(STORE_KOP_GALLERY, this._unitKey('gallery_list'), gallery);
   }
 
-  setAuthSessionData({ user = null, permissions = null, driveStatus = null, users = null, unitId = '' } = {}) {
+  setAuthSessionData({ user = null, permissions = null, driveStatus = null, simdikStatus = null, users = null, unitId = '' } = {}) {
     const patch = {};
     if (user !== undefined) patch.authUser = user;
     const resolvedUnit = unitId
@@ -1073,6 +1081,7 @@ class StateStore {
     }
     if (permissions) patch.authPermissions = { ...DEFAULT_ACCESS_PERMISSIONS, ...permissions };
     if (driveStatus) patch.driveStatus = { ...this.state.driveStatus, ...driveStatus };
+    if (simdikStatus) patch.simdikStatus = { ...this.state.simdikStatus, ...simdikStatus };
     if (Array.isArray(users)) patch.managedUsers = users;
     this.setState(patch, false);
   }
@@ -1260,6 +1269,7 @@ class StateStore {
         activeUnitId: unitId,
         authPermissions: payload.permissions ? { ...DEFAULT_ACCESS_PERMISSIONS, ...payload.permissions } : this.state.authPermissions,
         driveStatus: payload.driveStatus ? { ...this.state.driveStatus, ...payload.driveStatus } : this.state.driveStatus,
+        simdikStatus: payload.simdikStatus ? { ...this.state.simdikStatus, ...payload.simdikStatus } : this.state.simdikStatus,
         cloudSyncState: 'synced',
         privateSyncState: priv ? 'synced' : 'local',
         cloudLastSyncAt: payload.syncedAt || new Date().toISOString(),

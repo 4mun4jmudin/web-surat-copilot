@@ -25,6 +25,8 @@ import {
   getUnitBlob,
   getUnitDefaultsSnapshot,
   hashPasswordWithSalt,
+  isProtectedBuiltInAccount,
+  isSuperAdminUser,
   jsonResponse,
   mergeApiVaultData,
   mergeCollectionById,
@@ -39,6 +41,16 @@ import {
   signSessionToken,
   verifyPasswordHash
 } from './_lib/workspaceStore.mjs';
+import {
+  authenticateViaSimdikSso,
+  fetchSimdikRombels,
+  fetchSimdikStudents,
+  fetchSimdikTeachers,
+  getSimdikConfigSafe,
+  saveSimdikStatusUpdate,
+  testAndSummarySimdikConnection
+} from './_lib/simdikBridge.mjs';
+import { mergeStaffDirectoryWithDefaults } from '../../js/letters/staffDirectory.js';
 import {
   applySignatureModeToDocModel,
   buildSignerSelectionInfo,
@@ -175,43 +187,158 @@ function stripVerificationSecrets(record) {
   return rest;
 }
 
-async function handleLogin(body, wsStore, env) {
-  const username = String(body?.username || '').trim().toLowerCase();
+async function handleLogin(body, wsStore, env, fetchImpl = globalThis.fetch) {
+  const rawIdentifier = String(body?.username || body?.identifier || '').trim();
+  const usernameLower = rawIdentifier.toLowerCase();
   const password = String(body?.password || '');
-  if (!username || !password) {
+  if (!usernameLower || !password) {
     return jsonResponse({ ok: false, error: 'Username dan password/PIN wajib diisi.' }, 400);
   }
 
   const users = await ensureInitialUsers(wsStore, env);
-  const idx = users.findIndex(u => String(u.username || '').toLowerCase() === username);
-  const user = idx >= 0 ? users[idx] : null;
-  if (!user || !verifyPasswordHash(password, user.passwordSalt, user.passwordHash)) {
-    return jsonResponse({ ok: false, error: 'Username atau password salah.' }, 401);
-  }
-  if (user.active === false) {
+  const idx = users.findIndex((u) => {
+    const uName = String(u.username || '').toLowerCase();
+    if (uName === usernameLower) return true;
+    if (u.authSource === 'simdik_sso') {
+      if (u.simdikIdentifier && String(u.simdikIdentifier).toLowerCase() === usernameLower) return true;
+      if (u.email && String(u.email).toLowerCase() === usernameLower) return true;
+      if (u.nip && String(u.nip).trim() === rawIdentifier) return true;
+    }
+    return false;
+  });
+  const matchedLocal = idx >= 0 ? users[idx] : null;
+
+  // 1. Veto Super Admin: akun yang dinonaktifkan di sistem ini ditolak penuh (termasuk akun SSO)
+  if (matchedLocal && matchedLocal.active === false) {
     return jsonResponse({ ok: false, error: 'Akun ini dinonaktifkan oleh Administrator.' }, 403);
   }
 
-  users[idx] = { ...user, lastLoginAt: new Date().toISOString() };
-  await wsStore.setJSON(BLOB_KEYS.USERS, users);
+  // 2. Prioritas Utama: verifikasi password lokal sistem (Super Admin, akun bawaan admin/kepsek/tu, & password override Admin)
+  const localPassValid = Boolean(
+    matchedLocal
+    && matchedLocal.passwordSalt
+    && matchedLocal.passwordHash
+    && verifyPasswordHash(password, matchedLocal.passwordSalt, matchedLocal.passwordHash)
+  );
+
+  let authenticatedUser = null;
+  const nowIso = new Date().toISOString();
+
+  if (localPassValid) {
+    users[idx] = { ...matchedLocal, lastLoginAt: nowIso };
+    await wsStore.setJSON(BLOB_KEYS.USERS, users);
+    authenticatedUser = users[idx];
+  } else {
+    // 3. Proteksi Mutlak Akun Bawaan Sistem (admin / kepsek / tu / kepsek_smp / tu_smp) & Akun Lokal Murni:
+    //    Tidak pernah di-override oleh SSO eksternal agar Super Admin memegang kendali penuh password.
+    if (isProtectedBuiltInAccount(usernameLower) || (matchedLocal && matchedLocal.authSource !== 'simdik_sso')) {
+      return jsonResponse({ ok: false, error: 'Username atau password salah.' }, 401);
+    }
+
+    // 4. Fallback Login SSO SIMDIK (khusus Guru / Staf TU / Kepala Sekolah dari SIMDIK Core)
+    const { internal: simdikInternal } = await getSimdikConfigSafe(wsStore, env);
+    if (!simdikInternal.configured || !simdikInternal.ssoEnabled) {
+      return jsonResponse({ ok: false, error: 'Username atau password salah.' }, 401);
+    }
+
+    const ssoRes = await authenticateViaSimdikSso(wsStore, env, { identifier: rawIdentifier, password }, fetchImpl);
+    if (!ssoRes.ok) {
+      const code = ssoRes.status === 403 ? 403 : 401;
+      return jsonResponse({ ok: false, error: ssoRes.error || 'Username atau password salah.' }, code);
+    }
+
+    const prof = ssoRes.ssoProfile;
+    if (isProtectedBuiltInAccount(prof.username)) {
+      return jsonResponse({
+        ok: false,
+        error: `Username sistem "${prof.username}" dilindungi password lokal Super Admin. Gunakan akun sistem bawaan atau NIP/Email pribadi SIMDIK.`
+      }, 403);
+    }
+
+    const existingSsoIdx = idx >= 0
+      ? idx
+      : users.findIndex(u =>
+          String(u.username || '').toLowerCase() === prof.username
+          || (prof.simdikUserId && u.simdikUserId === prof.simdikUserId)
+        );
+    const existingSso = existingSsoIdx >= 0 ? users[existingSsoIdx] : null;
+    if (existingSso && existingSso.active === false) {
+      return jsonResponse({ ok: false, error: 'Akun ini dinonaktifkan oleh Administrator.' }, 403);
+    }
+    if (existingSso && isProtectedBuiltInAccount(existingSso)) {
+      return jsonResponse({ ok: false, error: 'Akun bawaan sistem hanya dapat diakses menggunakan password sistem lokal.' }, 403);
+    }
+
+    if (existingSso) {
+      const keepRole = existingSso.roleCustomizedByAdmin ? existingSso.role : prof.mappedRole;
+      const keepUnit = existingSso.roleCustomizedByAdmin
+        ? normalizeUserUnitScope(existingSso.unitId, keepRole)
+        : normalizeUserUnitScope(prof.mappedUnitId, keepRole);
+      users[existingSsoIdx] = {
+        ...existingSso,
+        displayName: existingSso.roleCustomizedByAdmin ? existingSso.displayName : prof.displayName,
+        role: keepRole,
+        unitId: keepUnit,
+        defaultUnit: keepUnit === 'smp' ? 'smp' : 'smk',
+        nip: prof.nip || existingSso.nip || '',
+        email: prof.email || existingSso.email || '',
+        simdikUserId: prof.simdikUserId || existingSso.simdikUserId || '',
+        simdikIdentifier: rawIdentifier,
+        authSource: 'simdik_sso',
+        updatedAt: nowIso,
+        lastLoginAt: nowIso
+      };
+      authenticatedUser = users[existingSsoIdx];
+    } else {
+      const assignedUnit = normalizeUserUnitScope(prof.mappedUnitId, prof.mappedRole);
+      const createdSsoUser = {
+        id: `usr_sso_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        username: prof.username,
+        displayName: prof.displayName,
+        role: prof.mappedRole,
+        unitId: assignedUnit,
+        defaultUnit: assignedUnit === 'smp' ? 'smp' : 'smk',
+        active: true,
+        isDefaultAccount: false,
+        authSource: 'simdik_sso',
+        simdikUserId: prof.simdikUserId,
+        simdikIdentifier: rawIdentifier,
+        nip: prof.nip || '',
+        email: prof.email || '',
+        passwordSalt: '',
+        passwordHash: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastLoginAt: nowIso
+      };
+      users.push(createdSsoUser);
+      authenticatedUser = createdSsoUser;
+    }
+
+    await wsStore.setJSON(BLOB_KEYS.USERS, users);
+  }
 
   const secret = await resolveServerHmacSecret(wsStore, env);
-  const token = signSessionToken(users[idx], secret);
-  const unitInfo = resolveRequestUnit(users[idx], body?.unit || body?.unitId || '');
+  const token = signSessionToken(authenticatedUser, secret);
+  const unitInfo = resolveRequestUnit(authenticatedUser, body?.unit || body?.unitId || '');
   const activeUnitId = unitInfo.ok
     ? unitInfo.unitId
-    : (users[idx].unitId === 'smp' ? 'smp' : 'smk');
-  const permissions = await getEffectivePermissions(wsStore, activeUnitId);
-  const { publicStatus } = await getDriveConfigSafe(wsStore, env);
+    : (authenticatedUser.unitId === 'smp' ? 'smp' : 'smk');
+  const [permissions, { publicStatus }, { publicStatus: simdikStatus }] = await Promise.all([
+    getEffectivePermissions(wsStore, activeUnitId),
+    getDriveConfigSafe(wsStore, env),
+    getSimdikConfigSafe(wsStore, env)
+  ]);
 
   return jsonResponse({
     ok: true,
     token,
     unitId: activeUnitId,
-    availableUnits: normalizeUserUnitScope(users[idx].unitId, users[idx].role) === 'all' ? ['smk', 'smp'] : [activeUnitId],
-    user: sanitizePublicUser(users[idx]),
+    availableUnits: normalizeUserUnitScope(authenticatedUser.unitId, authenticatedUser.role) === 'all' ? ['smk', 'smp'] : [activeUnitId],
+    user: sanitizePublicUser(authenticatedUser),
     permissions,
-    driveStatus: publicStatus
+    driveStatus: publicStatus,
+    simdikStatus
   }, 200);
 }
 
@@ -229,6 +356,7 @@ async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' }
     permissions,
     users,
     driveCfg,
+    simdikCfg,
     syncMeta,
     privateWorkspace,
     legacySmpProfile,
@@ -247,6 +375,7 @@ async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' }
     getEffectivePermissions(wsStore, unitId),
     user.role === 'admin' ? ensureInitialUsers(wsStore, env) : Promise.resolve(null),
     getDriveConfigSafe(wsStore, env),
+    getSimdikConfigSafe(wsStore, env),
     getSyncMeta(wsStore, unitId),
     getPrivateWorkspace(wsStore, unitId, user.id),
     shouldMergeLegacySmp ? getUnitBlob(wsStore, 'smp', BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' }) : Promise.resolve(null),
@@ -329,6 +458,7 @@ async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' }
     user: sanitizePublicUser(user),
     permissions,
     driveStatus: driveCfg.publicStatus,
+    simdikStatus: simdikCfg.publicStatus,
     syncRev: syncMeta.rev,
     pendingAccCount,
     users: activeUsersSummary,
@@ -1028,7 +1158,7 @@ async function handleManageUsers(user, body, wsStore, env) {
   }
 
   if (op === 'create') {
-    const username = String(body.username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    const username = String(body.username || '').trim().toLowerCase().replace(/[^a-z0-9._@-]/g, '');
     const displayName = String(body.displayName || '').trim();
     const role = ['admin', 'kepsek', 'tu'].includes(body.role) ? body.role : 'tu';
     const assignedUnitId = normalizeUserUnitScope(body.assignedUnitId ?? body.userUnitId ?? body.unitId, role);
@@ -1052,6 +1182,7 @@ async function handleManageUsers(user, body, wsStore, env) {
       defaultUnit,
       active: true,
       isDefaultAccount: false,
+      authSource: 'local',
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: nowIso,
@@ -1079,6 +1210,20 @@ async function handleManageUsers(user, body, wsStore, env) {
     const nextDefaultUnit = nextUnitScope === 'smp' ? 'smp' : (nextUnitScope === 'smk' ? 'smk' : (target.defaultUnit || 'smk'));
     const nextActive = body.active !== undefined ? Boolean(body.active) : (target.active !== false);
 
+    // Super Admin utama ('admin' / usr_admin_1) tidak dapat dinonaktifkan atau diturunkan perannya oleh siapa pun
+    if (isSuperAdminUser(target) && (nextRole !== 'admin' || !nextActive)) {
+      return jsonResponse({
+        ok: false,
+        error: 'Akun Super Administrator utama (pemegang kendali penuh) tidak dapat dinonaktifkan atau diturunkan perannya.'
+      }, 403);
+    }
+    if (isSuperAdminUser(target) && !isSuperAdminUser(user)) {
+      return jsonResponse({
+        ok: false,
+        error: 'Hanya Super Administrator utama sendiri yang dapat mengubah password akun Super Admin.'
+      }, 403);
+    }
+
     // Pastikan selalu ada minimal 1 Admin aktif
     if (target.role === 'admin' && (nextRole !== 'admin' || !nextActive)) {
       const remainingAdmins = users.filter(u => u.id !== target.id && u.role === 'admin' && u.active !== false);
@@ -1087,6 +1232,10 @@ async function handleManageUsers(user, body, wsStore, env) {
       }
     }
 
+    const adminCustomizedRole = (body.role !== undefined || rawUnitOverride !== undefined || body.displayName !== undefined)
+      ? true
+      : Boolean(target.roleCustomizedByAdmin);
+
     users[idx] = {
       ...target,
       displayName: body.displayName !== undefined ? String(body.displayName).trim() : target.displayName,
@@ -1094,6 +1243,7 @@ async function handleManageUsers(user, body, wsStore, env) {
       unitId: nextUnitScope,
       defaultUnit: nextDefaultUnit,
       active: nextActive,
+      roleCustomizedByAdmin: adminCustomizedRole,
       updatedAt: nowIso
     };
     if (body.newPassword && String(body.newPassword).length >= 6) {
@@ -1108,6 +1258,15 @@ async function handleManageUsers(user, body, wsStore, env) {
   }
 
   if (op === 'delete') {
+    if (isSuperAdminUser(target)) {
+      return jsonResponse({ ok: false, error: 'Akun Super Administrator utama (bawaan sistem) tidak dapat dihapus.' }, 403);
+    }
+    if (isProtectedBuiltInAccount(target)) {
+      return jsonResponse({
+        ok: false,
+        error: `Akun bawaan sistem "${target.username}" dijaga tetap ada. Gunakan tombol Nonaktifkan jika ingin mengunci aksesnya sementara.`
+      }, 403);
+    }
     if (target.id === user.id) {
       return jsonResponse({ ok: false, error: 'Anda tidak dapat menghapus akun yang sedang dipakai login.' }, 400);
     }
@@ -2115,6 +2274,137 @@ async function handleSavePrivateWorkspace(user, unitId, body, wsStore) {
   }, 200);
 }
 
+async function handleSimdikStudents(url, wsStore, env, fetchImpl) {
+  const query = Object.fromEntries(url.searchParams.entries());
+  const res = await fetchSimdikStudents(wsStore, env, query, fetchImpl);
+  if (!res.ok) {
+    return jsonResponse({ ok: false, error: res.error || 'Gagal memuat data siswa dari SIMDIK.' }, res.status || 502);
+  }
+  return jsonResponse(res, 200);
+}
+
+async function handleSimdikTeachers(url, wsStore, env, fetchImpl) {
+  const query = Object.fromEntries(url.searchParams.entries());
+  const res = await fetchSimdikTeachers(wsStore, env, query, fetchImpl);
+  if (!res.ok) {
+    return jsonResponse({ ok: false, error: res.error || 'Gagal memuat data guru dari SIMDIK.' }, res.status || 502);
+  }
+  return jsonResponse(res, 200);
+}
+
+async function handleSimdikRombels(url, wsStore, env, fetchImpl) {
+  const query = Object.fromEntries(url.searchParams.entries());
+  const res = await fetchSimdikRombels(wsStore, env, query, fetchImpl);
+  if (!res.ok) {
+    return jsonResponse({ ok: false, error: res.error || 'Gagal memuat data rombel dari SIMDIK.' }, res.status || 502);
+  }
+  return jsonResponse(res, 200);
+}
+
+async function handleConfigureSimdik(user, body, wsStore, env, fetchImpl) {
+  if (user.role !== 'admin') {
+    return jsonResponse({ ok: false, error: 'Hanya Administrator yang dapat mengatur konfigurasi API Core SIMDIK.' }, 403);
+  }
+
+  const nextPatch = {};
+  if (body.baseUrl !== undefined) {
+    const cleanUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
+    if (cleanUrl) nextPatch.baseUrl = cleanUrl;
+  }
+  if (body.apiKey !== undefined && String(body.apiKey).trim() !== '') {
+    nextPatch.apiKey = String(body.apiKey).trim();
+  }
+  if (body.ssoEnabled !== undefined) {
+    nextPatch.ssoEnabled = Boolean(body.ssoEnabled);
+  }
+
+  const probe = await testAndSummarySimdikConnection(wsStore, env, {
+    overrideBaseUrl: nextPatch.baseUrl || '',
+    overrideApiKey: nextPatch.apiKey || '',
+    fetchImpl
+  });
+
+  if (!probe.ok) {
+    await saveSimdikStatusUpdate(wsStore, { ...nextPatch, lastError: probe.error });
+    const { publicStatus } = await getSimdikConfigSafe(wsStore, env);
+    return jsonResponse({ ok: false, error: probe.error, simdikStatus: publicStatus }, probe.status || 502);
+  }
+
+  const nowIso = new Date().toISOString();
+  await saveSimdikStatusUpdate(wsStore, {
+    ...nextPatch,
+    counts: probe.counts,
+    lastSyncAt: nowIso,
+    lastError: ''
+  });
+  const { publicStatus } = await getSimdikConfigSafe(wsStore, env);
+  return jsonResponse({
+    ok: true,
+    counts: probe.counts,
+    simdikStatus: publicStatus
+  }, 200);
+}
+
+async function handleSyncSimdikDirectory(user, unitId, wsStore, env, fetchImpl) {
+  const probe = await testAndSummarySimdikConnection(wsStore, env, { fetchImpl });
+  if (!probe.ok) {
+    await saveSimdikStatusUpdate(wsStore, { lastError: probe.error });
+    const { publicStatus } = await getSimdikConfigSafe(wsStore, env);
+    return jsonResponse({ ok: false, error: probe.error, simdikStatus: publicStatus }, probe.status || 502);
+  }
+
+  const teachersRes = await fetchSimdikTeachers(wsStore, env, { limit: 200 }, fetchImpl);
+  const simdikStaff = teachersRes.ok ? (teachersRes.staffDirectory || []) : [];
+
+  const defaults = getUnitDefaultsSnapshot(unitId);
+  const existingProfile = (await getUnitBlob(wsStore, unitId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' })) || defaults.schoolProfile;
+  const mergedStaff = mergeStaffDirectoryWithDefaults(simdikStaff, existingProfile.staffDirectory || undefined);
+
+  // Perbarui NIP Kepala Sekolah SMK/SMP jika masih kosong/'-' dan ditemukan di SIMDIK
+  const smkKepsek = (probe.teachers || []).find(t => t.simdikRole === 'KEPSEK' && t.unitHint === 'smk' && t.nip);
+  const smpKepsek = (probe.teachers || []).find(t => t.simdikRole === 'KEPSEK' && t.unitHint === 'smp' && t.nip);
+
+  const nextProfile = {
+    ...existingProfile,
+    staffDirectory: mergedStaff,
+    staffDirectoryCustomized: true,
+    ...(unitId === 'smk' && smkKepsek && (!existingProfile.principalNip || existingProfile.principalNip === '-')
+      ? { principalNip: smkKepsek.nip }
+      : {}),
+    ...(unitId === 'smp' && smpKepsek && (!existingProfile.principalNip || existingProfile.principalNip === '-')
+      ? { principalNip: smpKepsek.nip }
+      : {})
+  };
+  if (nextProfile.smpProfile && smpKepsek && (!nextProfile.smpProfile.principalNip || nextProfile.smpProfile.principalNip === '-')) {
+    nextProfile.smpProfile = { ...nextProfile.smpProfile, principalNip: smpKepsek.nip };
+  }
+
+  await setUnitBlob(wsStore, unitId, BLOB_KEYS.SCHOOL_PROFILE, nextProfile);
+  await wsStore.setJSON(BLOB_KEYS.SIMDIK_CACHE, {
+    rombels: probe.rombels || [],
+    counts: probe.counts,
+    syncedAt: new Date().toISOString()
+  });
+  await saveSimdikStatusUpdate(wsStore, {
+    counts: probe.counts,
+    lastSyncAt: new Date().toISOString(),
+    lastError: ''
+  });
+  const syncMeta = await bumpSyncMeta(wsStore, 'simdik_directory_synced', null, unitId);
+  const { publicStatus } = await getSimdikConfigSafe(wsStore, env);
+
+  return jsonResponse({
+    ok: true,
+    unitId,
+    counts: probe.counts,
+    staffDirectory: mergedStaff,
+    rombels: probe.rombels || [],
+    schoolProfile: nextProfile,
+    simdikStatus: publicStatus,
+    syncRev: syncMeta.rev
+  }, 200);
+}
+
 /**
  * Router utama yang diekspor untuk runtime Netlify dan dapat diuji langsung di Node.js unit test.
  */
@@ -2133,14 +2423,22 @@ export async function handleWorkspaceRequest(req, options = {}) {
   ).trim();
 
   if (method === 'GET' && action === 'health') {
-    const { publicStatus } = await getDriveConfigSafe(wsStore, env);
-    return jsonResponse({ ok: true, service: 'workspace', driveConfigured: publicStatus.configured }, 200);
+    const [{ publicStatus }, { publicStatus: simdikPublic }] = await Promise.all([
+      getDriveConfigSafe(wsStore, env),
+      getSimdikConfigSafe(wsStore, env)
+    ]);
+    return jsonResponse({
+      ok: true,
+      service: 'workspace',
+      driveConfigured: publicStatus.configured,
+      simdikConfigured: simdikPublic.configured
+    }, 200);
   }
 
   if (method === 'POST' && action === 'login') {
     let body = {};
     try { body = await req.json(); } catch { return jsonResponse({ ok: false, error: 'Payload JSON login tidak valid.' }, 400); }
-    return handleLogin(body, wsStore, env);
+    return handleLogin(body, wsStore, env, fetchImpl);
   }
 
   const user = await authenticateRequest(req, wsStore, env);
@@ -2156,15 +2454,19 @@ export async function handleWorkspaceRequest(req, options = {}) {
     const unitId = unitCheck.unitId;
 
     if (action === 'session') {
-      const permissions = await getEffectivePermissions(wsStore, unitId);
-      const { publicStatus } = await getDriveConfigSafe(wsStore, env);
+      const [permissions, { publicStatus }, { publicStatus: simdikStatus }] = await Promise.all([
+        getEffectivePermissions(wsStore, unitId),
+        getDriveConfigSafe(wsStore, env),
+        getSimdikConfigSafe(wsStore, env)
+      ]);
       return jsonResponse({
         ok: true,
         unitId,
         availableUnits: normalizeUserUnitScope(user.unitId, user.role) === 'all' ? ['smk', 'smp'] : [unitId],
         user: sanitizePublicUser(user),
         permissions,
-        driveStatus: publicStatus
+        driveStatus: publicStatus,
+        simdikStatus
       }, 200);
     }
     if (action === 'bootstrap') {
@@ -2182,6 +2484,15 @@ export async function handleWorkspaceRequest(req, options = {}) {
     }
     if (action === 'get_outgoing_detail') {
       return handleGetOutgoingDetail(user, unitId, url, wsStore);
+    }
+    if (action === 'simdik_students') {
+      return handleSimdikStudents(url, wsStore, env, fetchImpl);
+    }
+    if (action === 'simdik_teachers') {
+      return handleSimdikTeachers(url, wsStore, env, fetchImpl);
+    }
+    if (action === 'simdik_rombels') {
+      return handleSimdikRombels(url, wsStore, env, fetchImpl);
     }
     return jsonResponse({ ok: false, error: `Aksi GET tidak dikenali: ${action}` }, 400);
   }
@@ -2230,6 +2541,10 @@ export async function handleWorkspaceRequest(req, options = {}) {
         return handleConfigureDrive(user, body, wsStore, env, fetchImpl);
       case 'sync_drive':
         return handleSyncDrive(user, unitId, body, wsStore, env, fetchImpl);
+      case 'configure_simdik':
+        return handleConfigureSimdik(user, body, wsStore, env, fetchImpl);
+      case 'sync_simdik_directory':
+        return handleSyncSimdikDirectory(user, unitId, wsStore, env, fetchImpl);
       case 'upload_incoming_chunk':
         return handleUploadIncomingChunk(user, unitId, body, wsStore);
       case 'record_incoming':

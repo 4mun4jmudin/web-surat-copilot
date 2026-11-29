@@ -14,10 +14,12 @@ import {
 import {
   changeOwnPasswordCloud,
   configureDriveCloud,
+  configureSimdikCloud,
   fetchWorkspaceBootstrap,
   manageUsersCloud,
   migrateLocalStateCloud,
   syncDriveCloud,
+  syncSimdikDirectoryCloud,
   updatePermissionsCloud
 } from '../sync/workspaceClient.js';
 import { showToast } from './notification.js';
@@ -39,8 +41,10 @@ export function renderAccessControlView(container) {
   const activeUnitName = getUnitDisplayName(activeUnitId);
   const perms = state.authPermissions || {};
   const drive = state.driveStatus || {};
+  const simdik = state.simdikStatus || {};
   const managedUsers = Array.isArray(state.managedUsers) ? state.managedUsers : [];
   const isAdmin = isAdminUser(user);
+  const isSuperAdmin = Boolean(user?.isSuperAdmin || user?.username === 'admin');
   const canDelegate = canManageDelegation(user);
 
   const roleBadgeClass = user?.role === 'admin'
@@ -169,9 +173,9 @@ export function renderAccessControlView(container) {
               <div class="view-section-title-group" style="align-items:flex-start;">
                 <span class="view-section-icon">${uiIcon('users', 16)}</span>
                 <div>
-                  <h3 style="margin:0; font-size:16px; color:#0f172a;">Manajemen Akun Pengguna (Kontrol Administrator)</h3>
+                  <h3 style="margin:0; font-size:16px; color:#0f172a;">Manajemen Akun Pengguna (Kendali Penuh Super Admin &amp; SSO)</h3>
                   <p style="margin:4px 0 0; font-size:12.5px; color:#475569;">
-                    Tambah, ubah peran (Administrator / Kepala Sekolah / TU), nonaktifkan akun, atau atur ulang password/PIN pengguna.
+                    Akun bawaan sistem (<strong>admin</strong> Super Admin, <strong>kepsek</strong>, <strong>tu</strong>) dijaga tetap permanen &amp; memegang kendali penuh password, berdampingan dengan akun Guru/Staf dari <strong>SSO SIMDIK</strong>.
                   </p>
                 </div>
               </div>
@@ -182,7 +186,7 @@ export function renderAccessControlView(container) {
               <table class="enterprise-table">
                 <thead>
                   <tr>
-                    <th>Username</th>
+                    <th>Username / Sumber</th>
                     <th>Nama Tampilan</th>
                     <th>Unit Sekolah</th>
                     <th>Peran</th>
@@ -194,14 +198,31 @@ export function renderAccessControlView(container) {
                 <tbody>
                   ${managedUsers.map(u => {
                     const isSelf = u.id === user?.id;
+                    const targetIsSuper = Boolean(u.isSuperAdmin || String(u.username || '').toLowerCase() === 'admin');
+                    const targetIsBuiltIn = Boolean(u.isBuiltInAccount || ['admin', 'kepsek', 'tu', 'kepsek_smp', 'tu_smp'].includes(String(u.username || '').toLowerCase()));
+                    const isSso = u.authSource === 'simdik_sso';
                     const rChip = u.role === 'admin' ? 'status-chip-purple' : u.role === 'kepsek' ? 'status-chip-green' : 'status-chip-blue';
                     const uScope = String(u.unitId || 'smk').toLowerCase();
                     const uUnitLabel = uScope === 'all' ? 'Yayasan (SMP & SMK)' : (uScope === 'smp' ? 'SMP IT Al-Hawari' : 'SMK IT Al-Hawari');
                     const uUnitChip = uScope === 'all' ? 'status-chip-purple' : (uScope === 'smp' ? 'status-chip-blue' : 'status-chip-green');
+                    const sourceBadge = targetIsSuper
+                      ? '<span class="status-chip status-chip-purple" style="font-size:10px;padding:1px 6px;">👑 Super Admin Utama</span>'
+                      : targetIsBuiltIn
+                        ? '<span class="status-chip status-chip-green" style="font-size:10px;padding:1px 6px;">🛡️ Akun Bawaan</span>'
+                        : isSso
+                          ? `<span class="status-chip status-chip-blue" style="font-size:10px;padding:1px 6px;">🔗 SSO SIMDIK${u.hasLocalPassword ? ' + PIN Lokal' : ''}</span>`
+                          : '<span class="status-chip" style="font-size:10px;padding:1px 6px;background:#f1f5f9;color:#475569;">Lokal</span>';
+                    const canEditThis = !targetIsSuper || isSuperAdmin;
                     return `
                       <tr>
-                        <td style="font-family:Consolas,monospace; font-weight:700;">${escapeHtml(u.username)}${isSelf ? ' <span style="font-size:10px;color:#15803d;">(Anda)</span>' : ''}</td>
-                        <td>${escapeHtml(u.displayName)}</td>
+                        <td>
+                          <div style="font-family:Consolas,monospace; font-weight:700;">${escapeHtml(u.username)}${isSelf ? ' <span style="font-size:10px;color:#15803d;">(Anda)</span>' : ''}</div>
+                          <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">${sourceBadge}</div>
+                        </td>
+                        <td>
+                          <div>${escapeHtml(u.displayName)}</div>
+                          ${u.nip ? `<small style="font-size:11px;color:#64748b;">NIP: ${escapeHtml(u.nip)}</small>` : ''}
+                        </td>
                         <td><span class="status-chip ${uUnitChip}" style="font-size:11px;">${escapeHtml(uUnitLabel)}</span></td>
                         <td><span class="status-chip ${rChip}" style="font-size:11px;">${escapeHtml(getRoleLabel(u.role))}</span></td>
                         <td>
@@ -214,9 +235,9 @@ export function renderAccessControlView(container) {
                         </td>
                         <td style="text-align:right; white-space:nowrap;">
                           <div class="table-action-group">
-                            <button type="button" class="btn btn-sm btn-secondary btn-edit-user" data-id="${escapeHtml(u.id)}">${uiIcon('edit', 13)}<span>Edit / Password</span></button>
-                            <button type="button" class="btn btn-sm btn-secondary btn-toggle-user-active" data-id="${escapeHtml(u.id)}">${u.active !== false ? 'Nonaktifkan' : 'Aktifkan'}</button>
-                            ${!isSelf ? `<button type="button" class="btn btn-sm btn-danger btn-square-sm btn-delete-user" data-id="${escapeHtml(u.id)}" title="Hapus Akun">${uiIcon('trash', 13)}</button>` : ''}
+                            ${canEditThis ? `<button type="button" class="btn btn-sm btn-secondary btn-edit-user" data-id="${escapeHtml(u.id)}">${uiIcon('edit', 13)}<span>Edit / Password</span></button>` : ''}
+                            ${!targetIsSuper ? `<button type="button" class="btn btn-sm btn-secondary btn-toggle-user-active" data-id="${escapeHtml(u.id)}">${u.active !== false ? 'Nonaktifkan' : 'Aktifkan'}</button>` : ''}
+                            ${(!isSelf && !targetIsBuiltIn) ? `<button type="button" class="btn btn-sm btn-danger btn-square-sm btn-delete-user" data-id="${escapeHtml(u.id)}" title="Hapus Akun">${uiIcon('trash', 13)}</button>` : ''}
                           </div>
                         </td>
                       </tr>
@@ -227,6 +248,72 @@ export function renderAccessControlView(container) {
             </div>
           </div>
         ` : ''}
+
+        <!-- KARTU 2B: INTEGRASI API CORE SIMDIK AL-HAWARI -->
+        <div class="ui-card" style="padding: 20px; margin-bottom: 18px;">
+          <div class="view-section-head">
+            <div class="view-section-title-group" style="align-items:flex-start;">
+              <span class="view-section-icon">${uiIcon('plug', 16)}</span>
+              <div>
+                <h3 style="margin:0; font-size:16px; color:#0f172a;">Integrasi API Core SIMDIK Sekolah (${escapeHtml(simdik.baseUrl || 'https://app.al-hawari.sch.id')})</h3>
+                <p style="margin:4px 0 0; font-size:12.5px; color:#475569;">
+                  Menghubungkan data live <strong>Siswa SMP &amp; SMK</strong>, <strong>Direktori Guru/Staf &amp; NIP</strong>, <strong>Rombel &amp; Wali Kelas</strong>, serta opsi Login SSO Guru/Staf tanpa mengganggu akun bawaan sistem.
+                </p>
+              </div>
+            </div>
+            <span class="status-chip ${simdik.configured ? 'status-chip-green' : 'status-chip-amber'}">
+              ${simdik.configured ? `${uiIcon('check', 12)}<span>EXTERNAL_API_KEY Aktif</span>` : `${uiIcon('clock', 12)}<span>Menunggu API Key</span>`}
+            </span>
+          </div>
+
+          <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px; padding:12px 14px; font-size:12.5px; display:grid; gap:6px; margin-bottom:14px;">
+            <div>
+              <strong>Status Data Live Core:</strong>
+              ${simdik.counts
+                ? `<span style="color:#166534;font-weight:700;">Terhubung! ${simdik.counts.activeStudents ?? simdik.counts.students ?? 0} Siswa Aktif (SMP: ${simdik.counts.activeSmpStudents ?? '-'} • SMK: ${simdik.counts.activeSmkStudents ?? '-'}, Total DB: ${simdik.counts.students ?? 0}) · ${simdik.counts.teachers ?? 0} Guru/Staf · ${simdik.counts.activeRombels ?? simdik.counts.rombels ?? 0} Rombel Aktif</span>`
+                : `<span style="color:#475569;">Klik <em>Tes &amp; Sinkronkan Data SIMDIK</em> untuk memuat ringkasan data live sekolah.</span>`
+              }
+            </div>
+            <div><strong>Login SSO Guru/Staf:</strong> ${simdik.ssoEnabled !== false ? '<span style="color:#15803d;font-weight:700;">Aktif</span> (Akun bawaan <code>admin</code>, <code>kepsek</code>, <code>tu</code> tetap berlaku penuh)' : '<span style="color:#b45309;font-weight:700;">Nonaktif (Hanya Akun Lokal Sistem)</span>'}</div>
+            ${simdik.lastSyncAt ? `<div><strong>Sinkron Terakhir:</strong> ${new Date(simdik.lastSyncAt).toLocaleString('id-ID')}</div>` : ''}
+            ${simdik.lastError ? `<div style="color:#b91c1c;"><strong>Catatan Error:</strong> ${escapeHtml(simdik.lastError)}</div>` : ''}
+          </div>
+
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:${isAdmin ? '12px' : '0'};">
+            <button type="button" id="btn-sync-simdik-now" class="btn btn-primary btn-sm">${uiIcon('refresh', 14)}<span>Tes Koneksi &amp; Sinkronkan Guru + Rombel SIMDIK</span></button>
+          </div>
+
+          ${isAdmin ? `
+            <details style="margin-top:8px; border-top:1px dashed #cbd5e1; padding-top:12px;">
+              <summary style="cursor:pointer; font-size:12.5px; font-weight:700; color:#334155; display:inline-flex; align-items:center; gap:6px;">
+                ${uiIcon('settings', 14)}
+                <span>Pengaturan Kunci API Core SIMDIK &amp; Kebijakan SSO (Khusus Admin)</span>
+              </summary>
+              <form id="form-configure-simdik" style="display:grid; gap:10px; margin-top:12px;">
+                <label class="access-toggle-card">
+                  <input type="checkbox" id="chk-simdik-sso-enabled" ${simdik.ssoEnabled !== false ? 'checked' : ''} />
+                  <div>
+                    <strong>Aktifkan Login SSO Guru, Staf TU, &amp; Kepala Sekolah via SIMDIK</strong>
+                    <small>Akun Siswa otomatis diblokir dari persuratan dinas. Akun bawaan sistem (<code>admin</code> Super Admin, <code>kepsek</code>, <code>tu</code>) tetap memegang kendali penuh dan tidak pernah tertimpa.</small>
+                  </div>
+                </label>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
+                  <div class="form-group" style="margin:0;">
+                    <label style="font-size:12px;">Base URL Core SIMDIK (<code>CORE_API_BASE_URL</code>)</label>
+                    <input type="url" id="input-simdik-base-url" class="form-control" value="${escapeHtml(simdik.baseUrl || 'https://app.al-hawari.sch.id')}" placeholder="https://app.al-hawari.sch.id" />
+                  </div>
+                  <div class="form-group" style="margin:0;">
+                    <label style="font-size:12px;">External API Key (<code>x-api-key</code> — disimpan aman di Backend)</label>
+                    <input type="password" id="input-simdik-api-key" class="form-control" placeholder="${simdik.configured ? 'Sudah aktif di server (isi hanya jika ingin ganti/rotate key)' : 'Tempel EXTERNAL_API_KEY di sini...'}" />
+                  </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end;">
+                  <button type="submit" id="btn-save-simdik-cfg" class="btn btn-sm btn-primary">${uiIcon('plug', 13)}<span>Simpan &amp; Tes Koneksi API Core</span></button>
+                </div>
+              </form>
+            </details>
+          ` : ''}
+        </div>
 
         <!-- KARTU 3: GOOGLE DRIVE & MIGRASI DATA -->
         <div class="ui-card" style="padding: 20px; margin-bottom: 18px;">
@@ -460,6 +547,60 @@ function bindAccessControlEvents(container) {
     }
   });
 
+  // 3B. Sinkronisasi & Konfigurasi API Core SIMDIK
+  container.querySelector('#btn-sync-simdik-now')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.innerHTML = `${uiIcon('loader', 14, 'spin-icon')}<span>Menghubungi Server SIMDIK...</span>`;
+    try {
+      const res = await syncSimdikDirectoryCloud();
+      if (res.simdikStatus) store.setAuthSessionData({ simdikStatus: res.simdikStatus });
+      if (res.ok) {
+        if (Array.isArray(res.staffDirectory)) {
+          store.setStaffDirectory(res.staffDirectory, { customized: true });
+        }
+        const c = res.counts || {};
+        showToast(`✓ Terhubung! ${c.activeStudents ?? c.students ?? 0} Siswa Aktif · ${c.teachers ?? 0} Guru/Staf · ${c.activeRombels ?? c.rombels ?? 0} Rombel disinkronkan!`, 'success');
+        renderAccessControlView(container);
+      } else {
+        showToast(res.error || 'Gagal menyinkronkan data dari API Core SIMDIK.', 'error');
+        renderAccessControlView(container);
+      }
+    } finally {
+      if (document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.innerHTML = `${uiIcon('refresh', 14)}<span>Tes Koneksi &amp; Sinkronkan Guru + Rombel SIMDIK</span>`;
+      }
+    }
+  });
+
+  container.querySelector('#form-configure-simdik')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const saveBtn = container.querySelector('#btn-save-simdik-cfg');
+    if (saveBtn) saveBtn.disabled = true;
+    const baseUrl = container.querySelector('#input-simdik-base-url')?.value?.trim() || '';
+    const apiKey = container.querySelector('#input-simdik-api-key')?.value?.trim() || '';
+    const ssoEnabled = Boolean(container.querySelector('#chk-simdik-sso-enabled')?.checked);
+    try {
+      const res = await configureSimdikCloud({
+        baseUrl,
+        ssoEnabled,
+        ...(apiKey ? { apiKey } : {})
+      });
+      if (res.simdikStatus) store.setAuthSessionData({ simdikStatus: res.simdikStatus });
+      if (res.ok) {
+        const c = res.counts || {};
+        showToast(`✓ API Core SIMDIK terhubung! (${c.students ?? 0} Siswa · ${c.teachers ?? 0} Guru/Staf · ${c.rombels ?? 0} Rombel)`, 'success');
+        renderAccessControlView(container);
+      } else {
+        showToast(res.error || 'Koneksi API Core SIMDIK gagal.', 'error');
+        renderAccessControlView(container);
+      }
+    } finally {
+      if (saveBtn && document.body.contains(saveBtn)) saveBtn.disabled = false;
+    }
+  });
+
   // 4. Ubah Password Sendiri
   container.querySelector('#form-change-own-password')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -498,8 +639,12 @@ function bindAccessControlEvents(container) {
     usernameInput.value = '';
     usernameInput.disabled = false;
     displayInput.value = '';
-    if (unitSelect) unitSelect.value = store.getActiveUnitId() || 'smk';
+    if (unitSelect) {
+      unitSelect.value = store.getActiveUnitId() || 'smk';
+      unitSelect.disabled = false;
+    }
     roleSelect.value = 'tu';
+    roleSelect.disabled = false;
     passInput.value = '';
     passInput.required = true;
     passLabel.textContent = 'Password / PIN Awal (minimal 6 karakter)';
@@ -515,11 +660,17 @@ function bindAccessControlEvents(container) {
       usernameInput.value = target.username;
       usernameInput.disabled = true;
       displayInput.value = target.displayName || '';
-      if (unitSelect) unitSelect.value = target.unitId || (target.role === 'admin' ? 'all' : 'smk');
+      if (unitSelect) {
+        unitSelect.value = target.unitId || (target.role === 'admin' ? 'all' : 'smk');
+        unitSelect.disabled = Boolean(target.isSuperAdmin);
+      }
       roleSelect.value = target.role || 'tu';
+      roleSelect.disabled = Boolean(target.isSuperAdmin);
       passInput.value = '';
       passInput.required = false;
-      passLabel.textContent = 'Password Baru (kosongkan jika tidak ingin ganti)';
+      passLabel.textContent = target.authSource === 'simdik_sso'
+        ? 'Password / PIN Lokal Tambahan (opsional — selain password SSO SIMDIK)'
+        : 'Password Baru (kosongkan jika tidak ingin ganti)';
       userModal.classList.remove('hidden');
     });
   });

@@ -527,3 +527,77 @@ export async function syncIncomingDriveCloud(incomingId, fileBase64 = '', option
 export function deleteIncomingCloud(incomingId) {
   return requestWorkspace('delete_incoming', { method: 'POST', body: { incomingId }, timeoutMs: 20000 });
 }
+
+// --- JEMBATAN DATA SEKOLAH LIVE (SIMDIK CORE API AL-HAWARI) ---
+let cachedSimdikRombels = null;
+let cachedSimdikRombelsAt = 0;
+let cachedSimdikTeachers = null;
+let cachedSimdikTeachersAt = 0;
+const SIMDIK_CLIENT_CACHE_TTL_MS = 90_000;
+
+export function clearSimdikClientCache() {
+  cachedSimdikRombels = null;
+  cachedSimdikRombelsAt = 0;
+  cachedSimdikTeachers = null;
+  cachedSimdikTeachersAt = 0;
+}
+
+export function fetchSimdikStudentsCloud(query = {}) {
+  return requestWorkspace('simdik_students', {
+    method: 'GET',
+    query,
+    timeoutMs: 28000
+  });
+}
+
+export async function fetchSimdikTeachersCloud(query = {}, { forceRefresh = false } = {}) {
+  const hasFilter = Boolean(query && (query.q || query.page));
+  if (!forceRefresh && !hasFilter && cachedSimdikTeachers && (Date.now() - cachedSimdikTeachersAt < SIMDIK_CLIENT_CACHE_TTL_MS)) {
+    return cachedSimdikTeachers;
+  }
+  const res = await requestWorkspace('simdik_teachers', {
+    method: 'GET',
+    query,
+    timeoutMs: 22000
+  });
+  if (res.ok && !hasFilter) {
+    cachedSimdikTeachers = res;
+    cachedSimdikTeachersAt = Date.now();
+  }
+  return res;
+}
+
+export async function fetchSimdikRombelsCloud(query = {}, { forceRefresh = false } = {}) {
+  const cacheKey = JSON.stringify(query || {});
+  if (!forceRefresh && cachedSimdikRombels?.key === cacheKey && (Date.now() - cachedSimdikRombelsAt < SIMDIK_CLIENT_CACHE_TTL_MS)) {
+    return cachedSimdikRombels.data;
+  }
+  const res = await requestWorkspace('simdik_rombels', {
+    method: 'GET',
+    query,
+    timeoutMs: 20000
+  });
+  if (res.ok) {
+    cachedSimdikRombels = { key: cacheKey, data: res };
+    cachedSimdikRombelsAt = Date.now();
+  }
+  return res;
+}
+
+export async function configureSimdikCloud(payload = {}) {
+  clearSimdikClientCache();
+  return requestWorkspace('configure_simdik', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 30000
+  });
+}
+
+export async function syncSimdikDirectoryCloud() {
+  clearSimdikClientCache();
+  return requestWorkspace('sync_simdik_directory', {
+    method: 'POST',
+    body: {},
+    timeoutMs: 30000
+  });
+}

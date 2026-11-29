@@ -1018,3 +1018,213 @@ test('Gudang Surat Cloud Sync: handleSaveState dekode gzip meski GAS Drive gagal
   assert.equal(resolved.title, 'Tagihan Revisi Langsung', 'Bootstrap mergedVault tidak boleh menimpa edit terbaru dengan versi SMP yang lebih lama');
   assert.ok(!bootJson.workspace.letterVault.some(v => v.id === 'letter-smp-to-delete'), 'Item yang dihapus Admin tidak boleh muncul kembali');
 });
+
+test('Integrasi SIMDIK Core & Proteksi Akun Bawaan: Super Admin/Kepsek/TU bawaan tetap utuh, SSO Guru/Kepsek jalan, Siswa diblokir, & Data Siswa/Guru/Rombel sinkron', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+
+  const mockSimdikFetch = async (urlStr, opts = {}) => {
+    const u = new URL(urlStr);
+    const apiKey = opts.headers?.['x-api-key'] || '';
+    if (apiKey !== 'mock_simdik_key_2026') {
+      return new Response(JSON.stringify({ ok: false, error: 'API key tidak valid.' }), { status: 401 });
+    }
+    if (u.pathname === '/api/external/students') {
+      return new Response(JSON.stringify({
+        ok: true,
+        meta: { total: 2, page: 1, limit: 500, totalPages: 1 },
+        students: [
+          {
+            id: 'stu-1',
+            nis: '2526011078',
+            nisn: '00812345',
+            name: 'MANZALIA',
+            isActive: true,
+            gender: 'P',
+            pob: 'Garut',
+            dob: '2008-05-12T00:00:00.000Z',
+            fatherName: 'Ahmad',
+            address: 'Cibiuk, Garut',
+            academicYear: '2026/2027',
+            rombel: { id: 'rom-1', name: 'XII DKV Ganjil 2026/2027', className: 'XII DKV', schoolLevel: 'SMK', majorCode: 'DKV', majorName: 'Desian Komunikasi Visual', homeroomTeacher: 'Taufik Dwi Setyo Ramadhan' }
+          },
+          {
+            id: 'stu-2',
+            nis: '2526009001',
+            name: 'Siswa Alumni',
+            isActive: false,
+            academicYear: '2025/2026',
+            rombel: { id: 'rom-old', name: 'IX A', className: 'IX A', schoolLevel: 'SMP' }
+          }
+        ]
+      }), { status: 200 });
+    }
+    if (u.pathname === '/api/external/teachers') {
+      return new Response(JSON.stringify({
+        ok: true,
+        meta: { total: 3, page: 1, limit: 200, totalPages: 1 },
+        teachers: [
+          { id: 't-admin', username: 'admin', name: 'admin', role: 'ADMIN', isActive: true },
+          { id: 't-amu', userId: 'u-amu', username: 'amu@gmail.com', name: 'Amu Nazmudin, S.Kom', role: 'STAFF', jabatan: 'Tata Usaha', nip: '198706175299', isActive: true, homeroomRombels: [] },
+          { id: 't-yang', userId: 'u-yang', username: 'yangyangbudiman', name: 'Yangyang Budiman, S.Pd', role: 'KEPSEK', jabatan: 'Kepala Sekolah', nip: '198108258488', isActive: true, homeroomRombels: [] }
+        ]
+      }), { status: 200 });
+    }
+    if (u.pathname === '/api/external/rombels') {
+      return new Response(JSON.stringify({
+        ok: true,
+        total: 1,
+        rombels: [
+          { id: 'rom-1', name: 'XII DKV Ganjil 2026/2027', className: 'XII DKV', schoolLevel: 'SMK', majorCode: 'DKV', majorName: 'Desian Komunikasi Visual', semester: 'Ganjil 2026/2027', isActiveSemester: true, studentCount: 34, homeroomTeacher: { id: 't-1', name: 'admin' } }
+        ]
+      }), { status: 200 });
+    }
+    if (u.pathname === '/api/external/auth/login' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      if (body.identifier === 'admin' && body.password === 'SimdikAdminPass!') {
+        return new Response(JSON.stringify({ ok: true, user: { id: 'u-adm', username: 'admin', name: 'admin', role: 'ADMIN' } }), { status: 200 });
+      }
+      if (body.identifier === 'amu@gmail.com' && body.password === 'SimdikStaff#1') {
+        return new Response(JSON.stringify({ ok: true, user: { id: 'u-amu', username: 'amu@gmail.com', name: 'Amu Nazmudin, S.Kom', role: 'STAFF' } }), { status: 200 });
+      }
+      if (body.identifier === 'yangyangbudiman' && body.password === 'SimdikKepsek#1') {
+        return new Response(JSON.stringify({ ok: true, user: { id: 'u-yang', username: 'yangyangbudiman', name: 'Yangyang Budiman, S.Pd', role: 'KEPSEK' } }), { status: 200 });
+      }
+      if (body.identifier === '2526011078' && body.password === 'PassSiswa') {
+        return new Response(JSON.stringify({ ok: true, user: { id: 'stu-1', username: '2526011078', nis: '2526011078', name: 'MANZALIA', role: 'STUDENT' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: false, error: 'Kredensial salah.' }), { status: 401 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  // 1. Login Super Admin bawaan sistem & aktifkan API Core SIMDIK
+  const superLogin = await loginAs(wsStore, verifyStore, 'admin', 'TestAdmin#Pass1');
+  assert.equal(superLogin.status, 200);
+  assert.equal(superLogin.json.user.isSuperAdmin, true);
+  assert.equal(superLogin.json.user.isBuiltInAccount, true);
+
+  const cfgRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'configure_simdik',
+    token: superLogin.json.token,
+    fetchImpl: mockSimdikFetch,
+    body: { baseUrl: 'https://app.al-hawari.sch.id', apiKey: 'mock_simdik_key_2026', ssoEnabled: true }
+  });
+  assert.equal(cfgRes.status, 200);
+  const cfgJson = await cfgRes.json();
+  assert.equal(cfgJson.simdikStatus.configured, true);
+  assert.equal(cfgJson.counts.activeStudents, 1);
+
+  // 2. Akun bawaan kepsek & tu tetap bisa login normal dengan password sistem lokal
+  const kepsekBuiltin = await loginAs(wsStore, verifyStore, 'kepsek', 'TestKepsek#Pass2');
+  assert.equal(kepsekBuiltin.status, 200);
+  const tuBuiltin = await loginAs(wsStore, verifyStore, 'tu', 'TestTu#Pass3');
+  assert.equal(tuBuiltin.status, 200);
+
+  // 3. Password eksternal SIMDIK 'admin' TIDAK BOLEH menembus / mengambil alih akun Super Admin lokal!
+  const hijackAttempt = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'login',
+    fetchImpl: mockSimdikFetch,
+    body: { username: 'admin', password: 'SimdikAdminPass!' }
+  });
+  assert.equal(hijackAttempt.status, 401, 'Super Admin lokal tidak boleh ditembus oleh password admin eksternal SIMDIK');
+
+  // 4. Super Admin & akun bawaan tidak dapat dihapus; Super Admin tidak dapat dinonaktifkan
+  const delSuper = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'manage_users',
+    token: superLogin.json.token,
+    body: { op: 'delete', targetUserId: 'usr_admin_1' }
+  });
+  assert.equal(delSuper.status, 403);
+  const delKepsek = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'manage_users',
+    token: superLogin.json.token,
+    body: { op: 'delete', targetUserId: 'usr_kepsek_1' }
+  });
+  assert.equal(delKepsek.status, 403);
+  const disableSuper = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'manage_users',
+    token: superLogin.json.token,
+    body: { op: 'update', targetUserId: 'usr_admin_1', active: false }
+  });
+  assert.equal(disableSuper.status, 403);
+
+  // 5. Login SSO SIMDIK untuk Staf TU & Kepala Sekolah SMP berhasil, sedangkan Siswa diblokir (403)
+  const studentBlocked = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'login',
+    fetchImpl: mockSimdikFetch,
+    body: { username: '2526011078', password: 'PassSiswa' }
+  });
+  assert.equal(studentBlocked.status, 403);
+
+  const staffSsoRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'login',
+    fetchImpl: mockSimdikFetch,
+    body: { username: 'amu@gmail.com', password: 'SimdikStaff#1' }
+  });
+  assert.equal(staffSsoRes.status, 200);
+  const staffSsoJson = await staffSsoRes.json();
+  assert.equal(staffSsoJson.user.role, 'tu');
+  assert.equal(staffSsoJson.user.authSource, 'simdik_sso');
+  assert.equal(staffSsoJson.user.nip, '198706175299');
+
+  const kepsekSsoRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'login',
+    fetchImpl: mockSimdikFetch,
+    body: { username: 'yangyangbudiman', password: 'SimdikKepsek#1' }
+  });
+  assert.equal(kepsekSsoRes.status, 200);
+  const kepsekSsoJson = await kepsekSsoRes.json();
+  assert.equal(kepsekSsoJson.user.role, 'kepsek');
+  assert.equal(kepsekSsoJson.unitId, 'smp');
+
+  // 6. Super Admin memegang kendali penuh atas akun SSO: bisa set PIN lokal & bisa menonaktifkan aksesnya!
+  const setPinRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'manage_users',
+    token: superLogin.json.token,
+    body: { op: 'update', targetUserId: staffSsoJson.user.id, newPassword: 'PinSuperAdmin#99' }
+  });
+  assert.equal(setPinRes.status, 200);
+  const loginWithLocalPin = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'login',
+    fetchImpl: mockSimdikFetch,
+    body: { username: 'amu@gmail.com', password: 'PinSuperAdmin#99' }
+  });
+  assert.equal(loginWithLocalPin.status, 200, 'PIN lokal dari Super Admin berlaku penuh');
+
+  await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'manage_users',
+    token: superLogin.json.token,
+    body: { op: 'update', targetUserId: staffSsoJson.user.id, active: false }
+  });
+  const blockedBySuperAdmin = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'login',
+    fetchImpl: mockSimdikFetch,
+    body: { username: 'amu@gmail.com', password: 'SimdikStaff#1' }
+  });
+  assert.equal(blockedBySuperAdmin.status, 403, 'Akun SSO yang dinonaktifkan Super Admin wajib ditolak meski password SIMDIK benar');
+
+  // 7. Endpoint GET siswa aktif, rombel, & sync direktori guru berjalan bersih
+  const stuRes = await callWorkspace({
+    wsStore, verifyStore, method: 'GET', action: 'simdik_students',
+    query: { activeOnly: 'true', schoolLevel: 'SMK' },
+    token: superLogin.json.token,
+    fetchImpl: mockSimdikFetch
+  });
+  assert.equal(stuRes.status, 200);
+  const stuJson = await stuRes.json();
+  assert.equal(stuJson.students.length, 1);
+  assert.equal(stuJson.students[0].majorName, 'Desain Komunikasi Visual', 'Typo Desian otomatis diperbaiki');
+  assert.equal(stuJson.students[0].ttl, 'Garut, 12 Mei 2008');
+
+  const syncDirRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'sync_simdik_directory',
+    token: superLogin.json.token,
+    fetchImpl: mockSimdikFetch,
+    body: { unit: 'smk' }
+  });
+  assert.equal(syncDirRes.status, 200);
+  const syncDirJson = await syncDirRes.json();
+  assert.ok(syncDirJson.staffDirectory.some(t => t.name.includes('Amu Nazmudin') && t.nip === '198706175299'));
+  assert.ok(!syncDirJson.staffDirectory.some(t => t.name === 'admin'), 'Akun teknis murni admin tidak masuk daftar guru surat');
+});
