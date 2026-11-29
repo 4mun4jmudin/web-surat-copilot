@@ -11,6 +11,10 @@ import { store } from '../state.js';
 import { uiIcon } from './icons.js';
 import { showToast } from './notification.js';
 import { renderDocx } from '../docx/render.js';
+import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
+import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
+import { attachInteractiveImages, attachInteractiveSignatureElements } from './imageCanvasHelper.js';
+import { getStoredAuthToken, recordOutgoingCloud } from '../sync/workspaceClient.js';
 import { downloadFile } from '../utils/download.js';
 import { createZipPackage } from '../utils/zip.js';
 import { renderReadOnlyDocumentHtml } from './outgoingLettersView.js';
@@ -25,7 +29,14 @@ import { DEFAULT_KOP_DATA_URL } from '../letters/defaultKop.js';
 import { sanitizeFilenamePart } from '../letters/smartNaming.js';
 import { LETTER_TYPE_CODES } from '../letters/numbering.js';
 import { resolveSchoolProfileForUnit } from '../letters/schoolProfile.js';
-import { registerBatchVerificationsInCloud, generateQrPngDataUrl } from '../letters/verification.js';
+import {
+  registerVerificationInCloud,
+  registerBatchVerificationsInCloud,
+  buildVerificationId,
+  buildVerificationPayload,
+  generateQrPngDataUrl
+} from '../letters/verification.js';
+import { setLastKnownSyncRev } from '../sync/liveSync.js';
 import { canSignWithRole } from '../auth/permissions.js';
 import {
   analyzeSpreadsheetForMailMergeWithAi,
@@ -47,7 +58,11 @@ import {
   normalizeTemplatePageSetup,
   normalizeSignatureConfig,
   buildRecipientVerificationEntry,
-  syncSignatureInCanvasPages
+  syncSignatureInCanvasPages,
+  adaptMailMergeSessionToUnit,
+  compactCombinedMailMergeMedia,
+  cleanMailMergePerihal,
+  buildMailMergeVerificationSummaryList
 } from '../letters/mailMerge.js';
 
 let cachedPreviewSampleQr = '';
@@ -448,6 +463,11 @@ function buildPreviewEnvelopeFromPages({
   recipientName = '-',
   signerRole = 'kepala_sekolah'
 } = {}) {
+  const cleanedPages = (Array.isArray(pages) ? pages : []).map((p) => ({
+    ...p,
+    html: String(p?.html || '<p><br></p>')
+      .replace(/\b(sig-el-selected|sig-el-dragging|is-selected)\b/g, '')
+  }));
   return {
     id: `mm_prev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title,
@@ -476,7 +496,7 @@ function buildPreviewEnvelopeFromPages({
       blocks: []
     },
     smartPagesSnapshot: {
-      pages,
+      pages: cleanedPages,
       letterOptions: {
         ...pageSetup,
         showKop: pageSetup.showKop !== false
@@ -697,6 +717,58 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       id: session.template.masterPages?.[i]?.id || `mm-page-${i + 1}`,
       html: el.innerHTML
     }));
+    // Sinkronkan atribut ukuran, wrap & posisi TTD/Barcode dari kanvas Word kembali ke signatureConfig
+    for (const el of editorEls) {
+      const tbl = el.querySelector('table.smart-sig-table, table[data-smart-role="signature"]');
+      if (!tbl) continue;
+      const cfg = normalizeSignatureConfig(session.template.signatureConfig);
+      const readNumAttr = (attr, fallback) => {
+        const raw = tbl.getAttribute(attr);
+        if (raw === null || raw === '') return fallback;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : fallback;
+      };
+      const aWrapEl = tbl.querySelector('.smart-sig-admin-wrap, [data-sig-role="admin"]');
+      const kWrapEl = tbl.querySelector('.smart-sig-kepsek-wrap, [data-sig-role="kepsek"]');
+      const qWrapEl = tbl.querySelector('.smart-sig-qr-wrap, [data-sig-role="qr"]');
+      cfg.leftColPct = readNumAttr('data-left-col-pct', cfg.leftColPct);
+      cfg.sigGapPct = readNumAttr('data-gap-pct', cfg.sigGapPct);
+      cfg.adminSigWidthCm = readNumAttr('data-admin-cm', cfg.adminSigWidthCm);
+      cfg.kepsekSigWidthCm = readNumAttr('data-kepsek-cm', cfg.kepsekSigWidthCm);
+      cfg.qrSizeCm = readNumAttr('data-qr-cm', cfg.qrSizeCm);
+      const aW = aWrapEl?.getAttribute('data-wrap-mode') || tbl.getAttribute('data-admin-wrap');
+      if (aW) cfg.adminWrapMode = aW;
+      const aX = aWrapEl?.getAttribute('data-ox-cm') ?? tbl.getAttribute('data-admin-ox');
+      if (aX !== null && aX !== '' && Number.isFinite(Number(aX))) cfg.adminOffsetXCm = Number(aX);
+      const aY = aWrapEl?.getAttribute('data-oy-cm') ?? tbl.getAttribute('data-admin-oy');
+      if (aY !== null && aY !== '' && Number.isFinite(Number(aY))) cfg.adminOffsetYCm = Number(aY);
+
+      const kW = kWrapEl?.getAttribute('data-wrap-mode') || tbl.getAttribute('data-kepsek-wrap');
+      if (kW) cfg.kepsekWrapMode = kW;
+      const kX = kWrapEl?.getAttribute('data-ox-cm') ?? tbl.getAttribute('data-kepsek-ox');
+      if (kX !== null && kX !== '' && Number.isFinite(Number(kX))) cfg.kepsekOffsetXCm = Number(kX);
+      const kY = kWrapEl?.getAttribute('data-oy-cm') ?? tbl.getAttribute('data-kepsek-oy');
+      if (kY !== null && kY !== '' && Number.isFinite(Number(kY))) cfg.kepsekOffsetYCm = Number(kY);
+
+      const qW = qWrapEl?.getAttribute('data-wrap-mode') || tbl.getAttribute('data-qr-wrap');
+      if (qW) cfg.qrWrapMode = qW;
+      const qX = qWrapEl?.getAttribute('data-ox-cm') ?? tbl.getAttribute('data-qr-ox');
+      if (qX !== null && qX !== '' && Number.isFinite(Number(qX))) cfg.qrOffsetXCm = Number(qX);
+      const qY = qWrapEl?.getAttribute('data-oy-cm') ?? tbl.getAttribute('data-qr-oy');
+      if (qY !== null && qY !== '' && Number.isFinite(Number(qY))) cfg.qrOffsetYCm = Number(qY);
+
+      const leftNameDom = tbl.querySelector('.smart-sig-left u')?.textContent?.trim() || '';
+      if (leftNameDom && leftNameDom !== cfg.leftName) {
+        cfg.leftName = leftNameDom;
+        cfg.leftNameCustom = true;
+        const leftNameInp = container.querySelector('#mm-sig-left-name');
+        if (leftNameInp && document.activeElement !== leftNameInp) {
+          leftNameInp.value = leftNameDom;
+        }
+      }
+      session.template.signatureConfig = normalizeSignatureConfig(cfg);
+      break;
+    }
   };
 
   const saveSelectionRange = (el) => {
@@ -1024,6 +1096,40 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         renderEditableCanvasWorkspace(hostEl, sheet);
       }
     });
+
+    if (pagesBox) {
+      attachInteractiveImages(pagesBox, {
+        onMutate: () => {
+          syncMasterPagesFromDom();
+        }
+      });
+      attachInteractiveSignatureElements(pagesBox, {
+        onMutate: (_evt, detail) => {
+          syncMasterPagesFromDom();
+          if (detail?.role) {
+            const cfg = normalizeSignatureConfig(session.template.signatureConfig);
+            const r = detail.role;
+            if (r === 'admin') {
+              if (detail.wrapMode) cfg.adminWrapMode = detail.wrapMode;
+              if (Number.isFinite(detail.oxCm)) cfg.adminOffsetXCm = detail.oxCm;
+              if (Number.isFinite(detail.oyCm)) cfg.adminOffsetYCm = detail.oyCm;
+              if (Number.isFinite(detail.widthCm)) cfg.adminSigWidthCm = detail.widthCm;
+            } else if (r === 'kepsek') {
+              if (detail.wrapMode) cfg.kepsekWrapMode = detail.wrapMode;
+              if (Number.isFinite(detail.oxCm)) cfg.kepsekOffsetXCm = detail.oxCm;
+              if (Number.isFinite(detail.oyCm)) cfg.kepsekOffsetYCm = detail.oyCm;
+              if (Number.isFinite(detail.widthCm)) cfg.kepsekSigWidthCm = detail.widthCm;
+            } else if (r === 'qr') {
+              if (detail.wrapMode) cfg.qrWrapMode = detail.wrapMode;
+              if (Number.isFinite(detail.oxCm)) cfg.qrOffsetXCm = detail.oxCm;
+              if (Number.isFinite(detail.oyCm)) cfg.qrOffsetYCm = detail.oyCm;
+              if (Number.isFinite(detail.widthCm)) cfg.qrSizeCm = detail.widthCm;
+            }
+            session.template.signatureConfig = cfg;
+          }
+        }
+      });
+    }
   };
 
   const openVaultTemplatePickerModal = () => {
@@ -1640,6 +1746,11 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
               <h2 class="mm-top-title">Generator Surat Massal + Kanvas Word Pro</h2>
             </div>
             <div class="mm-top-cmd-actions">
+              <div class="mm-unit-switch-bar" role="group" title="Alihkan Kop, Kepala Sekolah, TU/Admin, kode nomor &amp; isi dokumen (SMK / SMP)">
+                <button type="button" class="mm-unit-pill ${(session.template.unitMode || 'auto') === 'auto' ? 'is-active' : ''}" data-mm-switch-unit="auto">Auto</button>
+                <button type="button" class="mm-unit-pill ${session.template.unitMode === 'smk' ? 'is-active' : ''}" data-mm-switch-unit="smk">SMK</button>
+                <button type="button" class="mm-unit-pill ${session.template.unitMode === 'smp' ? 'is-active' : ''}" data-mm-switch-unit="smp">SMP</button>
+              </div>
               <button type="button" id="mm-btn-import-wordpro" class="btn btn-sm btn-primary" title="Pakai dokumen aktif di Word Pro sebagai template">
                 ${uiIcon('sparkle', 13)} <span>Ambil Word Pro</span>
               </button>
@@ -1771,8 +1882,14 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
                 <button type="button" id="mm-btn-export-zip" class="btn btn-sm btn-secondary">
                   ${uiIcon('archive', 13)} <span>ZIP (.docx Terpisah)</span>
                 </button>
+                <button type="button" id="mm-btn-export-pdf" class="btn btn-sm btn-secondary" title="Unduh langsung semua surat gabungan menjadi 1 berkas PDF">
+                  ${uiIcon('filePdf', 13)} <span>Unduh PDF</span>
+                </button>
                 <button type="button" id="mm-btn-print-all" class="btn btn-sm btn-secondary">
-                  ${uiIcon('printer', 13)} <span>Cetak / PDF (1 Hal/Siswa)</span>
+                  ${uiIcon('printer', 13)} <span>Cetak (1 Hal/Siswa)</span>
+                </button>
+                <button type="button" id="mm-btn-save-outgoing" class="btn btn-sm btn-success" title="Simpan semua surat Mail Merge menjadi 1 arsip gabungan di Surat Keluar">
+                  ${uiIcon('sendOut', 13)} <span>Simpan ke Surat Keluar</span>
                 </button>
                 <button type="button" id="mm-btn-open-wordpro" class="btn btn-sm btn-secondary" title="Buka surat siswa yang dipilih ke Word Pro">
                   ${uiIcon('externalLink', 13)} <span>Buka Word Pro</span>
@@ -2084,8 +2201,38 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       });
     };
 
+    const applyUnitSwitch = (nextUnit) => {
+      if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
+      session.authorizedBatchKey = '';
+      session.qrCache?.clear?.();
+      const stNow = store.getState();
+      const adapted = adaptMailMergeSessionToUnit(session, nextUnit, {
+        schoolProfile: stNow.schoolProfile || {},
+        kopGallery: stNow.kopGallery || [],
+        renderSignatureTableHtmlFn: renderSignatureTableHtml
+      });
+      session.template = adapted.template;
+      const unitSelect = container.querySelector('#mm-input-unit');
+      if (unitSelect) unitSelect.value = session.template.unitMode || 'auto';
+      const msg = nextUnit === 'smp'
+        ? '✓ Dialihkan ke SMP IT Al-Hawari (Kop SMP, Yangyang Budiman, S.Pd. & Yoga Yudistira).'
+        : (nextUnit === 'smk'
+          ? '✓ Dialihkan ke SMK IT Al-Hawari (Kop SMK, Dian Nurhamdani, S.Pd. & Tanti Nurkomalasari).'
+          : '✓ Mode unit otomatis (mendeteksi SMP/SMK dari tiap baris Excel).');
+      showToast(msg, 'success');
+      renderFull();
+    };
+
+    container.querySelectorAll('[data-mm-switch-unit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyUnitSwitch(btn.dataset.mmSwitchUnit || 'auto');
+      });
+    });
+
     bindVal('#mm-input-code', 'change', el => { session.template.kodeJenisSurat = el.value; });
-    bindVal('#mm-input-unit', 'change', el => { session.template.unitMode = el.value; });
+    container.querySelector('#mm-input-unit')?.addEventListener('change', (e) => {
+      applyUnitSwitch(e.target.value || 'auto');
+    });
     bindVal('#mm-input-signer', 'change', el => { session.template.signerRole = el.value; });
     bindVal('#mm-input-seq', 'input', el => {
       session.startSequence = Math.max(1, parseInt(el.value || '1', 10) || 1);
@@ -2140,9 +2287,14 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       ensureSigCfg().useAdminSigImage = el.checked;
       syncMasterCanvasSignature(session, { preserveLayout: true });
     });
-    bindVal('#mm-sig-left-lead', 'input', el => { ensureSigCfg().leftLead = el.value; syncMasterCanvasSignature(session, { preserveLayout: false }); });
-    bindVal('#mm-sig-left-title', 'input', el => { ensureSigCfg().leftTitle = el.value; syncMasterCanvasSignature(session, { preserveLayout: false }); });
-    bindVal('#mm-sig-left-name', 'input', el => { ensureSigCfg().leftName = el.value; syncMasterCanvasSignature(session, { preserveLayout: false }); });
+    bindVal('#mm-sig-left-lead', 'input', el => { ensureSigCfg().leftLead = el.value; syncMasterCanvasSignature(session, { preserveLayout: true }); });
+    bindVal('#mm-sig-left-title', 'input', el => { ensureSigCfg().leftTitle = el.value; syncMasterCanvasSignature(session, { preserveLayout: true }); });
+    bindVal('#mm-sig-left-name', 'input', el => {
+      const c = ensureSigCfg();
+      c.leftName = el.value;
+      c.leftNameCustom = true;
+      syncMasterCanvasSignature(session, { preserveLayout: true });
+    });
     bindVal('#mm-chk-right-kepsek-sig', 'change', el => {
       ensureSigCfg().showRightKepsekSig = el.checked;
       session.authorizedBatchKey = '';
@@ -2196,7 +2348,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     container.querySelector('#mm-quick-left-admin-toggle')?.addEventListener('change', (e) => {
       if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
       ensureSigCfg().showLeftAdminSig = Boolean(e.target.checked);
-      syncMasterCanvasSignature(session, { preserveLayout: false });
+      syncMasterCanvasSignature(session, { preserveLayout: true });
       renderFull();
     });
 
@@ -2222,7 +2374,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
           const lbl = container.querySelector(ls);
           if (lbl) lbl.textContent = `${val}${unitSuffix}`;
         });
-        syncMasterCanvasSignature(session, { preserveLayout: false });
+        syncMasterCanvasSignature(session, { preserveLayout: true });
         renderRightWorkspace();
       });
     };
@@ -2244,6 +2396,16 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       cfg.sigImgWidthCm = 3.1;
       cfg.adminSigWidthCm = 3.1;
       cfg.kepsekSigWidthCm = 3.1;
+      cfg.adminWrapMode = 'in_line';
+      cfg.adminOffsetXCm = 0;
+      cfg.adminOffsetYCm = 0;
+      cfg.kepsekWrapMode = 'in_line';
+      cfg.kepsekOffsetXCm = 0;
+      cfg.kepsekOffsetYCm = 0;
+      cfg.qrWrapMode = 'in_line';
+      cfg.qrOffsetXCm = 0;
+      cfg.qrOffsetYCm = 0;
+      cfg.leftNameCustom = false;
       syncMasterCanvasSignature(session, { preserveLayout: false });
       showToast('✓ Posisi & ukuran TTD dikembalikan ke tata letak standar kanan yang rapi.', 'success');
       renderFull();
@@ -2409,7 +2571,8 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
           ...opts,
           ...(isAuthorized && verificationEntries.length > 0 ? { verificationEntries } : {})
         });
-        const blob = await renderDocx(combinedDoc, 'blob');
+        const exportCombinedDoc = await prepareDocModelForDocxExport(combinedDoc);
+        const blob = await renderDocx(exportCombinedDoc, 'blob');
         const safeTitle = sanitizeFilenamePart(session.template.letterTitle || 'Mail_Merge', 'Mail_Merge');
         downloadFile(blob, `${safeTitle}_${units.length}_Surat.docx`);
         showToast(`✓ Berhasil mengunduh ${units.length} surat dalam 1 file Word!`, 'success');
@@ -2439,6 +2602,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
             ...opts,
             verificationEntry: isAuthorized ? (verificationEntries[idx] || null) : null
           });
+          const exportDoc = await prepareDocModelForDocxExport(docModel);
           const recipient = docModel.letterData?.formData?.recipientName || `Penerima_${idx + 1}`;
           const safeRec = sanitizeFilenamePart(recipient, `Penerima_${idx + 1}`);
           const unitTag = (docModel.targetUnitId || 'smk').toUpperCase();
@@ -2447,7 +2611,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
           const dupCount = usedNames.get(baseName) || 0;
           usedNames.set(baseName, dupCount + 1);
           if (dupCount > 0) baseName = `${baseName}_${dupCount + 1}`;
-          zipFiles[`${baseName}.docx`] = await renderDocx(docModel, 'uint8array');
+          zipFiles[`${baseName}.docx`] = await renderDocx(exportDoc, 'uint8array');
         }
 
         const zipBlob = await createZipPackage(zipFiles, 'blob');
@@ -2455,6 +2619,71 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         showToast(`✓ Paket ZIP berisi ${units.length} file Word berhasil diunduh.`, 'success');
       } catch (err) {
         showToast(`Gagal membuat paket ZIP: ${err.message}`, 'error');
+      }
+    });
+
+    container.querySelector('#mm-btn-export-pdf')?.addEventListener('click', async () => {
+      if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
+      const units = buildRecipientUnits(sheet.records, session.template);
+      if (units.length === 0) {
+        showToast('Centang minimal 1 penerima terlebih dahulu.', 'warning');
+        return;
+      }
+      const pageSetup = normalizeTemplatePageSetup(session.template.pageSetup, store.getLetterOptions?.() || {});
+      const isAuthorized = isCurrentBatchAuthorized(session, units);
+      const opts = buildMergeOptions(session, { isAuthorized });
+      const verificationEntries = getAuthorizedEntriesForUnits(session, units);
+      const safeTitle = sanitizeFilenamePart(session.template.letterTitle || 'Mail_Merge', 'Mail_Merge');
+      const progress = createSahkanProgressController({
+        title: 'Menyusun Berkas PDF Massal',
+        completeTitle: 'Berkas PDF Siap (100%)',
+        failTitle: 'Ekspor PDF Gagal',
+        subtitle: `${units.length} surat aktif • Kertas ${(pageSetup.paperSize || 'a4').toUpperCase()}`,
+        steps: [
+          'Menyiapkan tata letak seluruh halaman',
+          'Mengonversi halaman menjadi lembaran PDF',
+          'Menggabungkan & mengunduh berkas PDF'
+        ]
+      });
+      try {
+        progress.update(5, `Menyusun ${units.length} halaman surat...`, 0);
+        const parser = document.createElement('div');
+        const sheetHtmlList = [];
+        for (let idx = 0; idx < units.length; idx++) {
+          const built = buildRecipientPreviewEnvelope(session, units[idx], idx, {
+            ...opts,
+            isAuthorized,
+            verificationEntry: isAuthorized ? (verificationEntries[idx] || null) : null
+          });
+          parser.innerHTML = renderReadOnlyDocumentHtml(built.envelope, { signatureMode: 'manual', isForPrint: true });
+          parser.querySelectorAll('.smart-paper-sheet').forEach((shEl) => {
+            sheetHtmlList.push({
+              html: shEl.outerHTML,
+              paperSize: built.pageSetup?.paperSize || pageSetup.paperSize,
+              orientation: built.pageSetup?.orientation || pageSetup.orientation
+            });
+          });
+          if (idx % 20 === 19) {
+            progress.update(5 + Math.round(((idx + 1) / units.length) * 20), `Mempersiapkan data ${idx + 1}/${units.length}...`, 0);
+            await new Promise(r => setTimeout(r, 0));
+          }
+        }
+        const res = await exportPaperSheetsToPdf({
+          sheetHtmlList,
+          paperSize: pageSetup.paperSize,
+          orientation: pageSetup.orientation,
+          fileName: `${safeTitle}_${units.length}_Surat.pdf`,
+          scale: units.length > 50 ? 1.35 : 1.5,
+          onProgress: ({ done, total }) => {
+            const pct = 25 + Math.round((done / Math.max(1, total)) * 70);
+            progress.update(pct, `Merender halaman ${done} dari ${total} ke PDF...`, done >= total ? 2 : 1);
+          }
+        });
+        await progress.complete(`✓ PDF ${res.pageCount} halaman selesai diunduh!`);
+        showToast(`✓ Berhasil mengunduh ${safeTitle}_${units.length}_Surat.pdf (${res.pageCount} halaman)!`, 'success');
+      } catch (err) {
+        await progress.fail(`Gagal membuat PDF: ${err.message || 'kesalahan tidak diketahui'}`);
+        showToast(`Gagal mengekspor PDF: ${err.message}`, 'error');
       }
     });
 
@@ -2497,6 +2726,291 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
           sandbox.remove();
         }
       });
+    });
+
+    container.querySelector('#mm-btn-save-outgoing')?.addEventListener('click', async () => {
+      if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
+      const units = buildRecipientUnits(sheet.records, session.template);
+      if (units.length === 0) {
+        showToast('Centang minimal 1 penerima terlebih dahulu.', 'warning');
+        return;
+      }
+      const isAuthorized = isCurrentBatchAuthorized(session, units);
+      const opts = buildMergeOptions(session, { isAuthorized });
+      const verificationEntries = getAuthorizedEntriesForUnits(session, units);
+      const pageSetup = normalizeTemplatePageSetup(session.template.pageSetup, store.getLetterOptions?.() || {});
+      const sigCfg = normalizeSignatureConfig(session.template.signatureConfig);
+      const progress = createSahkanProgressController({
+        title: 'Menyimpan Gabungan ke Surat Keluar',
+        completeTitle: 'Tersimpan & Tersinkron (100%)',
+        failTitle: 'Gagal Menyimpan Surat',
+        subtitle: `Menggabungkan ${units.length} surat penerima ke dalam 1 arsip Surat Keluar`,
+        steps: [
+          'Menggabungkan seluruh halaman siswa',
+          'Menyinkronkan verifikasi QR & aset bersama',
+          'Mencatat ke Buku Surat Keluar'
+        ]
+      });
+
+      try {
+        progress.update(10, `Menyusun ${units.length} surat penerima menjadi 1 arsip gabungan...`, 0);
+        const combinedPages = [];
+        let firstBuilt = null;
+        let lastBuilt = null;
+        const unitSet = new Set();
+        const resolvedVerEntries = [];
+
+        for (let idx = 0; idx < units.length; idx++) {
+          let verEntry = isAuthorized ? (verificationEntries[idx] || null) : null;
+          if (isAuthorized && sigCfg.rightQrMode === 'qr' && !verEntry) {
+            verEntry = getCachedVerificationForRecipient(session, units[idx], idx, opts)?.entry || null;
+          }
+          resolvedVerEntries.push(verEntry);
+
+          const built = buildRecipientPreviewEnvelope(session, units[idx], idx, {
+            ...opts,
+            isAuthorized,
+            verificationEntry: verEntry
+          });
+          if (idx === 0) firstBuilt = built;
+          lastBuilt = built;
+          if (built.targetUnitId) unitSet.add(built.targetUnitId);
+          const recSchool = built.envelope?.documentSnapshot?.letterData?.schoolProfile || opts.schoolProfile || {};
+          const recKop = built.envelope?.documentSnapshot?.letterData?.kopImage || recSchool.kopImage || '';
+          const recPages = Array.isArray(built.envelope?.smartPagesSnapshot?.pages) ? built.envelope.smartPagesSnapshot.pages : [];
+          recPages.forEach((p, pIdx) => {
+            combinedPages.push({
+              id: `mm-out-${idx + 1}-${pIdx + 1}`,
+              html: String(p?.html || '<p><br></p>'),
+              showKop: pIdx === 0 && pageSetup.showKop !== false,
+              kopImage: pIdx === 0 ? recKop : '',
+              targetUnitId: built.targetUnitId || recSchool.unitId || 'smk'
+            });
+          });
+          if (idx % 25 === 24) {
+            progress.update(10 + Math.round(((idx + 1) / units.length) * 40), `Menggabungkan surat ${idx + 1}/${units.length}...`, 0);
+            await new Promise(r => setTimeout(r, 0));
+          }
+        }
+
+        progress.update(55, 'Meringkas aset & memeriksa sinkronisasi publik...', 1);
+        const compacted = compactCombinedMailMergeMedia(combinedPages);
+        const startSeq = Math.max(1, Number(session.startSequence) || 1);
+        const endSeq = startSeq + units.length - 1;
+        const firstNomor = firstBuilt?.nomorSurat || '-';
+        const nomorLabel = units.length > 1
+          ? `${firstNomor} s.d. #${String(endSeq).padStart(3, '0')} (${units.length} Surat)`
+          : firstNomor;
+        const sampleNames = units
+          .slice(0, 3)
+          .map((u, i) => (session.template.recipientField ? resolveRowValue(u.primaryRow, session.template.recipientField) : u.key) || `Penerima ${i + 1}`)
+          .filter(Boolean)
+          .join(', ');
+        const recipientLabel = units.length === 1
+          ? (firstBuilt?.envelope?.recipientName || sampleNames || '-')
+          : `Gabungan ${units.length} Penerima (${sampleNames}${units.length > 3 ? ', dst.' : ''})`;
+
+        const firstSchool = firstBuilt?.envelope?.documentSnapshot?.letterData?.schoolProfile || store.getSchoolProfile() || {};
+        const primaryUnitId = session.template.unitMode === 'smp'
+          ? 'smp'
+          : (session.template.unitMode === 'smk' ? 'smk' : (firstBuilt?.targetUnitId || store.getActiveUnitId?.() || 'smk'));
+        const baseTitle = (firstBuilt?.envelope?.title || session.template.letterTitle || 'SURAT MAIL MERGE').trim();
+        const firstBuiltPerihal = firstBuilt?.envelope?.documentSnapshot?.letterData?.formData?.perihal || firstBuilt?.envelope?.perihal || '';
+        const cleanPerihal = cleanMailMergePerihal(session.template.halTemplate, baseTitle, units.length, firstBuiltPerihal);
+        const isSahCombined = Boolean(isAuthorized && (sigCfg.rightQrMode === 'qr' || sigCfg.rightQrMode === 'digital'));
+
+        let allChildrenPublicSynced = true;
+        if (isAuthorized && sigCfg.rightQrMode === 'qr') {
+          const unsyncedEntries = resolvedVerEntries.filter(v => v && !v.registered && v.payload);
+          if (unsyncedEntries.length > 0) {
+            progress.update(62, `Menyinkronkan ${unsyncedEntries.length} barcode QR siswa ke server publik...`, 1);
+            const batchRes = await registerBatchVerificationsInCloud(unsyncedEntries.map(v => v.payload), {
+              chunkSize: 35,
+              onProgress: ({ processed, total }) => {
+                const p = 62 + Math.round((processed / Math.max(1, total)) * 16);
+                progress.update(p, `Sinkron QR publik ${processed}/${total} siswa...`, 1);
+              }
+            });
+            if (batchRes.ok && batchRes.registeredCount > 0) {
+              unsyncedEntries.slice(0, batchRes.registeredCount).forEach((v) => { v.registered = true; });
+            }
+            allChildrenPublicSynced = Boolean(batchRes.ok && batchRes.registeredCount === unsyncedEntries.length);
+          }
+        }
+
+        const mailMergeVerifications = isAuthorized && sigCfg.rightQrMode === 'qr'
+          ? buildMailMergeVerificationSummaryList(resolvedVerEntries, primaryUnitId)
+          : [];
+
+        const typeCode = (session.template.kodeJenisSurat || 'PBR').toUpperCase();
+        const yearNow = new Date().getFullYear();
+        let batchVerificationPayload = null;
+        let batchSyncOk = false;
+        if (isSahCombined) {
+          const batchVerId = buildVerificationId(typeCode, yearNow);
+          batchVerificationPayload = buildVerificationPayload({
+            entry: {
+              typeCode,
+              sequenceNumber: startSeq,
+              year: yearNow,
+              nomorSurat: nomorLabel,
+              title: units.length > 1 ? `${baseTitle} (Gabungan ${units.length} Surat)` : baseTitle,
+              perihal: cleanPerihal,
+              recipientName: recipientLabel,
+              tanggalSurat: opts.letterDateText,
+              summary: `Arsip gabungan Mail Merge ${units.length} penerima (${Array.from(unitSet).map(u => u.toUpperCase()).join('/') || primaryUnitId.toUpperCase()}), nomor ${firstNomor} s.d. ${lastBuilt?.nomorSurat || firstNomor}.`,
+              verificationId: batchVerId
+            },
+            school: firstSchool,
+            signerRole: session.template.signerRole || 'kepala_sekolah',
+            verificationId: batchVerId
+          });
+        }
+
+        const authUser = store.getState().authUser;
+        const canAccessPrimaryUnit = authUser?.unitId === 'all'
+          || authUser?.role === 'admin'
+          || authUser?.unitId === primaryUnitId;
+        const cloudRequestUnitId = canAccessPrimaryUnit ? primaryUnitId : (store.getActiveUnitId?.() || 'smk');
+        const hasAuthToken = Boolean(getStoredAuthToken());
+
+        if (isSahCombined && batchVerificationPayload && !hasAuthToken) {
+          const pubRes = await registerVerificationInCloud(batchVerificationPayload);
+          batchSyncOk = Boolean(pubRes.ok);
+        }
+
+        const entryPayload = {
+          sequenceNumber: startSeq,
+          typeCode,
+          nomorSurat: nomorLabel,
+          title: units.length > 1 ? `${baseTitle} (Gabungan ${units.length} Surat)` : baseTitle,
+          recipientName: recipientLabel,
+          perihal: cleanPerihal,
+          tanggalSurat: opts.letterDateText,
+          summary: `Gabungan Mail Merge ${units.length} surat (${Array.from(unitSet).map(u => u.toUpperCase()).join('/') || primaryUnitId.toUpperCase()}): ${firstNomor} s.d. ${lastBuilt?.nomorSurat || firstNomor}.`,
+          signerRole: session.template.signerRole || 'kepala_sekolah',
+          signerTitle: session.template.signerRole === 'tata_usaha' ? (firstSchool.tuTitle || 'Kepala Tata Usaha') : (firstSchool.principalTitle || 'Kepala Sekolah'),
+          signerName: session.template.signerRole === 'tata_usaha' ? (firstSchool.tuName || '-') : (firstSchool.principalName || 'Kepala Sekolah'),
+          signerNip: session.template.signerRole === 'tata_usaha' ? (firstSchool.tuNip || '-') : (firstSchool.principalNip || '-'),
+          signerRank: session.template.signerRole === 'tata_usaha' ? (firstSchool.tuRank || '') : (firstSchool.principalRank || ''),
+          isVerifiedSah: isSahCombined,
+          verificationStatus: isSahCombined ? 'sah' : 'unverified',
+          verificationMode: isSahCombined ? sigCfg.rightQrMode : '',
+          ...(batchVerificationPayload ? {
+            verificationId: batchVerificationPayload.verificationId,
+            verificationUrl: batchVerificationPayload.verificationUrl,
+            manageToken: batchVerificationPayload.manageToken,
+            verificationStatement: batchVerificationPayload.verificationStatement,
+            verificationDetails: batchVerificationPayload.details
+          } : {}),
+          mailMergeVerifications,
+          cloudSynced: false,
+          pendingCloudSync: false,
+          cloudSyncError: '',
+          authorizedAt: isSahCombined ? new Date().toISOString() : null,
+          sourceMode: 'mail_merge_combined',
+          isCombinedMailMerge: true,
+          showKopEachPage: true,
+          mergeCount: units.length,
+          unitId: primaryUnitId,
+          document: {
+            profile: pageSetup.paperSize === 'f4' ? 'suratDinasF4' : 'suratDinas',
+            paperSize: pageSetup.paperSize,
+            orientation: pageSetup.orientation,
+            customMargins: pageSetup.margins,
+            fontFamily: pageSetup.fontFamily,
+            fontSize: pageSetup.fontSize,
+            lineSpacing: pageSetup.lineSpacing,
+            pageSetup,
+            targetUnitId: primaryUnitId,
+            letterData: {
+              schoolProfile: firstSchool,
+              kopImage: firstSchool?.kopImage || '',
+              options: pageSetup,
+              formData: {
+                nomorSurat: nomorLabel,
+                tanggalSurat: opts.letterDateText,
+                perihal: cleanPerihal,
+                recipientName: recipientLabel
+              }
+            },
+            blocks: []
+          },
+          smartPagesSnapshot: {
+            pages: compacted.pages,
+            sharedMedia: compacted.sharedMedia,
+            letterOptions: {
+              ...pageSetup,
+              showKop: pageSetup.showKop !== false
+            }
+          },
+          skipAutoAdvanceNumber: true
+        };
+
+        progress.update(82, 'Menyimpan arsip gabungan & menerbitkan ke Surat Keluar semua pengguna...', 2);
+        const memorySnapshot = entryPayload.smartPagesSnapshot;
+        let savedCloud = false;
+        let cloudErrMsg = '';
+        if (hasAuthToken) {
+          const cloudRes = await recordOutgoingCloud({
+            authorizeSah: false,
+            signerRole: entryPayload.signerRole,
+            verificationPayload: batchVerificationPayload,
+            entry: {
+              ...entryPayload,
+              documentSnapshot: entryPayload.document
+            }
+          }, cloudRequestUnitId);
+          if (cloudRes.ok && cloudRes.item) {
+            const finalCloudItem = {
+              ...cloudRes.item,
+              ...(cloudRes.item.hasExternalSnapshot && !cloudRes.item.smartPagesSnapshot?.pages?.length && memorySnapshot
+                ? { smartPagesSnapshot: memorySnapshot }
+                : {}),
+              cloudSynced: isSahCombined
+                ? Boolean(allChildrenPublicSynced && (cloudRes.item.cloudSynced || cloudRes.verification))
+                : true,
+              pendingCloudSync: false,
+              cloudSyncError: ''
+            };
+            store.upsertOutgoingLetterFromCloud(finalCloudItem);
+            if (cloudRes.syncRev) setLastKnownSyncRev(cloudRes.syncRev);
+            savedCloud = true;
+          } else {
+            cloudErrMsg = cloudRes.error || 'Gagal tersambung ke server workspace.';
+          }
+        }
+        if (!savedCloud) {
+          store.addOutgoingLetter({
+            ...entryPayload,
+            cloudSynced: hasAuthToken ? false : Boolean(isSahCombined && batchSyncOk && allChildrenPublicSynced),
+            pendingCloudSync: hasAuthToken,
+            cloudSyncError: cloudErrMsg
+          });
+        }
+
+        if (hasAuthToken && !savedCloud) {
+          await progress.fail(
+            `Gagal menyimpan ke server cloud (${cloudErrMsg}). Arsip disimpan sementara secara LOKAL — buka tab Surat Keluar lalu klik "Sync Server" agar muncul di browser lain & HP.`
+          );
+          showToast(`Arsip disimpan LOKAL saja — gagal upload ke server: ${cloudErrMsg}`, 'error');
+        } else {
+          await progress.complete(
+            hasAuthToken
+              ? `✓ ${units.length} surat tersimpan di Server Cloud & dapat dilihat di seluruh perangkat!`
+              : `✓ ${units.length} surat tersimpan secara lokal (Mode Offline).`
+          );
+          showToast(
+            hasAuthToken
+              ? `✓ ${units.length} surat Mail Merge tersimpan di Server Cloud & aktif untuk semua perangkat.`
+              : `✓ ${units.length} surat Mail Merge tersimpan secara lokal.`,
+            'success'
+          );
+        }
+      } catch (err) {
+        await progress.fail(`Gagal menyimpan ke Surat Keluar: ${err.message || 'kesalahan tidak diketahui'}`);
+        showToast(`Gagal menyimpan ke Surat Keluar: ${err.message}`, 'error');
+      }
     });
 
     container.querySelector('#mm-btn-open-wordpro')?.addEventListener('click', () => {

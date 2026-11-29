@@ -70,12 +70,14 @@ export function computePrintableDimsMm({ paperSize = 'a4', orientation = 'portra
 export function normalizeQrPlacement(raw = null, pageCount = 1) {
   const maxPageIdx = Math.max(0, (Number(pageCount) || 1) - 1);
   const src = raw && typeof raw === 'object' ? raw : {};
+  const layerRaw = String(src.layer || 'front').toLowerCase();
+  const layer = layerRaw === 'behind' ? 'behind' : (layerRaw === 'top_bottom' ? 'top_bottom' : 'front');
   return {
     pageIndex: Math.min(maxPageIdx, Math.max(0, Math.round(Number(src.pageIndex) || 0))),
-    xPct: Number(clampNum(src.xPct, 0, 92, 68).toFixed(2)),
-    yPct: Number(clampNum(src.yPct, 0, 92, 64).toFixed(2)),
-    sizePx: Math.round(clampNum(src.sizePx, 48, 190, 86)),
-    layer: src.layer === 'behind' ? 'behind' : 'front',
+    xPct: Number(clampNum(src.xPct, -12, 98, 68).toFixed(2)),
+    yPct: Number(clampNum(src.yPct, -8, 98, 64).toFixed(2)),
+    sizePx: Math.round(clampNum(src.sizePx, 48, 220, 86)),
+    layer,
     visibleOnCanvas: src.visibleOnCanvas !== false,
     showCaption: src.showCaption !== false,
     customPositioned: Boolean(src.customPositioned)
@@ -699,9 +701,11 @@ export function buildFloatingQrElementHtml({
   if (!qrDataUrl) return '';
   const p = normalizeQrPlacement(placement, pageCount);
   const caption = buildQrCaptionLines({ signerRole, school, principalName, signerName });
-  const layerClass = p.layer === 'behind' ? 'layer-behind' : 'layer-front';
+  const layerClass = p.layer === 'behind'
+    ? 'layer-behind'
+    : (p.layer === 'top_bottom' ? 'layer-top-bottom' : 'layer-front');
   const repositionClass = interactive && repositioning ? 'is-repositioning' : '';
-  const canDragDirectly = interactive && (p.layer === 'front' || repositioning);
+  const canDragDirectly = interactive && (p.layer !== 'behind' || repositioning);
 
   const resizeHandleHtml = interactive
     ? `<div class="floating-qr-resize no-print" data-qr-resize="true" draggable="false" title="Tarik untuk ubah ukuran Barcode QR"></div>`
@@ -764,11 +768,15 @@ export function buildFloatingQrContextMenuHtml({ placement = {}, pageCount = 1 }
     <div class="fqr-ctx-group">
       <button type="button" class="fqr-ctx-item ${p.layer === 'front' ? 'active' : ''}" data-qr-action="set-layer" data-layer="front">
         <span class="fqr-ctx-check">${p.layer === 'front' ? '✓' : ''}</span>
-        <span>Di Depan Teks</span>
+        <span>Di Depan Teks (In Front of Text)</span>
       </button>
       <button type="button" class="fqr-ctx-item ${p.layer === 'behind' ? 'active' : ''}" data-qr-action="set-layer" data-layer="behind">
         <span class="fqr-ctx-check">${p.layer === 'behind' ? '✓' : ''}</span>
-        <span>Di Belakang Teks</span>
+        <span>Di Belakang Teks (Behind Text)</span>
+      </button>
+      <button type="button" class="fqr-ctx-item ${p.layer === 'top_bottom' ? 'active' : ''}" data-qr-action="set-layer" data-layer="top_bottom">
+        <span class="fqr-ctx-check">${p.layer === 'top_bottom' ? '✓' : ''}</span>
+        <span>Antara Teks Atas-Bawah (Top &amp; Bottom)</span>
       </button>
       ${behindDragOptionHtml}
     </div>
@@ -984,7 +992,8 @@ export function mountInteractiveFloatingQr({
         ev.stopPropagation();
         const act = btn.dataset.qrAction;
         if (act === 'set-layer') {
-          const nextLayer = btn.dataset.layer === 'behind' ? 'behind' : 'front';
+          const rawL = btn.dataset.layer;
+          const nextLayer = rawL === 'behind' ? 'behind' : (rawL === 'top_bottom' ? 'top_bottom' : 'front');
           isRepositioningBehind = false;
           closeActiveQrContextMenu();
           commit({ layer: nextLayer, customPositioned: true }, true);
@@ -1227,11 +1236,13 @@ export function mountInteractiveFloatingQr({
             if (curRect.width <= 10 || curRect.height <= 10) return;
 
             const boxRect = box.getBoundingClientRect();
-            const maxLeft = Math.max(1, curRect.width - boxRect.width);
-            const maxTop = Math.max(1, curRect.height - boxRect.height);
+            const minLeft = -boxRect.width * 0.4;
+            const maxLeft = curRect.width - boxRect.width * 0.2;
+            const minTop = -boxRect.height * 0.3;
+            const maxTop = curRect.height - boxRect.height * 0.2;
 
-            const rawLeft = clampNum(mEv.clientX - grabOffsetX - curRect.left, 0, maxLeft, 0);
-            const rawTop = clampNum(mEv.clientY - grabOffsetY - curRect.top, 0, maxTop, 0);
+            const rawLeft = clampNum(mEv.clientX - grabOffsetX - curRect.left, minLeft, maxLeft, 0);
+            const rawTop = clampNum(mEv.clientY - grabOffsetY - curRect.top, minTop, maxTop, 0);
 
             lastX = Number(((rawLeft / curRect.width) * 100).toFixed(2));
             lastY = Number(((rawTop / curRect.height) * 100).toFixed(2));

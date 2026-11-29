@@ -27,6 +27,8 @@ import { renderCanvasVaultBadge, openLockedMasterSaveChoiceModal, buildMetaAutoS
 import { mountCompactChatDrawer } from './aiChatWorkspace.js';
 import { LETTER_TYPE_CODES, formatSmartNomorSurat } from '../letters/numbering.js';
 import { extractDocumentMetadata, buildDocumentDownloadFilename } from '../letters/smartNaming.js';
+import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
+import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
 import {
   getSchoolCodeFromProfile,
   detectTargetUnitFromText,
@@ -47,7 +49,7 @@ import {
 import { canSignWithRole, resolveDefaultAllowedSignerRole } from '../auth/permissions.js';
 import { requestAccCloud } from '../sync/workspaceClient.js';
 import { extractClipboardImageFiles, processEmbeddedImageSource } from '../letters/imageMedia.js';
-import { buildDocImageFigureHtml, readImageBlockFromElement, attachInteractiveImages } from './imageCanvasHelper.js';
+import { buildDocImageFigureHtml, readImageBlockFromElement, attachInteractiveImages, attachInteractiveSignatureElements } from './imageCanvasHelper.js';
 import { setLastKnownSyncRev } from '../sync/liveSync.js';
 import {
   openPrintSignatureChoiceModal,
@@ -493,6 +495,10 @@ export function renderWordCanvas(container) {
                   <span data-qr-btn-label="1">QR</span>
                 </button>
                 <input type="file" id="input-upload-docx-word" accept=".docx" class="hidden">
+                <button id="btn-export-pdf-word" class="ribbon-tile is-compact-row" type="button" title="Unduh langsung dokumen Lembar Kerja menjadi berkas PDF">
+                  📑
+                  <span>Unduh PDF</span>
+                </button>
                 <button id="btn-upload-docx-word" class="ribbon-tile is-compact-row" type="button" title="Buka / Impor Berkas Word (.docx) dari Komputer">
                   ${ICON_DOC_UPLOAD}
                   <span>Impor</span>
@@ -1805,6 +1811,62 @@ function bindRibbonControls(container) {
       if (vaultTab) vaultTab.click();
     });
   }
+
+  // Unduh PDF (Semua Halaman .word-paper-sheet ke PDF multi-halaman)
+  container.querySelector('#btn-export-pdf-word')?.addEventListener('click', async () => {
+    const sheets = [...container.querySelectorAll('.word-paper-sheet')];
+    if (sheets.length === 0) {
+      showToast('Tidak ada lembar surat aktif untuk diekspor ke PDF.', 'warning');
+      return;
+    }
+    const opts = store.getLetterOptions();
+    const rawModel = buildModelFromCanvas(container);
+    const school = store.getEffectiveSchoolForDocument(rawModel);
+    const v = store.getState().document?.verification || null;
+    const dlMeta = extractDocumentMetadata({ docModel: rawModel, schoolProfile: school });
+    const pdfName = buildDocumentDownloadFilename({
+      kind: v?.outgoingId ? 'outgoing' : 'vault',
+      sequenceNumber: v?.sequenceNumber || 0,
+      typeCode: dlMeta.typeCode,
+      title: dlMeta.formattedTitle,
+      perihal: dlMeta.perihal,
+      recipientName: dlMeta.recipientName,
+      tanggalSurat: dlMeta.tanggalSurat,
+      unitId: school?.unitId,
+      schoolProfile: school
+    }).replace(/\.docx$/i, '.pdf');
+
+    const desk = container.querySelector('#word-desk-container');
+    const docVarProps = ['--doc-font', '--doc-font-size', '--doc-line-height', '--doc-para-after'];
+    const sheetHtmlList = sheets.map((sh) => {
+      const clone = sh.cloneNode(true);
+      clone.querySelectorAll('.is-selected, .sig-el-selected').forEach((el) => {
+        el.classList.remove('is-selected', 'sig-el-selected');
+      });
+      clone.querySelectorAll('.doc-img-resize-handle, .doc-img-size-badge, .sig-drag-badge, .sig-resize-handle, .floating-qr-resize, .no-print').forEach((el) => el.remove());
+      docVarProps.forEach((prop) => {
+        const val = desk?.style?.getPropertyValue(prop);
+        if (val && !clone.style.getPropertyValue(prop)) {
+          clone.style.setProperty(prop, val);
+        }
+      });
+      return clone.outerHTML;
+    });
+
+    showToast(`Menyusun berkas PDF (${sheets.length} halaman)...`, 'info');
+    try {
+      const res = await exportPaperSheetsToPdf({
+        sheetHtmlList,
+        paperSize: opts.paperSize || 'a4',
+        orientation: opts.orientation || 'portrait',
+        fileName: pdfName,
+        scale: 1.5
+      });
+      showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+    } catch (err) {
+      showToast(`Gagal mengekspor PDF: ${err.message || 'kesalahan tidak diketahui'}`, 'error');
+    }
+  });
 
   // Unduh .docx (Mendukung Dokumen Bawaan & Berkas Impor dengan Pilihan QR Pengesahan vs TTD Manual)
   const btnDownloadWord = container.querySelector('#btn-download-word');
@@ -4629,6 +4691,11 @@ function bindDynamicBlockControls(container) {
       reflowWordCanvasPagination(container);
     }
   });
+  attachInteractiveSignatureElements(wordDeskEl, {
+    onMutate: () => {
+      scheduleSync(container);
+    }
+  });
   attachInteractiveTables({
     deskEl: wordDeskEl,
     tableSelector: '.sheet-dynamic-blocks table',
@@ -5924,7 +5991,8 @@ export function triggerWordCanvasDownloadWithChoice(container) {
     });
     showToast(`Menyusun berkas Word .docx (${mode === 'qr' ? 'dengan Barcode QR' : 'kosongan TTD manual'})...`, 'info');
     try {
-      const blob = await renderDocx(finalModel, 'blob');
+      const exportModel = await prepareDocModelForDocxExport(finalModel);
+      const blob = await renderDocx(exportModel, 'blob');
       const dlMeta = extractDocumentMetadata({ docModel: finalModel, schoolProfile: school });
       const fileName = buildDocumentDownloadFilename({
         kind: v?.outgoingId ? 'outgoing' : 'vault',
@@ -6066,22 +6134,29 @@ async function performWordSave(container, { clearAfterSave = false } = {}) {
 
   const writeUpdateToEntry = async ({ unlock = false } = {}) => {
     const payload = await buildWordCanvasVaultPayload(container);
+    const resolvedUnit = payload.document?.targetUnitId || activeEntry.unitId || store.getActiveUnitId();
     const updates = payload.isImported
       ? {
+          unitId: resolvedUnit,
           nomorSurat: payload.nomorSurat || activeEntry.nomorSurat,
           tanggalSurat: payload.tanggalSurat || activeEntry.tanggalSurat,
           targetPerson: payload.targetPerson || activeEntry.targetPerson,
           perihal: payload.perihal || activeEntry.perihal,
           summary: payload.summary || activeEntry.summary,
+          preferSmartCanvas: false,
+          smartPagesSnapshot: null,
           uploadedDocx: payload.uploadedDocx,
           ...(unlock ? { isLockedTemplate: false, isMasterTemplate: false } : {})
         }
       : {
+          unitId: resolvedUnit,
           nomorSurat: payload.nomorSurat || activeEntry.nomorSurat,
           tanggalSurat: payload.tanggalSurat || activeEntry.tanggalSurat,
           targetPerson: payload.targetPerson || activeEntry.targetPerson,
           perihal: payload.perihal || activeEntry.perihal,
           summary: payload.summary || activeEntry.summary,
+          preferSmartCanvas: false,
+          smartPagesSnapshot: null,
           document: payload.document,
           ...(unlock ? { isLockedTemplate: false, isMasterTemplate: false } : {})
         };
@@ -6209,6 +6284,9 @@ async function openWordSaveVaultModal(container, { mode = 'save', clearAfterSave
 
   const finalPayload = (titleVal) => ({
     ...payload,
+    unitId: payload.document?.targetUnitId || store.getActiveUnitId(),
+    preferSmartCanvas: false,
+    smartPagesSnapshot: null,
     title: titleVal,
     category: modalRoot.querySelector('#w-v-cat').value.trim() || payload.category,
     tanggalSurat: modalRoot.querySelector('#w-v-date')?.value.trim() || payload.tanggalSurat,

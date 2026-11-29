@@ -1581,6 +1581,27 @@ export function syncNomorInCanvasHtml(html = '', nomorSurat = '') {
   );
 }
 
+function normSigWrapMode(val = '') {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'front' || s === 'in_front') return 'front';
+  if (s === 'behind') return 'behind';
+  if (s === 'top_bottom' || s === 'top-bottom') return 'top_bottom';
+  return 'in_line';
+}
+
+function buildSigSlotStyleAttr(wrapMode = 'in_line', oxCm = 0, oyCm = 0) {
+  const w = normSigWrapMode(wrapMode);
+  const ox = Number(oxCm) || 0;
+  const oy = Number(oyCm) || 0;
+  const parts = [];
+  if (w !== 'in_line' || ox !== 0 || oy !== 0) {
+    parts.push('position: relative', `left: ${ox}cm`, `top: ${oy}cm`);
+  }
+  if (w === 'behind') parts.push('z-index: 0', 'opacity: 0.88');
+  else if (w === 'front') parts.push('z-index: 25');
+  return parts.length ? ` style="${parts.join('; ')};"` : '';
+}
+
 export function normalizeSignatureConfig(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const clamp = (val, min, max, def) => {
@@ -1596,6 +1617,7 @@ export function normalizeSignatureConfig(raw = {}) {
     leftLead: String(src.leftLead ?? '').trim(),
     leftTitle: String(src.leftTitle ?? '').trim(),
     leftName: String(src.leftName ?? '').trim(),
+    leftNameCustom: Boolean(src.leftNameCustom),
     showRightKepsekSig: src.showRightKepsekSig !== false,
     rightQrMode,
     qrSizeCm: clamp(src.qrSizeCm, 1.6, 3.8, 2.4),
@@ -1603,7 +1625,16 @@ export function normalizeSignatureConfig(raw = {}) {
     kepsekSigWidthCm: clamp(src.kepsekSigWidthCm ?? src.rightSigWidthCm, 1.8, 5.0, fallbackImgW),
     sigImgWidthCm: fallbackImgW,
     sigGapPct: clamp(src.sigGapPct, 0, 32, 18),
-    leftColPct: clamp(src.leftColPct, 26, 50, 38)
+    leftColPct: clamp(src.leftColPct, 26, 50, 38),
+    adminWrapMode: normSigWrapMode(src.adminWrapMode),
+    adminOffsetXCm: clamp(src.adminOffsetXCm, -20, 20, 0),
+    adminOffsetYCm: clamp(src.adminOffsetYCm, -20, 20, 0),
+    kepsekWrapMode: normSigWrapMode(src.kepsekWrapMode),
+    kepsekOffsetXCm: clamp(src.kepsekOffsetXCm, -20, 20, 0),
+    kepsekOffsetYCm: clamp(src.kepsekOffsetYCm, -20, 20, 0),
+    qrWrapMode: normSigWrapMode(src.qrWrapMode),
+    qrOffsetXCm: clamp(src.qrOffsetXCm, -20, 20, 0),
+    qrOffsetYCm: clamp(src.qrOffsetYCm, -20, 20, 0)
   };
 }
 
@@ -1646,6 +1677,15 @@ export function buildRecipientSignatureSpec(template = {}, resolvedSchool = {}, 
     rightSigWidthCm: sigCfg.kepsekSigWidthCm,
     sigGapPct: sigCfg.sigGapPct,
     leftColPct: sigCfg.leftColPct,
+    adminWrapMode: sigCfg.adminWrapMode,
+    adminOffsetXCm: sigCfg.adminOffsetXCm,
+    adminOffsetYCm: sigCfg.adminOffsetYCm,
+    kepsekWrapMode: sigCfg.kepsekWrapMode,
+    kepsekOffsetXCm: sigCfg.kepsekOffsetXCm,
+    kepsekOffsetYCm: sigCfg.kepsekOffsetYCm,
+    qrWrapMode: sigCfg.qrWrapMode,
+    qrOffsetXCm: sigCfg.qrOffsetXCm,
+    qrOffsetYCm: sigCfg.qrOffsetYCm,
     verificationUrl: useQr ? (verificationEntry.verificationUrl || '') : '',
     qrCaption: useQr ? (verificationEntry.qrCaption || captions.line1 || 'Disahkan secara elektronik') : '',
     qrSubCaption: useQr ? (captions.line2 || '') : ''
@@ -1792,12 +1832,20 @@ function buildSignatureBodySlotHtml(sigSpec = {}, resolvedSchool = {}) {
   const imgMaxH = Number((imgCm * 0.47).toFixed(2));
   if (sigSpec.signatureMode === 'qr' && sigSpec.qrImage) {
     const cap = escapeHtmlBasic(sigSpec.qrCaption || 'Disahkan secara elektronik');
-    return `<div class="smart-sig-qr-wrap" data-sig-role="qr"><img src="${escapeHtmlBasic(sigSpec.qrImage)}" alt="Barcode QR Pengesahan Surat" class="smart-sig-qr-img" data-sig-role="qr" data-qr-cm="${qrCm}" style="width: ${qrCm}cm; height: ${qrCm}cm;" /><div class="smart-sig-qr-cap">${cap}</div></div>`;
+    const qrWrap = normSigWrapMode(sigSpec.qrWrapMode);
+    const qrOx = Number(sigSpec.qrOffsetXCm) || 0;
+    const qrOy = Number(sigSpec.qrOffsetYCm) || 0;
+    const qrStyle = buildSigSlotStyleAttr(qrWrap, qrOx, qrOy);
+    return `<div class="smart-sig-qr-wrap wrap-${qrWrap}" data-sig-role="qr" data-wrap-mode="${qrWrap}" data-ox-cm="${qrOx}" data-oy-cm="${qrOy}"${qrStyle}><img src="${escapeHtmlBasic(sigSpec.qrImage)}" alt="Barcode QR Pengesahan Surat" class="smart-sig-qr-img" data-sig-role="qr" data-qr-cm="${qrCm}" style="width: ${qrCm}cm; height: ${qrCm}cm;" /><div class="smart-sig-qr-cap">${cap}</div></div>`;
   }
   if (sigSpec.signatureMode === 'digital') {
     const imgUrl = sigSpec.rightSignatureImage || resolvedSchool?.principalSignatureImage || '';
+    const kWrap = normSigWrapMode(sigSpec.kepsekWrapMode);
+    const kOx = Number(sigSpec.kepsekOffsetXCm) || 0;
+    const kOy = Number(sigSpec.kepsekOffsetYCm) || 0;
+    const kStyle = buildSigSlotStyleAttr(kWrap, kOx, kOy);
     return imgUrl
-      ? `<div class="smart-sig-kepsek-wrap" data-sig-role="kepsek"><img src="${escapeHtmlBasic(imgUrl)}" alt="TTD Digital Kepala Sekolah" class="smart-sig-kepsek-img" data-sig-role="kepsek" data-kepsek-cm="${imgCm}" style="width: ${imgCm}cm; max-height: ${imgMaxH}cm;" /></div>`
+      ? `<div class="smart-sig-kepsek-wrap wrap-${kWrap}" data-sig-role="kepsek" data-wrap-mode="${kWrap}" data-ox-cm="${kOx}" data-oy-cm="${kOy}"${kStyle}><img src="${escapeHtmlBasic(imgUrl)}" alt="TTD Digital Kepala Sekolah" class="smart-sig-kepsek-img" data-sig-role="kepsek" data-kepsek-cm="${imgCm}" style="width: ${imgCm}cm; max-height: ${imgMaxH}cm;" /></div>`
       : `<div class="smart-sig-kepsek-placeholder">[Belum Upload TTD Digital Kepsek di Profil]</div>`;
   }
   return '<div class="smart-sig-manual-space"><br><br><br></div>';
@@ -1807,15 +1855,94 @@ function buildAdminSlotHtml(sigSpec = {}, resolvedSchool = {}) {
   const imgCm = Math.max(1.8, Math.min(5.0, Number(sigSpec.adminSigWidthCm) || Number(sigSpec.sigImgWidthCm) || 3.1));
   const imgMaxH = Number((imgCm * 0.47).toFixed(2));
   const leftImg = sigSpec.useAdminSigImage !== false ? (sigSpec.leftSignatureImage || resolvedSchool?.adminFinanceSignatureImage || '') : '';
+  const aWrap = normSigWrapMode(sigSpec.adminWrapMode);
+  const aOx = Number(sigSpec.adminOffsetXCm) || 0;
+  const aOy = Number(sigSpec.adminOffsetYCm) || 0;
+  const aStyle = buildSigSlotStyleAttr(aWrap, aOx, aOy);
   return leftImg
-    ? `<div class="smart-sig-admin-wrap"><img src="${escapeHtmlBasic(leftImg)}" alt="TTD Administrasi" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="${imgCm}" style="width: ${imgCm}cm; max-height: ${imgMaxH}cm;" /></div>`
+    ? `<div class="smart-sig-admin-wrap wrap-${aWrap}" data-sig-role="admin" data-wrap-mode="${aWrap}" data-ox-cm="${aOx}" data-oy-cm="${aOy}"${aStyle}><img src="${escapeHtmlBasic(leftImg)}" alt="TTD Administrasi" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="${imgCm}" style="width: ${imgCm}cm; max-height: ${imgMaxH}cm;" /></div>`
     : '<div class="smart-sig-manual-space"><br><br><br></div>';
 }
 
 const RIGHT_SIG_SLOT_RE = /(?:<div\b[^>]*class=(?:["'][^"']*\bsmart-sig-qr-wrap\b[^"']*["']|smart-sig-qr-wrap\b)[^>]*>(?:(?!<\/div>)[\s\S])*(?:<div\b[^>]*>[\s\S]*?<\/div>(?:(?!<\/div>)[\s\S])*)?<\/div>|<div\b[^>]*class=(?:["'][^"']*\bsmart-sig-(?:kepsek-wrap|kepsek-placeholder|manual-space)\b[^"']*["']|smart-sig-(?:kepsek-wrap|kepsek-placeholder|manual-space)\b)[^>]*>[\s\S]*?<\/div>)/i;
 const LEFT_SIG_SLOT_RE = /<div\b[^>]*class=(?:["'][^"']*\bsmart-sig-(?:admin-wrap|manual-space)\b[^"']*["']|smart-sig-(?:admin-wrap|manual-space)\b)[^>]*>[\s\S]*?<\/div>/i;
 
-function mergeCanvasSignatureTableHtml(existingTableHtml = '', freshSigHtml = '', { preserveLayout = true, sigSpec = null, resolvedSchool = null } = {}) {
+function syncTdWidthStyle(openTag = '', pct = 38) {
+  const existingStyle = extractAttrVal(openTag, 'style');
+  const nextStyle = existingStyle
+    ? (/\bwidth\s*:/i.test(existingStyle)
+        ? existingStyle.replace(/\bwidth\s*:\s*[^;]+;?/i, `width: ${pct}%;`)
+        : `width: ${pct}%; ${existingStyle}`)
+    : `width: ${pct}%;`;
+  return setTagStyleAttr(openTag, nextStyle);
+}
+
+function updateLeftCellTextsInPlace(tdBody = '', sigSpec = {}) {
+  const slotMatch = tdBody.match(LEFT_SIG_SLOT_RE);
+  if (!slotMatch) return tdBody;
+  const slotIdx = slotMatch.index;
+  let beforeSlot = tdBody.slice(0, slotIdx);
+  const slotHtml = slotMatch[0];
+  let afterSlot = tdBody.slice(slotIdx + slotHtml.length);
+
+  if (sigSpec.leftLead) {
+    const cleanLead = escapeHtmlBasic(sigSpec.leftLead);
+    if (/<strong\b[^>]*>[\s\S]*?<\/strong>/i.test(beforeSlot)) {
+      beforeSlot = beforeSlot.replace(/<strong\b[^>]*>[\s\S]*?<\/strong>/i, `<strong>${cleanLead}</strong>`);
+    } else {
+      beforeSlot = `<strong>${cleanLead}</strong><br>${beforeSlot}`;
+    }
+  }
+  if (sigSpec.leftTitle) {
+    const cleanTitle = escapeHtmlBasic(sigSpec.leftTitle);
+    if (/<span\b[^>]*>[\s\S]*?<\/span>/i.test(beforeSlot)) {
+      beforeSlot = beforeSlot.replace(/<span\b[^>]*>[\s\S]*?<\/span>/i, `<span>${cleanTitle}</span>`);
+    }
+  }
+  if (sigSpec.leftName) {
+    const cleanName = escapeHtmlBasic(sigSpec.leftName);
+    if (/<strong>\s*<u>[\s\S]*?<\/u>\s*<\/strong>/i.test(afterSlot)) {
+      afterSlot = afterSlot.replace(/<strong>\s*<u>[\s\S]*?<\/u>\s*<\/strong>/i, `<strong><u>${cleanName}</u></strong>`);
+    } else if (/<u>[\s\S]*?<\/u>/i.test(afterSlot)) {
+      afterSlot = afterSlot.replace(/<u>[\s\S]*?<\/u>/i, `<u>${cleanName}</u>`);
+    } else {
+      afterSlot = `<div><strong><u>${cleanName}</u></strong></div>${afterSlot}`;
+    }
+  }
+  return `${beforeSlot}${slotHtml}${afterSlot}`;
+}
+
+function updateRightCellTextsInPlace(tdBody = '', sigSpec = {}) {
+  const slotMatch = tdBody.match(RIGHT_SIG_SLOT_RE);
+  if (!slotMatch) return tdBody;
+  const slotIdx = slotMatch.index;
+  let beforeSlot = tdBody.slice(0, slotIdx);
+  const slotHtml = slotMatch[0];
+  let afterSlot = tdBody.slice(slotIdx + slotHtml.length);
+
+  if (sigSpec.title) {
+    const cleanTitle = escapeHtmlBasic(sigSpec.title);
+    const leading = (beforeSlot.match(/^(\s*(?:<br\s*\/?>\s*)*)/i) || ['', ''])[1];
+    const trailing = (beforeSlot.match(/(\s*(?:<br\s*\/?>\s*)*)$/i) || ['', '<br>'])[1] || '<br>';
+    const lines = beforeSlot.split(/<br\s*\/?>/i).filter(s => s.trim() !== '');
+    if (lines.length >= 2) {
+      beforeSlot = `${leading}${lines[0]}<br>${cleanTitle}${trailing}`;
+    } else if (lines.length === 1) {
+      beforeSlot = `${leading}${escapeHtmlBasic(`${sigSpec.city || 'Garut'}, ${sigSpec.date || ''}`)}<br>${cleanTitle}${trailing}`;
+    }
+  }
+  if (sigSpec.name) {
+    const cleanName = escapeHtmlBasic(sigSpec.name);
+    if (/<strong>\s*<u>[\s\S]*?<\/u>\s*<\/strong>/i.test(afterSlot)) {
+      afterSlot = afterSlot.replace(/<strong>\s*<u>[\s\S]*?<\/u>\s*<\/strong>/i, `<strong><u>${cleanName}</u></strong>`);
+    } else if (/<u>[\s\S]*?<\/u>/i.test(afterSlot)) {
+      afterSlot = afterSlot.replace(/<u>[\s\S]*?<\/u>/i, `<u>${cleanName}</u>`);
+    }
+  }
+  return `${beforeSlot}${slotHtml}${afterSlot}`;
+}
+
+function mergeCanvasSignatureTableHtml(existingTableHtml = '', freshSigHtml = '', { preserveLayout = true, updateRightSigner = false, sigSpec = null, resolvedSchool = null } = {}) {
   if (!existingTableHtml || !freshSigHtml) return freshSigHtml;
   const oldOpen = existingTableHtml.match(/^<table\b[^>]*>/i)?.[0] || '';
   const oldTableStyle = extractAttrVal(oldOpen, 'style');
@@ -1826,24 +1953,49 @@ function mergeCanvasSignatureTableHtml(existingTableHtml = '', freshSigHtml = ''
   const wantRight = sigSpec ? sigSpec.showRightKepsekSig !== false : true;
 
   // Bila layout kiri/kanan masih sama dan user sudah merapikan teks/spasi/posisi di Edit Kanvas Word,
-  // pertahankan seluruh struktur, gaya, indentasi, dan teks sel user — hanya ganti slot gambar QR/TTD & ukurannya!
+  // pertahankan seluruh struktur, gaya, indentasi, dan posisi user — hanya perbarui gambar/ukuran/lebar/teks sel!
   if (preserveLayout && sigSpec && oldHasLeft === wantLeft && (!wantRight || oldHasRight)) {
     let out = existingTableHtml;
     const qrCm = Math.max(1.6, Math.min(3.8, Number(sigSpec.qrSizeCm) || 2.4));
     const adminCm = Math.max(1.8, Math.min(5.0, Number(sigSpec.adminSigWidthCm) || Number(sigSpec.sigImgWidthCm) || 3.1));
     const kepsekCm = Math.max(1.8, Math.min(5.0, Number(sigSpec.rightSigWidthCm) || Number(sigSpec.kepsekSigWidthCm) || Number(sigSpec.sigImgWidthCm) || 3.1));
+    const gapPct = Math.max(0, Math.min(32, Number(sigSpec.sigGapPct) || 0));
+    const leftPct = wantLeft ? Math.max(26, Math.min(50, Number(sigSpec.leftColPct) || 38)) : Math.max(42, Math.min(68, 42 + gapPct));
+    const dualGapPct = (wantLeft && wantRight) ? Math.min(gapPct, Math.max(0, 72 - leftPct)) : 0;
+    const rightPct = wantLeft ? Math.max(28, 100 - leftPct - dualGapPct) : Math.max(30, 100 - leftPct);
+
+    const aWrap = normSigWrapMode(sigSpec.adminWrapMode);
+    const aOx = Number(sigSpec.adminOffsetXCm) || 0;
+    const aOy = Number(sigSpec.adminOffsetYCm) || 0;
+    const kWrap = normSigWrapMode(sigSpec.kepsekWrapMode);
+    const kOx = Number(sigSpec.kepsekOffsetXCm) || 0;
+    const kOy = Number(sigSpec.kepsekOffsetYCm) || 0;
+    const qWrap = normSigWrapMode(sigSpec.qrWrapMode);
+    const qOx = Number(sigSpec.qrOffsetXCm) || 0;
+    const qOy = Number(sigSpec.qrOffsetYCm) || 0;
+
     out = out.replace(/^<table\b[^>]*>/i, tag => {
       let updated = tag
         .replace(/\sdata-qr-cm=(["'])[\s\S]*?\1/i, '')
         .replace(/\sdata-sig-img-cm=(["'])[\s\S]*?\1/i, '')
         .replace(/\sdata-admin-cm=(["'])[\s\S]*?\1/i, '')
-        .replace(/\sdata-kepsek-cm=(["'])[\s\S]*?\1/i, '');
-      return updated.replace(/>$/, ` data-qr-cm="${qrCm}" data-admin-cm="${adminCm}" data-kepsek-cm="${kepsekCm}">`);
+        .replace(/\sdata-kepsek-cm=(["'])[\s\S]*?\1/i, '')
+        .replace(/\sdata-left-col-pct=(["'])[\s\S]*?\1/i, '')
+        .replace(/\sdata-gap-pct=(["'])[\s\S]*?\1/i, '')
+        .replace(/\sdata-(?:admin|kepsek|qr)-(?:wrap|ox|oy)=(["'])[\s\S]*?\1/gi, '');
+      return updated.replace(
+        />$/,
+        ` data-left-col-pct="${leftPct}" data-gap-pct="${wantLeft ? dualGapPct : gapPct}" data-qr-cm="${qrCm}" data-admin-cm="${adminCm}" data-kepsek-cm="${kepsekCm}" data-admin-wrap="${aWrap}" data-admin-ox="${aOx}" data-admin-oy="${aOy}" data-kepsek-wrap="${kWrap}" data-kepsek-ox="${kOx}" data-kepsek-oy="${kOy}" data-qr-wrap="${qWrap}" data-qr-ox="${qOx}" data-qr-oy="${qOy}">`
+      );
     });
+
+    out = out.replace(/<td\b[^>]*class=(?:["'][^"']*\bsmart-sig-(?:left|spacer)\b[^"']*["'])[^>]*>/i, tdOpen => syncTdWidthStyle(tdOpen, leftPct));
+    out = out.replace(/<td\b[^>]*class=(?:["'][^"']*\bsmart-sig-gap\b[^"']*["'])[^>]*>/i, tdOpen => syncTdWidthStyle(tdOpen, wantLeft ? dualGapPct : 0));
 
     if (wantRight) {
       const rightSlotHtml = buildSignatureBodySlotHtml(sigSpec, resolvedSchool);
       out = out.replace(/(<td\b[^>]*class=(?:["'][^"']*\bsmart-sig-cell\b[^"']*["']|smart-sig-cell\b)[^>]*>)([\s\S]*?)(<\/td>)/i, (_, tdOpen, tdBody, tdClose) => {
+        const nextOpen = syncTdWidthStyle(tdOpen, rightPct);
         let nextBody = tdBody;
         if (RIGHT_SIG_SLOT_RE.test(nextBody)) {
           nextBody = nextBody.replace(RIGHT_SIG_SLOT_RE, rightSlotHtml);
@@ -1852,20 +2004,25 @@ function mergeCanvasSignatureTableHtml(existingTableHtml = '', freshSigHtml = ''
         } else {
           nextBody = `${nextBody}${rightSlotHtml}`;
         }
-        return `${tdOpen}${nextBody}${tdClose}`;
+        if (updateRightSigner) {
+          nextBody = updateRightCellTextsInPlace(nextBody, sigSpec);
+        }
+        return `${nextOpen}${nextBody}${tdClose}`;
       });
     }
 
     if (wantLeft) {
       const adminSlotHtml = buildAdminSlotHtml(sigSpec, resolvedSchool);
       out = out.replace(/(<td\b[^>]*class=(?:["'][^"']*\bsmart-sig-left\b[^"']*["']|smart-sig-left\b)[^>]*>)([\s\S]*?)(<\/td>)/i, (_, tdOpen, tdBody, tdClose) => {
+        const nextOpen = syncTdWidthStyle(tdOpen, leftPct);
         let nextBody = tdBody;
         if (LEFT_SIG_SLOT_RE.test(nextBody)) {
           nextBody = nextBody.replace(LEFT_SIG_SLOT_RE, adminSlotHtml);
         } else if (/(?:<br\s*\/?>\s*){2,}/i.test(nextBody)) {
           nextBody = nextBody.replace(/(?:<br\s*\/?>\s*){2,}/i, adminSlotHtml);
         }
-        return `${tdOpen}${nextBody}${tdClose}`;
+        nextBody = updateLeftCellTextsInPlace(nextBody, sigSpec);
+        return `${nextOpen}${nextBody}${tdClose}`;
       });
     }
     return out;
@@ -1878,11 +2035,11 @@ function mergeCanvasSignatureTableHtml(existingTableHtml = '', freshSigHtml = ''
   return merged;
 }
 
-function replaceOrInjectSignatureInCanvasHtml(html = '', sigHtml = '', { allowAppendIfMissing = false, preserveLayout = true, sigSpec = null, resolvedSchool = null } = {}) {
+function replaceOrInjectSignatureInCanvasHtml(html = '', sigHtml = '', { allowAppendIfMissing = false, preserveLayout = true, updateRightSigner = false, sigSpec = null, resolvedSchool = null } = {}) {
   const src = String(html ?? '');
   const match = src.match(SIGNATURE_TABLE_BLOCK_RE);
   if (match) {
-    const finalSig = sigHtml ? mergeCanvasSignatureTableHtml(match[0], sigHtml, { preserveLayout, sigSpec, resolvedSchool }) : '';
+    const finalSig = sigHtml ? mergeCanvasSignatureTableHtml(match[0], sigHtml, { preserveLayout, updateRightSigner, sigSpec, resolvedSchool }) : '';
     return { html: src.replace(SIGNATURE_TABLE_BLOCK_RE, finalSig), replaced: true };
   }
   if (allowAppendIfMissing && sigHtml) {
@@ -1900,6 +2057,7 @@ export function syncSignatureInCanvasPages(pages = [], template = {}, resolvedSc
   formattedDate = '{{Tanggal_Surat}}',
   previewQrDataUrl = '',
   preserveLayout = true,
+  updateRightSigner = false,
   allowAppend = true
 } = {}) {
   if (!Array.isArray(pages) || pages.length === 0 || typeof renderSignatureTableHtmlFn !== 'function') {
@@ -1925,6 +2083,7 @@ export function syncSignatureInCanvasPages(pages = [], template = {}, resolvedSc
     const { html: nextHtml } = replaceOrInjectSignatureInCanvasHtml(html, sigHtml, {
       allowAppendIfMissing: allowAppend && isLast && !hasSigTableInAnyPage,
       preserveLayout,
+      updateRightSigner,
       sigSpec,
       resolvedSchool
     });
@@ -1954,7 +2113,11 @@ export function renderHtmlTemplateForRecipient(template = {}, unitObj = {}, rowI
 
   const targetUnitId = resolveUnitForRecipient(unitObj, template, fallbackUnitId);
   const resolvedSchool = resolveSchoolProfileForUnit(targetUnitId, schoolProfile, kopGallery);
-  if (template.sourceKopImage && (!template.sourceUnitId || template.sourceUnitId === targetUnitId)) {
+  const sourceUnit = template.sourceUnitId ? normalizeUnitId(template.sourceUnitId) : null;
+  const isForcedUnit = template.unitMode === 'smp' || template.unitMode === 'smk';
+  if (template.sourceKopImage && (!sourceUnit || sourceUnit === targetUnitId) && !isForcedUnit) {
+    resolvedSchool.kopImage = template.sourceKopImage;
+  } else if (template.sourceKopImage && sourceUnit && sourceUnit === targetUnitId) {
     resolvedSchool.kopImage = template.sourceKopImage;
   }
 
@@ -1983,7 +2146,7 @@ export function renderHtmlTemplateForRecipient(template = {}, unitObj = {}, rowI
 
   const primaryRow = unitObj?.primaryRow || {};
   const dynamicTableBlock = buildDynamicTableBlock(template, unitObj, systemVars);
-  const sourceUnit = template.sourceUnitId ? normalizeUnitId(template.sourceUnitId) : null;
+  const shouldAdaptUnitText = Boolean((sourceUnit && targetUnitId !== sourceUnit) || isForcedUnit || (template.unitMode === 'auto' && targetUnitId === 'smp'));
   const masterPages = Array.isArray(template.masterPages) ? template.masterPages : [];
 
   const preliminaryPages = masterPages.map((p, pIdx) => {
@@ -1993,8 +2156,23 @@ export function renderHtmlTemplateForRecipient(template = {}, unitObj = {}, rowI
       html = stripZeroPlaceholderTableRows(html, primaryRow, systemVars);
     }
     html = renderTemplateText(html, primaryRow, systemVars, { htmlEscape: true });
-    if (sourceUnit && targetUnitId !== sourceUnit) {
-      html = adaptTextForSchoolUnit(html, targetUnitId);
+    if (shouldAdaptUnitText) {
+      const sigMasks = [];
+      html = html.replace(new RegExp(SIGNATURE_TABLE_BLOCK_RE.source, 'gi'), (m) => {
+        const tok = `__MM_SIG_PROTECT_${sigMasks.length}__`;
+        sigMasks.push({ tok, m });
+        return tok;
+      });
+      html = html.replace(/>([^<]+)</g, (_, txt) => `>${adaptTextForSchoolUnit(txt, targetUnitId)}<`);
+      for (const { tok, m } of sigMasks) {
+        html = html.split(tok).join(m);
+      }
+      if (resolvedSchool.kopImage) {
+        html = html.replace(
+          /(<img\b[^>]*class=["'][^"']*sheet-kop-image[^"']*["'][^>]*\bsrc=["'])([^"']+)(["'])/i,
+          `$1${resolvedSchool.kopImage}$3`
+        );
+      }
     }
     if (pIdx === 0 && template.autoSyncNomor !== false) {
       html = syncNomorInCanvasHtml(html, nomorSurat);
@@ -2039,7 +2217,8 @@ export function renderHtmlTemplateForRecipient(template = {}, unitObj = {}, rowI
       : renderSignatureTableHtmlFn(sigSpec, resolvedSchool);
     const { html: nextHtml } = replaceOrInjectSignatureInCanvasHtml(p.html, sigHtml, {
       allowAppendIfMissing: isLastPage && !hasSigTableInAnyPage && (sigCfg.showLeftAdminSig || sigCfg.rightQrMode === 'qr' || sigCfg.rightQrMode === 'digital'),
-      preserveLayout: !(sourceUnit && targetUnitId !== sourceUnit),
+      preserveLayout: true,
+      updateRightSigner: shouldAdaptUnitText,
       sigSpec,
       resolvedSchool
     });
@@ -2107,6 +2286,13 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
         nomorSurat: merged.nomorSurat
       }
     });
+    if (merged.resolvedSchool?.kopImage && Array.isArray(docModel.blocks)) {
+      const kopBlk = docModel.blocks.find(b => b?.type === 'letterKop');
+      if (kopBlk) {
+        kopBlk.image = merged.resolvedSchool.kopImage;
+        kopBlk.school = merged.resolvedSchool;
+      }
+    }
     docModel.profile = pageSetup.paperSize === 'f4' ? 'suratDinasF4' : 'suratDinas';
     docModel.targetUnitId = merged.targetUnitId;
     docModel.paperSize = pageSetup.paperSize;
@@ -2120,6 +2306,7 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
       ...(docModel.letterData || {}),
       templateId: `mail_merge_${template.id || 'canvas'}`,
       schoolProfile: merged.resolvedSchool,
+      kopImage: merged.resolvedSchool?.kopImage || docModel.letterData?.kopImage || '',
       options: pageSetup,
       formData: {
         ...(docModel.letterData?.formData || {}),
@@ -2165,9 +2352,11 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
   };
 
   const primaryRow = unitObj?.primaryRow || {};
-  const titleText = renderTemplateText(template.letterTitle || 'SURAT PEMBERITAHUAN', primaryRow, systemVars).trim();
-  const halText = renderTemplateText(template.halTemplate || titleText, primaryRow, systemVars).trim();
-  const tujuanRaw = renderTemplateText(template.tujuanTemplate || 'Yth. Bapak/Ibu\nDi Tempat', primaryRow, systemVars);
+  const shouldAdaptStructuredText = template.unitMode === 'smp' || template.unitMode === 'smk' || (template.unitMode === 'auto' && targetUnitId === 'smp');
+  const adaptMaybe = (txt) => (shouldAdaptStructuredText ? adaptTextForSchoolUnit(String(txt || ''), targetUnitId) : String(txt || ''));
+  const titleText = adaptMaybe(renderTemplateText(template.letterTitle || 'SURAT PEMBERITAHUAN', primaryRow, systemVars).trim());
+  const halText = adaptMaybe(renderTemplateText(template.halTemplate || titleText, primaryRow, systemVars).trim());
+  const tujuanRaw = adaptMaybe(renderTemplateText(template.tujuanTemplate || 'Yth. Bapak/Ibu\nDi Tempat', primaryRow, systemVars));
   const tujuanLines = tujuanRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 
   const metaRecipient = template.useMetaRecipient === false
@@ -2175,14 +2364,18 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
     : {
         metaRows: [
           { label: 'Sifat', value: template.sifat || 'Penting' },
-          ...(template.lampiran && template.lampiran !== '-' ? [{ label: 'Lampiran', value: renderTemplateText(template.lampiran, primaryRow, systemVars) }] : []),
+          ...(template.lampiran && template.lampiran !== '-' ? [{ label: 'Lampiran', value: adaptMaybe(renderTemplateText(template.lampiran, primaryRow, systemVars)) }] : []),
           { label: 'Perihal', value: halText }
         ],
         recipientLines: tujuanLines.length > 0 ? tujuanLines : ['Yth. Bapak/Ibu', 'Di Tempat']
       };
 
   const blocks = [
-    { type: 'letterKop', school: resolvedSchool },
+    {
+      type: 'letterKop',
+      school: resolvedSchool,
+      ...(resolvedSchool?.kopImage ? { image: resolvedSchool.kopImage } : {})
+    },
     {
       type: 'letterTitle',
       title: titleText,
@@ -2191,7 +2384,7 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
     }
   ];
 
-  const openingLines = renderTemplateText(template.openingText || '', primaryRow, systemVars)
+  const openingLines = adaptMaybe(renderTemplateText(template.openingText || '', primaryRow, systemVars))
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(Boolean);
@@ -2210,7 +2403,7 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
     blocks.push(tableBlock);
   }
 
-  const closingLines = renderTemplateText(template.closingText || '', primaryRow, systemVars)
+  const closingLines = adaptMaybe(renderTemplateText(template.closingText || '', primaryRow, systemVars))
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(Boolean);
@@ -2262,6 +2455,7 @@ export function buildRecipientDocModel(template = {}, unitObj = {}, rowIndex = 0
     letterData: {
       templateId: `mail_merge_${template.id || 'custom'}`,
       schoolProfile: resolvedSchool,
+      kopImage: resolvedSchool?.kopImage || '',
       options: pageSetup,
       formData: {
         nomorSurat,
@@ -2698,4 +2892,204 @@ export function heuristicMapCanvasWithExcel({
     tableConfig,
     analysisNote: `Pemetaan otomatis menyelaraskan ${cleanHeaders.length} kolom Excel & tabel dinamis [[TABEL_MAIL_MERGE]].`
   };
+}
+
+/**
+ * Mengalihkan sesi Mail Merge secara menyeluruh antara Jenjang Auto / SMK / SMP:
+ * memperbarui Kop surat, nama Kepala Sekolah, TU/Admin Keuangan, kode nomor (SMKITA <-> SMPITA),
+ * serta menormalisasi isi teks pada template & halaman kanvas editable secara otomatis.
+ */
+export function adaptMailMergeSessionToUnit(session = {}, nextUnitId = 'auto', {
+  schoolProfile = {},
+  kopGallery = [],
+  renderSignatureTableHtmlFn = null
+} = {}) {
+  const mode = ['smk', 'smp'].includes(String(nextUnitId || '').toLowerCase())
+    ? String(nextUnitId).toLowerCase()
+    : 'auto';
+  const prevTpl = session?.template && typeof session.template === 'object' ? session.template : {};
+  const sigCfg = normalizeSignatureConfig(prevTpl.signatureConfig);
+
+  let nextTemplate = {
+    ...prevTpl,
+    unitMode: mode
+  };
+
+  if (mode === 'smk' || mode === 'smp') {
+    const targetSchool = resolveSchoolProfileForUnit(mode, schoolProfile, kopGallery);
+    const defaultLeftNames = [
+      'tanti nurkomalasari',
+      'yoga yudistira'
+    ];
+    if (!sigCfg.leftNameCustom && sigCfg.leftName && defaultLeftNames.some(n => sigCfg.leftName.toLowerCase().includes(n))) {
+      sigCfg.leftName = targetSchool.adminFinanceName || targetSchool.tuName || '';
+    }
+    nextTemplate = {
+      ...nextTemplate,
+      sourceUnitId: mode,
+      sourceKopImage: targetSchool.kopImage || '',
+      letterTitle: adaptTextForSchoolUnit(prevTpl.letterTitle || '', mode),
+      halTemplate: adaptTextForSchoolUnit(prevTpl.halTemplate || '', mode),
+      tujuanTemplate: adaptTextForSchoolUnit(prevTpl.tujuanTemplate || '', mode),
+      openingText: adaptTextForSchoolUnit(prevTpl.openingText || '', mode),
+      closingText: adaptTextForSchoolUnit(prevTpl.closingText || '', mode),
+      signatureConfig: sigCfg
+    };
+
+    if (Array.isArray(prevTpl.masterPages) && prevTpl.masterPages.length > 0) {
+      let nextPages = prevTpl.masterPages.map((p) => {
+        let h = String(p?.html || '<p><br></p>');
+        const sigMasks = [];
+        h = h.replace(new RegExp(SIGNATURE_TABLE_BLOCK_RE.source, 'gi'), (m) => {
+          const tok = `__MM_SIG_PROTECT_${sigMasks.length}__`;
+          sigMasks.push({ tok, m });
+          return tok;
+        });
+        h = h.replace(/>([^<]+)</g, (_, txt) => `>${adaptTextForSchoolUnit(txt, mode)}<`);
+        for (const { tok, m } of sigMasks) {
+          h = h.split(tok).join(m);
+        }
+        if (targetSchool.kopImage) {
+          h = h.replace(
+            /(<img\b[^>]*class=["'][^"']*sheet-kop-image[^"']*["'][^>]*\bsrc=["'])([^"']+)(["'])/i,
+            `$1${targetSchool.kopImage}$3`
+          );
+        }
+        return { ...p, html: h };
+      });
+      if (typeof renderSignatureTableHtmlFn === 'function') {
+        nextPages = syncSignatureInCanvasPages(nextPages, nextTemplate, targetSchool, {
+          renderSignatureTableHtmlFn,
+          preserveLayout: true,
+          updateRightSigner: true,
+          allowAppend: false
+        });
+      }
+      nextTemplate.masterPages = nextPages;
+    }
+  }
+
+  return {
+    ...session,
+    template: nextTemplate,
+    verificationCache: {},
+    verificationCertified: false
+  };
+}
+
+/**
+ * Mengekstrak string data:image/... berulang (Kop, TTD, logo) pada gabungan halaman Mail Merge
+ * ke kamus sharedMedia agar tersimpan sangat ringan di IndexedDB & Cloud Surat Keluar.
+ */
+export function compactCombinedMailMergeMedia(pages = []) {
+  const list = Array.isArray(pages) ? pages : [];
+  const tokenByData = new Map();
+  const sharedMedia = {};
+  let seq = 0;
+
+  const tokenizeDataUri = (uri) => {
+    if (typeof uri !== 'string' || !uri.startsWith('data:image/') || uri.length < 256) return uri;
+    let tok = tokenByData.get(uri);
+    if (!tok) {
+      tok = `__MM_MEDIA_${seq++}__`;
+      tokenByData.set(uri, tok);
+      sharedMedia[tok] = uri;
+    }
+    return tok;
+  };
+
+  const compactedPages = list.map((p) => {
+    const rawHtml = String(p?.html || '');
+    const compactedHtml = rawHtml.replace(/data:image\/[a-z0-9.+-]+(?:;charset=[^;,"'\s]+)?;[^"'\s)]+/gi, (match) => {
+      return tokenizeDataUri(match);
+    });
+    const out = {
+      ...p,
+      html: compactedHtml
+    };
+    if (p?.kopImage) {
+      out.kopImage = tokenizeDataUri(String(p.kopImage));
+    }
+    return out;
+  });
+
+  return { pages: compactedPages, sharedMedia };
+}
+
+/**
+ * Mengembalikan token __MM_MEDIA_X__ menjadi URL data:image/... asli saat menampilkan/mencetak/mengunduh
+ * arsip Surat Keluar gabungan Mail Merge.
+ */
+export function hydrateCombinedMailMergeMedia(pages = [], sharedMedia = {}) {
+  const list = Array.isArray(pages) ? pages : [];
+  const dict = sharedMedia && typeof sharedMedia === 'object' ? sharedMedia : {};
+  const keys = Object.keys(dict);
+  if (keys.length === 0) return list;
+
+  return list.map((p) => {
+    let html = String(p?.html || '');
+    let kopImage = p?.kopImage ? String(p.kopImage) : p?.kopImage;
+    for (const k of keys) {
+      if (html.includes(k)) {
+        html = html.split(k).join(dict[k]);
+      }
+      if (typeof kopImage === 'string' && kopImage.includes(k)) {
+        kopImage = kopImage.split(k).join(dict[k]);
+      }
+    }
+    return {
+      ...p,
+      html,
+      ...(kopImage !== undefined ? { kopImage } : {})
+    };
+  });
+}
+
+/**
+ * Membersihkan placeholder mentah ({{NAMA}}, dll.) dari perihal saat arsip gabungan
+ * Mail Merge dicatat ke Surat Keluar.
+ */
+export function cleanMailMergePerihal(halTemplate = '', baseTitle = 'SURAT MAIL MERGE', recipientCount = 1, firstBuiltPerihal = '') {
+  const count = Math.max(1, Number(recipientCount) || 1);
+  if (count === 1 && firstBuiltPerihal && !/\{\{[^}]+\}\}/.test(String(firstBuiltPerihal))) {
+    return String(firstBuiltPerihal).trim();
+  }
+  const raw = String(halTemplate || baseTitle || 'SURAT MAIL MERGE').trim();
+  if (!/\{\{[^}]+\}\}/.test(raw)) {
+    return raw || String(baseTitle || 'SURAT MAIL MERGE').trim();
+  }
+  let cleaned = raw;
+  if (count > 1) {
+    cleaned = cleaned.replace(/\s*\b(?:a\.?n\.?|atas\s+nama|kepada(?:\s+yth\.?)?|untuk|siswa)\s*\{\{[^}]+\}\}/gi, ` (${count} Penerima)`);
+  }
+  cleaned = cleaned
+    .replace(/\{\{[^}]+\}\}/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/[\s,:\-–]+$/g, '')
+    .trim();
+  return cleaned || String(baseTitle || 'SURAT MAIL MERGE').trim();
+}
+
+/**
+ * Meringkas daftar verifikasi QR per penerima Mail Merge menjadi metadata ringan
+ * (tanpa gambar PNG dataURL) untuk arsip Surat Keluar.
+ */
+export function buildMailMergeVerificationSummaryList(entries = [], fallbackUnitId = 'smk') {
+  const list = Array.isArray(entries) ? entries : [];
+  return list
+    .map((v, idx) => {
+      if (!v) return null;
+      const vId = v.verificationId || v.payload?.verificationId || '';
+      if (!vId) return null;
+      return {
+        index: idx + 1,
+        verificationId: vId,
+        verificationUrl: v.verificationUrl || v.payload?.verificationUrl || '',
+        nomorSurat: v.payload?.nomorSurat || '',
+        recipientName: v.payload?.recipientName || `Penerima ${idx + 1}`,
+        unitId: v.payload?.unitId || fallbackUnitId,
+        registered: Boolean(v.registered)
+      };
+    })
+    .filter(Boolean);
 }

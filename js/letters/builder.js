@@ -50,6 +50,130 @@ export function parseBase64Image(dataUrl) {
 }
 
 /**
+ * Membaca dimensi piksel alami PNG/JPEG dari buffer biner untuk menjaga proporsi Kop & Gambar di Word (.docx).
+ */
+export function getRasterImageDimensions(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 24) return null;
+  // PNG: signature 89 50 4E 47 + IHDR width (bytes 16..19), height (bytes 20..23)
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    const w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    const h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (w > 0 && h > 0) return { width: w >>> 0, height: h >>> 0 };
+  }
+  // JPEG: scan SOF0..SOF3 markers (0xFF 0xC0..0xC3)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i++; continue; }
+      const marker = bytes[i + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2 || marker === 0xc3) {
+        const h = (bytes[i + 5] << 8) | bytes[i + 6];
+        const w = (bytes[i + 7] << 8) | bytes[i + 8];
+        if (w > 0 && h > 0) return { width: w, height: h };
+        break;
+      }
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+      } else {
+        const segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+        if (segLen < 2) break;
+        i += 2 + segLen;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Menghasilkan DrawingML <wp:inline> atau <wp:anchor> sesuai mode pembungkusan MS Word:
+ * - 'in_line' (Sejajar teks)
+ * - 'top_bottom' (Atas & Bawah Teks)
+ * - 'behind' (Di Belakang Teks)
+ * - 'front' (Di Depan Teks)
+ */
+export function buildPictureDrawingXml({
+  relId = 'rIdImg',
+  widthCm = 3.0,
+  heightCm = 3.0,
+  docPrId = 100,
+  name = 'Gambar Dokumen',
+  fileName = 'gambar.png',
+  wrapMode = 'in_line',
+  offsetXCm = 0,
+  offsetYCm = 0,
+  borderXml = ''
+} = {}) {
+  const cx = Math.max(180000, Math.round(Number(widthCm || 3.0) * 360000));
+  const cy = Math.max(180000, Math.round(Number(heightCm || 3.0) * 360000));
+  const normWrap = String(wrapMode || 'in_line').toLowerCase();
+  const isAnchored = normWrap === 'front' || normWrap === 'behind' || normWrap === 'top_bottom';
+  const graphicXml = `
+    <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+        <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+          <pic:nvPicPr>
+            <pic:cNvPr id="${docPrId}" name="${escapeXml(fileName)}"/>
+            <pic:cNvPicPr/>
+          </pic:nvPicPr>
+          <pic:blipFill>
+            <a:blip r:embed="${escapeXml(relId)}"/>
+            <a:stretch><a:fillRect/></a:stretch>
+          </pic:blipFill>
+          <pic:spPr>
+            <a:xfrm>
+              <a:off x="0" y="0"/>
+              <a:ext cx="${cx}" cy="${cy}"/>
+            </a:xfrm>
+            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+            ${borderXml}
+          </pic:spPr>
+        </pic:pic>
+      </a:graphicData>
+    </a:graphic>
+  `.trim();
+
+  if (!isAnchored) {
+    return `
+      <w:drawing>
+        <wp:inline distT="0" distB="0" distL="0" distR="0">
+          <wp:extent cx="${cx}" cy="${cy}"/>
+          <wp:docPr id="${docPrId}" name="${escapeXml(name)}"/>
+          ${graphicXml}
+        </wp:inline>
+      </w:drawing>
+    `.trim();
+  }
+
+  const posX = Math.round((Number(offsetXCm) || 0) * 360000);
+  const posY = Math.round((Number(offsetYCm) || 0) * 360000);
+  const behindAttr = normWrap === 'behind' ? '1' : '0';
+  const relHeight = normWrap === 'behind' ? '251658240' : '251660288';
+  const wrapTag = normWrap === 'top_bottom' ? '<wp:wrapTopAndBottom/>' : '<wp:wrapNone/>';
+
+  return `
+    <w:drawing>
+      <wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${relHeight}" behindDoc="${behindAttr}" locked="0" layoutInCell="1" allowOverlap="1">
+        <wp:simplePos x="0" y="0"/>
+        <wp:positionH relativeFrom="column">
+          <wp:posOffset>${posX}</wp:posOffset>
+        </wp:positionH>
+        <wp:positionV relativeFrom="paragraph">
+          <wp:posOffset>${posY}</wp:posOffset>
+        </wp:positionV>
+        <wp:extent cx="${cx}" cy="${cy}"/>
+        <wp:effectExtent l="0" t="0" r="0" b="0"/>
+        ${wrapTag}
+        <wp:docPr id="${docPrId}" name="${escapeXml(name)}"/>
+        <wp:cNvGraphicFramePr>
+          <a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/>
+        </wp:cNvGraphicFramePr>
+        ${graphicXml}
+      </wp:anchor>
+    </w:drawing>
+  `.trim();
+}
+
+/**
  * Menghasilkan DrawingML untuk Logo di Kop Surat
  */
 export function buildLogoDrawingXml(relId = 'rIdLogo', widthCm = 2.1, heightCm = 2.1) {
@@ -406,41 +530,22 @@ export function buildIdentityTableXml(rows = [], colWidthsPct = null) {
 /**
  * Menghasilkan OOXML drawing untuk Barcode QR Pengesahan Surat Keluar
  */
-export function buildQrDrawingXml(relId = 'rIdQr', widthCm = 2.4, heightCm = 2.4) {
-  const cx = Math.round(widthCm * 360000);
-  const cy = Math.round(heightCm * 360000);
+export function buildQrDrawingXml(relId = 'rIdQr', widthCm = 2.4, heightCm = 2.4, opts = {}) {
+  const drawing = buildPictureDrawingXml({
+    relId,
+    widthCm,
+    heightCm,
+    docPrId: 99,
+    name: 'QR Pengesahan Surat',
+    fileName: 'qr.png',
+    wrapMode: opts?.wrapMode || 'in_line',
+    offsetXCm: opts?.offsetXCm || 0,
+    offsetYCm: opts?.offsetYCm || 0
+  });
   return `
     <w:p>
       <w:pPr><w:spacing w:before="80" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr>
-      <w:r>
-        <w:drawing>
-          <wp:inline distT="0" distB="0" distL="0" distR="0">
-            <wp:extent cx="${cx}" cy="${cy}"/>
-            <wp:docPr id="99" name="QR Pengesahan Surat"/>
-            <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
-                <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-                  <pic:nvPicPr>
-                    <pic:cNvPr id="99" name="qr.png"/>
-                    <pic:cNvPicPr/>
-                  </pic:nvPicPr>
-                  <pic:blipFill>
-                    <a:blip r:embed="${relId}"/>
-                    <a:stretch><a:fillRect/></a:stretch>
-                  </pic:blipFill>
-                  <pic:spPr>
-                    <a:xfrm>
-                      <a:off x="0" y="0"/>
-                      <a:ext cx="${cx}" cy="${cy}"/>
-                    </a:xfrm>
-                    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-                  </pic:spPr>
-                </pic:pic>
-              </a:graphicData>
-            </a:graphic>
-          </wp:inline>
-        </w:drawing>
-      </w:r>
+      <w:r>${drawing}</w:r>
     </w:p>
   `.trim();
 }
@@ -454,43 +559,25 @@ export function buildSignatureImageDrawingXml(
   heightCm = 1.45,
   docPrId = 98,
   fileName = 'ttd_digital.png',
-  align = 'center'
+  align = 'center',
+  opts = {}
 ) {
-  const cx = Math.round(Number(widthCm || 3.1) * 360000);
-  const cy = Math.round(Number(heightCm || 1.45) * 360000);
   const jcXml = align === 'left' ? '' : `<w:jc w:val="${escapeXml(align)}"/>`;
+  const drawing = buildPictureDrawingXml({
+    relId,
+    widthCm: widthCm || 3.1,
+    heightCm: heightCm || 1.45,
+    docPrId,
+    name: fileName,
+    fileName,
+    wrapMode: opts?.wrapMode || 'in_line',
+    offsetXCm: opts?.offsetXCm || 0,
+    offsetYCm: opts?.offsetYCm || 0
+  });
   return `
     <w:p>
       <w:pPr>${jcXml}<w:spacing w:before="40" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr>
-      <w:r>
-        <w:drawing>
-          <wp:inline distT="0" distB="0" distL="0" distR="0">
-            <wp:extent cx="${cx}" cy="${cy}"/>
-            <wp:docPr id="${docPrId}" name="${escapeXml(fileName)}"/>
-            <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
-                <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-                  <pic:nvPicPr>
-                    <pic:cNvPr id="${docPrId}" name="${escapeXml(fileName)}"/>
-                    <pic:cNvPicPr/>
-                  </pic:nvPicPr>
-                  <pic:blipFill>
-                    <a:blip r:embed="${relId}"/>
-                    <a:stretch><a:fillRect/></a:stretch>
-                  </pic:blipFill>
-                  <pic:spPr>
-                    <a:xfrm>
-                      <a:off x="0" y="0"/>
-                      <a:ext cx="${cx}" cy="${cy}"/>
-                    </a:xfrm>
-                    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-                  </pic:spPr>
-                </pic:pic>
-              </a:graphicData>
-            </a:graphic>
-          </wp:inline>
-        </w:drawing>
-      </w:r>
+      <w:r>${drawing}</w:r>
     </w:p>
   `.trim();
 }
@@ -531,7 +618,11 @@ export function buildLetterSignatureXml(sig, options = {}) {
 
   const signatureBodyXml = useQr
     ? `
-          ${buildQrDrawingXml(resolvedQrRelId, qrCm, qrCm)}
+          ${buildQrDrawingXml(resolvedQrRelId, qrCm, qrCm, {
+            wrapMode: sig.qrWrapMode || 'in_line',
+            offsetXCm: sig.qrOffsetXCm || 0,
+            offsetYCm: sig.qrOffsetYCm || 0
+          })}
           <w:p>
             <w:pPr><w:spacing w:before="0" w:after="${qrSubCaption ? '10' : '40'}" w:line="200" w:lineRule="auto"/></w:pPr>
             <w:r><w:rPr><w:sz w:val="16"/><w:i/><w:color w:val="166534"/></w:rPr><w:t>${escapeXml(qrCaption)}</w:t></w:r>
@@ -551,7 +642,11 @@ export function buildLetterSignatureXml(sig, options = {}) {
     `
     : (useDigitalRight
       ? `
-          ${buildSignatureImageDrawingXml(resolvedRightSigRelId, rightImgW, rightImgH, 97, 'ttd_kepsek.png', 'left')}
+          ${buildSignatureImageDrawingXml(resolvedRightSigRelId, rightImgW, rightImgH, 97, 'ttd_kepsek.png', 'left', {
+            wrapMode: sig.kepsekWrapMode || 'in_line',
+            offsetXCm: sig.kepsekOffsetXCm || 0,
+            offsetYCm: sig.kepsekOffsetYCm || 0
+          })}
           <w:p>
             <w:pPr><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
             <w:r>
@@ -587,7 +682,11 @@ export function buildLetterSignatureXml(sig, options = {}) {
         <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(leftTitle)}</w:t></w:r>
       </w:p>
       ${leftSigRelId && sig.useAdminSigImage !== false
-        ? buildSignatureImageDrawingXml(leftSigRelId, adminImgW, adminImgH, 98, 'ttd_admin.png', 'center')
+        ? buildSignatureImageDrawingXml(leftSigRelId, adminImgW, adminImgH, 98, 'ttd_admin.png', 'center', {
+            wrapMode: sig.adminWrapMode || 'in_line',
+            offsetXCm: sig.adminOffsetXCm || 0,
+            offsetYCm: sig.adminOffsetYCm || 0
+          })
         : `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:p>`
       }
       <w:p>

@@ -81,6 +81,23 @@ export async function blobToBase64(blob) {
   return '';
 }
 
+export async function compressJsonToGzipBase64(value) {
+  const rawJson = JSON.stringify(value);
+  if (typeof CompressionStream !== 'function' || typeof Response !== 'function') {
+    return { gzipB64: '', rawJson };
+  }
+  try {
+    const stream = new Blob([rawJson], { type: 'application/json' })
+      .stream()
+      .pipeThrough(new CompressionStream('gzip'));
+    const compressedBlob = await new Response(stream).blob();
+    const gzipB64 = await blobToBase64(compressedBlob);
+    return { gzipB64, rawJson };
+  } catch {
+    return { gzipB64: '', rawJson };
+  }
+}
+
 async function requestWorkspace(action, { method = 'GET', query = null, body = null, requireAuth = true, timeoutMs = 20000, unitId = '' } = {}) {
   if (typeof fetch !== 'function') {
     return { ok: false, status: 0, error: 'Fetch tidak tersedia.' };
@@ -187,18 +204,145 @@ export function savePrivateWorkspaceCloud(privateWorkspace, unitId = '') {
   });
 }
 
-export function saveWorkspaceStatePatch(patch) {
-  return requestWorkspace('save_state', { method: 'POST', body: patch, timeoutMs: 25000 });
+export async function saveWorkspaceStatePatch(patch = {}, unitId = '') {
+  const nextPatch = { ...patch };
+  const targetUnit = String(unitId || nextPatch.activeUnitId || '').trim().toLowerCase();
+  if (Array.isArray(nextPatch.letterVault)) {
+    const { gzipB64, rawJson } = await compressJsonToGzipBase64(nextPatch.letterVault);
+    if (nextPatch.syncDriveItem?.item && typeof nextPatch.syncDriveItem.item === 'object') {
+      const dItem = nextPatch.syncDriveItem.item;
+      nextPatch.syncDriveItem = {
+        ...nextPatch.syncDriveItem,
+        item: {
+          ...dItem,
+          versionHistory: undefined,
+          smartPagesSnapshot: dItem.smartPagesSnapshot
+            ? { pageCount: Array.isArray(dItem.smartPagesSnapshot.pages) ? dItem.smartPagesSnapshot.pages.length : 0 }
+            : undefined
+        }
+      };
+    }
+    if (gzipB64 && (rawJson.length > 80_000 || gzipB64.length > 60_000)) {
+      if (gzipB64.length <= INCOMING_DIRECT_B64_LIMIT) {
+        nextPatch.compressedLetterVaultGzipB64 = gzipB64;
+        delete nextPatch.letterVault;
+      } else {
+        const chunked = await uploadIncomingBase64InChunks(gzipB64, null, targetUnit);
+        if (chunked.ok === false) return chunked;
+        nextPatch.letterVaultUploadId = chunked.uploadId;
+        nextPatch.letterVaultTotalChunks = chunked.totalChunks;
+        nextPatch.letterVaultEncoding = 'gzip_b64';
+        delete nextPatch.letterVault;
+      }
+    } else if (rawJson.length > INCOMING_DIRECT_B64_LIMIT) {
+      const rawB64 = await blobToBase64(new Blob([rawJson], { type: 'application/json' }));
+      const chunked = await uploadIncomingBase64InChunks(rawB64, null, targetUnit);
+      if (chunked.ok === false) return chunked;
+      nextPatch.letterVaultUploadId = chunked.uploadId;
+      nextPatch.letterVaultTotalChunks = chunked.totalChunks;
+      nextPatch.letterVaultEncoding = 'raw_b64';
+      delete nextPatch.letterVault;
+    }
+  }
+  return requestWorkspace('save_state', {
+    method: 'POST',
+    body: nextPatch,
+    timeoutMs: 35000,
+    ...(targetUnit ? { unitId: targetUnit } : {})
+  });
 }
 
 export function migrateLocalStateCloud(localData) {
   return requestWorkspace('migrate_local', { method: 'POST', body: localData, timeoutMs: 30000 });
 }
 
-export function recordOutgoingCloud(payload, unitId = '') {
+function stripHeavyMediaForOutgoingMetadata(doc = null) {
+  if (!doc || typeof doc !== 'object') return doc;
+  const cloned = { ...doc };
+  if (cloned.letterData && typeof cloned.letterData === 'object') {
+    const ld = { ...cloned.letterData };
+    if (typeof ld.kopImage === 'string' && ld.kopImage.length > 512) ld.kopImage = '';
+    if (ld.schoolProfile && typeof ld.schoolProfile === 'object') {
+      ld.schoolProfile = {
+        ...ld.schoolProfile,
+        ...(typeof ld.schoolProfile.kopImage === 'string' && ld.schoolProfile.kopImage.length > 512 ? { kopImage: '' } : {}),
+        ...(typeof ld.schoolProfile.principalSignatureImage === 'string' && ld.schoolProfile.principalSignatureImage.length > 512 ? { principalSignatureImage: '' } : {}),
+        ...(typeof ld.schoolProfile.adminFinanceSignatureImage === 'string' && ld.schoolProfile.adminFinanceSignatureImage.length > 512 ? { adminFinanceSignatureImage: '' } : {})
+      };
+    }
+    cloned.letterData = ld;
+  }
+  return cloned;
+}
+
+export async function recordOutgoingCloud(payload = {}, unitId = '') {
+  const rawEntry = payload?.entry;
+  if (!rawEntry || typeof rawEntry !== 'object') {
+    return requestWorkspace('record_outgoing', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 35000,
+      ...(unitId ? { unitId } : {})
+    });
+  }
+
+  const nextEntry = { ...rawEntry };
+  // Hindari mengirim duplikat document + documentSnapshot secara bersamaan
+  if (nextEntry.document && nextEntry.documentSnapshot) {
+    delete nextEntry.document;
+  }
+
+  const snap = nextEntry.smartPagesSnapshot;
+  if (snap && Array.isArray(snap.pages) && snap.pages.length > 0) {
+    if (nextEntry.documentSnapshot) {
+      nextEntry.documentSnapshot = stripHeavyMediaForOutgoingMetadata(nextEntry.documentSnapshot);
+    }
+    const { gzipB64, rawJson } = await compressJsonToGzipBase64(snap);
+    const shouldExternalize = nextEntry.isCombinedMailMerge || rawJson.length > 80_000;
+    if (shouldExternalize) {
+      if (gzipB64 && gzipB64.length <= INCOMING_DIRECT_B64_LIMIT) {
+        nextEntry.compressedSnapshotGzipB64 = gzipB64;
+        nextEntry.snapshotPageCount = snap.pages.length;
+        nextEntry.hasExternalSnapshot = true;
+        delete nextEntry.smartPagesSnapshot;
+      } else if (gzipB64) {
+        const chunked = await uploadIncomingBase64InChunks(gzipB64, null, unitId);
+        if (chunked.ok === false) return chunked;
+        nextEntry.snapshotUploadId = chunked.uploadId;
+        nextEntry.snapshotTotalChunks = chunked.totalChunks;
+        nextEntry.snapshotEncoding = 'gzip_b64';
+        nextEntry.snapshotPageCount = snap.pages.length;
+        nextEntry.hasExternalSnapshot = true;
+        delete nextEntry.smartPagesSnapshot;
+      } else if (rawJson.length > INCOMING_DIRECT_B64_LIMIT) {
+        const rawB64 = await blobToBase64(new Blob([rawJson], { type: 'application/json' }));
+        const chunked = await uploadIncomingBase64InChunks(rawB64, null, unitId);
+        if (chunked.ok === false) return chunked;
+        nextEntry.snapshotUploadId = chunked.uploadId;
+        nextEntry.snapshotTotalChunks = chunked.totalChunks;
+        nextEntry.snapshotEncoding = 'raw_b64';
+        nextEntry.snapshotPageCount = snap.pages.length;
+        nextEntry.hasExternalSnapshot = true;
+        delete nextEntry.smartPagesSnapshot;
+      }
+    }
+  }
+
   return requestWorkspace('record_outgoing', {
     method: 'POST',
-    body: payload,
+    body: {
+      ...payload,
+      entry: nextEntry
+    },
+    timeoutMs: 40000,
+    ...(unitId ? { unitId } : {})
+  });
+}
+
+export function fetchOutgoingDetailCloud(outgoingId, unitId = '') {
+  return requestWorkspace('get_outgoing_detail', {
+    method: 'GET',
+    query: { id: outgoingId },
     timeoutMs: 30000,
     ...(unitId ? { unitId } : {})
   });
@@ -277,7 +421,7 @@ export function cancelAccCloud(outgoingId) {
 const INCOMING_DIRECT_B64_LIMIT = 3_800_000; // ~2.85 MB biner aman dalam 1 request JSON Netlify (< 6 MB)
 const INCOMING_CHUNK_B64_SIZE = 2_800_000;   // ~2.1 MB biner per chunk agar selalu jauh di bawah limit 6 MB Netlify
 
-async function uploadIncomingBase64InChunks(fileBase64 = '', onProgress = null) {
+async function uploadIncomingBase64InChunks(fileBase64 = '', onProgress = null, unitId = '') {
   const b64 = String(fileBase64 || '').trim();
   if (!b64 || b64.length <= INCOMING_DIRECT_B64_LIMIT) {
     return { directFileBase64: b64, uploadId: '', totalChunks: 0 };
@@ -293,7 +437,8 @@ async function uploadIncomingBase64InChunks(fileBase64 = '', onProgress = null) 
     const chunkRes = await requestWorkspace('upload_incoming_chunk', {
       method: 'POST',
       body: { uploadId, chunkIndex: i, totalChunks, chunkData },
-      timeoutMs: 35000
+      timeoutMs: 35000,
+      ...(unitId ? { unitId } : {})
     });
     if (!chunkRes.ok) {
       return { ok: false, error: chunkRes.error || `Gagal mengunggah bagian ${i + 1}/${totalChunks}.` };

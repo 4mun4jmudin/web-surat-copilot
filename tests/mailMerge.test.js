@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   SAMPLE_TAGIHAN_ROWS,
   MAIL_MERGE_PRESETS,
+  cloneMailMergeTemplate,
   parseSpreadsheetInput,
   heuristicAnalyzeColumns,
   buildRecipientUnits,
@@ -19,12 +20,20 @@ import {
   renderTemplateText,
   stripZeroPlaceholderTableRows,
   convertTemplateSourceToMailMerge,
-  renderHtmlTemplateForRecipient
+  renderHtmlTemplateForRecipient,
+  buildRecipientVerificationEntry,
+  syncSignatureInCanvasPages,
+  adaptMailMergeSessionToUnit,
+  compactCombinedMailMergeMedia,
+  hydrateCombinedMailMergeMedia,
+  cleanMailMergePerihal,
+  buildMailMergeVerificationSummaryList
 } from '../js/letters/mailMerge.js';
 import { createZipPackage, readZipPackage } from '../js/utils/zip.js';
 import { renderDocx } from '../js/docx/render.js';
-import { buildDocModelFromSmartPagesData, docModelToSmartPages, renderTableBlockToHtml } from '../js/ui/smartWordCanvas.js';
+import { buildDocModelFromSmartPagesData, docModelToSmartPages, renderTableBlockToHtml, renderSignatureTableHtml } from '../js/ui/smartWordCanvas.js';
 import { DEFAULT_SCHOOL_PROFILE } from '../js/letters/schoolProfile.js';
+import { store } from '../js/state.js';
 
 test('buildSampleXlsxBytes & parseSpreadsheetInput parses multi-row .xlsx correctly', async () => {
   const bytes = await buildSampleXlsxBytes(SAMPLE_TAGIHAN_ROWS, 'uint8array');
@@ -1068,4 +1077,404 @@ test('Tombol Cetak tanpa unsur pengesahan, QR hanya muncul setelah Sahkan sukses
   assert.ok(cssSrc.includes('.sahkan-progress-overlay'));
   assert.equal(/triggerSmartCanvasPrintWithChoice[\s\S]{0,1200}openPrintSignatureChoiceModal/.test(smartSrc), false, 'Cetak Word Pro tidak boleh membuka modal pengesahan');
   assert.equal(/triggerWordCanvasPrintWithChoice[\s\S]{0,1200}openPrintSignatureChoiceModal/.test(wordSrc), false, 'Cetak Lembar Kerja tidak boleh membuka modal pengesahan');
+});
+
+// Tiny valid 1x1 PNG fixtures (repeated padding/chunks safe base64 > 256 chars for media deduplication too)
+const TINY_PNG_RED = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+const TINY_PNG_BLUE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkWPjfDwAEfQHzbpFsPDAAAAAElFTkSuQmCC';
+
+test('Multi-unit combined .docx & ZIP export preserve custom Kop PNGs per SMK/SMP recipient', async () => {
+  const mixedRecords = [
+    { Nama_Siswa: 'Rina SMK', Kelas: 'XII RPL', Total_Tagihan: '500000', _included: true },
+    { Nama_Siswa: 'Budi SMP', Kelas: 'VIII A (SMP)', Total_Tagihan: '400000', _included: true }
+  ];
+  const tpl = cloneMailMergeTemplate(MAIL_MERGE_PRESETS.tagihan_keuangan);
+  tpl.unitMode = 'auto';
+
+  const baseProfile = {
+    ...DEFAULT_SCHOOL_PROFILE,
+    unitId: 'smk',
+    kopImage: TINY_PNG_RED,
+    smkProfile: { ...(DEFAULT_SCHOOL_PROFILE.smkProfile || {}), kopImage: TINY_PNG_RED },
+    smpProfile: { ...(DEFAULT_SCHOOL_PROFILE.smpProfile || {}), kopImage: TINY_PNG_BLUE }
+  };
+
+  const units = buildRecipientUnits(mixedRecords, tpl);
+  assert.equal(units.length, 2);
+
+  const combinedDoc = buildCombinedMailMergeDocModel(tpl, units, {
+    schoolProfile: baseProfile,
+    fallbackUnitId: 'smk',
+    startSequence: 10
+  });
+
+  const combinedBytes = await renderDocx(combinedDoc, 'uint8array');
+  const zip = await readZipPackage(combinedBytes);
+  const docXml = await zip.file('word/document.xml').async('string');
+  const relsXml = await zip.file('word/_rels/document.xml.rels').async('string');
+
+  assert.ok(zip.file('word/media/kop.png'), 'Harus menyematkan gambar Kop SMK ke word/media/kop.png');
+  assert.ok(zip.file('word/media/kop_2.png'), 'Harus menyematkan gambar Kop SMP ke word/media/kop_2.png');
+  assert.ok(relsXml.includes('Id="rIdKop"'), 'Relasi rIdKop harus ada');
+  assert.ok(relsXml.includes('Id="rIdKop_2"'), 'Relasi rIdKop_2 harus ada');
+  assert.ok(docXml.includes('r:embed="rIdKop"'), 'Dokumen harus menampilkan Kop SMK');
+  assert.ok(docXml.includes('r:embed="rIdKop_2"'), 'Dokumen harus menampilkan Kop SMP');
+});
+
+test('Free cursor drag & Word Wrap Text modes (behind/front/top_bottom) emit OOXML wp:anchor XML', async () => {
+  const htmlWithWrapModes = `
+    <h2 class="smart-doc-title" data-smart-role="title">SURAT EDARAN</h2>
+    <p class="smart-doc-nomor" data-smart-role="nomor">Nomor: 421.3/001/EDR.SMKITA/XI/2026</p>
+    <p>Kepada Yth. Orang Tua / Wali Siswa</p>
+    <figure class="doc-img-block align-center wrap-top_bottom" data-width-cm="8" data-align="center" data-wrap-mode="top_bottom" data-ox-cm="1.2" data-oy-cm="0.5">
+      <div class="doc-img-frame"><img src="${TINY_PNG_BLUE}" alt="Foto" /></div>
+    </figure>
+    <table class="smart-sig-table" data-smart-role="signature" data-sig-layout="dual"
+      data-admin-wrap="behind" data-admin-ox="-1.25" data-admin-oy="0.4"
+      data-qr-wrap="front" data-qr-ox="1.5" data-qr-oy="-0.6">
+      <tbody>
+        <tr>
+          <td class="smart-sig-left" data-sig-left="1" style="width: 38%;">
+            <strong>Hormat kami</strong><br><span>Bagian Administrasi</span><br>
+            <div class="smart-sig-admin-wrap wrap-behind" data-sig-role="admin" data-wrap-mode="behind" data-ox-cm="-1.25" data-oy-cm="0.4">
+              <img src="${TINY_PNG_RED}" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="3.2" />
+            </div>
+            <div><strong><u>Tanti Nurkomalasari, S.Pd</u></strong></div>
+          </td>
+          <td class="smart-sig-gap" style="width: 18%;"></td>
+          <td class="smart-sig-cell" style="width: 44%;">
+            Garut, 28 November 2026<br>Kepala Sekolah<br>
+            <div class="smart-sig-qr-wrap wrap-front" data-sig-role="qr" data-wrap-mode="front" data-ox-cm="1.5" data-oy-cm="-0.6">
+              <img src="${TINY_PNG_BLUE}" class="smart-sig-qr-img" data-sig-role="qr" data-qr-cm="2.4" />
+              <div class="smart-sig-qr-cap">Disahkan secara elektronik</div>
+            </div>
+            <div><strong><u>Dian Nurhamdani, S.Pd.</u></strong><br>NIP. -</div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+
+  const parsedModel = buildDocModelFromSmartPagesData({
+    pages: [{ id: 'p1', html: htmlWithWrapModes }],
+    schoolProfile: { ...DEFAULT_SCHOOL_PROFILE, kopImage: TINY_PNG_RED },
+    letterOptions: { showKop: true, paperSize: 'a4' }
+  });
+
+  const imgBlk = parsedModel.blocks.find(b => b.type === 'image');
+  assert.equal(imgBlk?.wrapMode, 'top_bottom');
+  assert.equal(imgBlk?.offsetXCm, 1.2);
+  assert.equal(imgBlk?.offsetYCm, 0.5);
+
+  const sigBlk = parsedModel.blocks.find(b => b.type === 'letterSignature');
+  assert.equal(sigBlk?.adminWrapMode, 'behind');
+  assert.equal(sigBlk?.adminOffsetXCm, -1.25);
+  assert.equal(sigBlk?.qrWrapMode, 'front');
+  assert.equal(sigBlk?.qrOffsetXCm, 1.5);
+
+  const bytes = await renderDocx(parsedModel, 'uint8array');
+  const zip = await readZipPackage(bytes);
+  const docXml = await zip.file('word/document.xml').async('string');
+
+  assert.ok(docXml.includes('<wp:anchor '), 'Gambar wrap mengambang harus menghasilkan OOXML <wp:anchor>');
+  assert.ok(docXml.includes('behindDoc="1"'), 'TTD Admin di belakang teks harus memiliki behindDoc="1"');
+  assert.ok(docXml.includes('<wp:wrapTopAndBottom/>'), 'Gambar Antara Teks harus memakai <wp:wrapTopAndBottom/>');
+  assert.ok(docXml.includes('<wp:wrapNone/>'), 'TTD/QR Depan atau Belakang teks harus memakai <wp:wrapNone/>');
+  assert.ok(docXml.includes(`<wp:posOffset>${Math.round(1.5 * 360000)}</wp:posOffset>`), 'Offset geser X QR harus tersimpan akurat dalam EMU');
+});
+
+test('adaptMailMergeSessionToUnit adapts SMK document, Kop, Kepsek, Admin & body text to SMP in 1 click', () => {
+  const session = {
+    template: {
+      ...cloneMailMergeTemplate(MAIL_MERGE_PRESETS.tagihan_keuangan),
+      masterMode: 'canvas_html',
+      unitMode: 'smk',
+      sourceUnitId: 'smk',
+      sourceKopImage: TINY_PNG_RED,
+      letterTitle: 'SURAT TAGIHAN SMK IT AL-HAWARI',
+      openingText: 'Sehubungan dengan keuangan di SMK IT Al-Hawari, disampaikan oleh Dian Nurhamdani, S.Pd. & Tanti Nurkomalasari, S.Pd (421.3/019/PBR.SMKITA/XI/2026).',
+      masterPages: [{
+        id: 'p1',
+        html: '<p>Nomor: 421.3/019/PBR.SMKITA/XI/2026</p><p>Kepada orang tua siswa SMK IT Al-Hawari.</p><p>Kepala Sekolah: Dian Nurhamdani, S.Pd. / Bagian Adm: Tanti Nurkomalasari, S.Pd</p>'
+      }],
+      signatureConfig: {
+        showLeftAdminSig: true,
+        leftName: 'Tanti Nurkomalasari, S.Pd',
+        showRightKepsekSig: true,
+        rightQrMode: 'qr'
+      }
+    },
+    verificationCache: { row0: { verificationId: 'OLD' } }
+  };
+
+  const smpProfile = {
+    ...DEFAULT_SCHOOL_PROFILE,
+    unitId: 'smk',
+    kopImage: TINY_PNG_RED,
+    smkProfile: { ...(DEFAULT_SCHOOL_PROFILE.smkProfile || {}), kopImage: TINY_PNG_RED },
+    smpProfile: { ...(DEFAULT_SCHOOL_PROFILE.smpProfile || {}), kopImage: TINY_PNG_BLUE }
+  };
+
+  const switched = adaptMailMergeSessionToUnit(session, 'smp', {
+    schoolProfile: smpProfile,
+    renderSignatureTableHtmlFn: renderSignatureTableHtml
+  });
+
+  assert.equal(switched.template.unitMode, 'smp');
+  assert.equal(switched.template.sourceUnitId, 'smp');
+  assert.equal(switched.template.sourceKopImage, TINY_PNG_BLUE);
+  assert.ok(switched.template.letterTitle.includes('SMP IT AL-HAWARI'));
+  assert.ok(switched.template.openingText.includes('SMP IT Al-Hawari'));
+  assert.ok(switched.template.openingText.includes('Yangyang Budiman, S.Pd.'));
+  assert.ok(switched.template.openingText.includes('Yoga Yudistira'));
+  assert.ok(switched.template.openingText.includes('421.2/019/PBR.SMPITA/XI/2026'));
+  assert.ok(switched.template.masterPages[0].html.includes('SMPITA'));
+  assert.ok(switched.template.masterPages[0].html.includes('Yangyang Budiman'));
+  assert.ok(switched.template.signatureConfig.leftName.includes('Yoga Yudistira'));
+  assert.deepEqual(switched.verificationCache, {}, 'Cache QR lama harus direset agar sesuai unit baru');
+});
+
+test('Combined Mail Merge compact/hydrate sharedMedia & single Surat Keluar entry preserves all students', () => {
+  const bigKop = `data:image/png;base64,${'A'.repeat(400)}`;
+  const rawPages = [
+    { id: 'mm-1', html: `<p>Siswa 1</p><img src="${bigKop}" />`, showKop: true, kopImage: bigKop, targetUnitId: 'smk' },
+    { id: 'mm-2', html: `<p>Siswa 2</p><img src="${bigKop}" />`, showKop: true, kopImage: bigKop, targetUnitId: 'smk' }
+  ];
+
+  const { pages, sharedMedia } = compactCombinedMailMergeMedia(rawPages);
+  assert.equal(Object.keys(sharedMedia).length, 1, 'Gambar berulang identik harus dideduplikasi menjadi 1 entri sharedMedia');
+  assert.ok(pages[0].html.includes('__MM_MEDIA_0__'));
+  assert.equal(pages[0].kopImage, '__MM_MEDIA_0__');
+  assert.equal(pages[1].kopImage, '__MM_MEDIA_0__');
+
+  const hydrated = hydrateCombinedMailMergeMedia(pages, sharedMedia);
+  assert.equal(hydrated[0].kopImage, bigKop);
+  assert.ok(hydrated[1].html.includes(bigKop));
+
+  const saved = store.addOutgoingLetter({
+    sequenceNumber: 1,
+    typeCode: 'PBR',
+    nomorSurat: '421.3/001/PBR.SMKITA/XI/2026 s.d. #002 (2 Surat)',
+    title: 'SURAT PEMBERITAHUAN (Gabungan 2 Surat)',
+    recipientName: 'Gabungan 2 Penerima (Siswa 1, Siswa 2)',
+    perihal: 'Tagihan Keuangan',
+    isCombinedMailMerge: true,
+    showKopEachPage: true,
+    mergeCount: 2,
+    sourceMode: 'mail_merge_combined',
+    smartPagesSnapshot: { pages, sharedMedia, letterOptions: { paperSize: 'f4', showKop: true } },
+    skipAutoAdvanceNumber: true
+  });
+
+  assert.equal(saved.isCombinedMailMerge, true);
+  assert.equal(saved.mergeCount, 2);
+  assert.equal(saved.showKopEachPage, true);
+  assert.equal(store.getOutgoingLetters().filter(x => x.id === saved.id).length, 1, 'Seluruh data mail merge tersimpan sebagai 1 entri gabungan di Surat Keluar');
+  store.removeOutgoingLetter(saved.id);
+});
+
+test('Custom Admin Name (Tanti in SMP) & dragged/aligned TTD layout persist across sync, resize sliders & Pratinjau Merge', () => {
+  const tpl = cloneMailMergeTemplate(MAIL_MERGE_PRESETS.tagihan_keuangan);
+  tpl.masterMode = 'canvas_html';
+  tpl.unitMode = 'smp';
+  tpl.sourceUnitId = 'smk';
+  tpl.signatureConfig = {
+    showLeftAdminSig: true,
+    useAdminSigImage: true,
+    leftLead: 'Hormat kami',
+    leftTitle: 'Bagian Administrasi',
+    leftName: 'Tanti Nurkomalasari, S.Pd',
+    leftNameCustom: true,
+    showRightKepsekSig: true,
+    rightQrMode: 'qr',
+    adminSigWidthCm: 3.4,
+    qrSizeCm: 2.6,
+    sigGapPct: 20,
+    leftColPct: 38,
+    adminWrapMode: 'front',
+    adminOffsetXCm: 0.45,
+    adminOffsetYCm: -0.35
+  };
+  tpl.masterPages = [{
+    id: 'p1',
+    html: `
+      <p>Kepada {{Nama_Siswa}} di SMK IT Al-Hawari</p>
+      <table class="smart-sig-table" data-smart-role="signature" data-sig-layout="dual"
+        data-left-col-pct="38" data-gap-pct="20" data-admin-cm="3.4" data-qr-cm="2.6"
+        data-admin-wrap="front" data-admin-ox="0.45" data-admin-oy="-0.35">
+        <tbody>
+          <tr>
+            <td class="smart-sig-left" data-sig-left="1" style="width: 38%; padding-top: 12px; text-align: center;">
+              <br><strong>Hormat kami</strong><br><span>Bagian Administrasi</span><br>
+              <div class="smart-sig-admin-wrap wrap-front" data-sig-role="admin" data-wrap-mode="front" data-ox-cm="0.45" data-oy-cm="-0.35" style="position: relative; left: 0.45cm; top: -0.35cm; z-index: 25;">
+                <img src="${TINY_PNG_RED}" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="3.4" style="width: 3.4cm;" />
+              </div>
+              <div><strong><u>Tanti Nurkomalasari, S.Pd</u></strong></div>
+            </td>
+            <td class="smart-sig-gap" data-sig-gap="1" style="width: 20%;"></td>
+            <td class="smart-sig-cell" style="width: 42%;">
+              Garut, 29 November 2026<br>Kepala Sekolah<br>
+              <div class="smart-sig-manual-space"><br><br><br></div>
+              <div><strong><u>Dian Nurhamdani, S.Pd.</u></strong><br>NIP. -</div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    `
+  }];
+
+  const smpProfile = {
+    ...DEFAULT_SCHOOL_PROFILE,
+    unitId: 'smk',
+    adminFinanceSignatureImage: TINY_PNG_RED,
+    smpProfile: {
+      ...(DEFAULT_SCHOOL_PROFILE.smpProfile || {}),
+      adminFinanceSignatureImage: TINY_PNG_RED,
+      kopImage: TINY_PNG_BLUE
+    }
+  };
+
+  // 1. Setelah ubah slider ukuran / sinkronisasi ulang dengan preserveLayout: true -> spasi, padding, koordinat drag, & Tanti tetap utuh
+  tpl.signatureConfig.adminSigWidthCm = 4.0;
+  tpl.masterPages = syncSignatureInCanvasPages(tpl.masterPages, tpl, smpProfile, {
+    renderSignatureTableHtmlFn: renderSignatureTableHtml,
+    formattedDate: '29 November 2026',
+    preserveLayout: true,
+    updateRightSigner: false
+  });
+  const syncedHtml = tpl.masterPages[0].html;
+  assert.ok(syncedHtml.includes('padding-top: 12px'), 'Gaya spasi sejajar user tidak boleh terhapus saat ubah ukuran');
+  assert.ok(syncedHtml.includes('<br><strong>Hormat kami</strong>'), 'Spasi baris manual user tidak boleh terhapus');
+  assert.ok(syncedHtml.includes('left: 0.45cm; top: -0.35cm'), 'Koordinat drag TTD Admin harus bertahan');
+  assert.ok(syncedHtml.includes('width: 4cm'), 'Ukuran TTD Admin baru (4 cm) harus diterapkan');
+  assert.ok(syncedHtml.includes('Tanti Nurkomalasari, S.Pd'), 'Nama Admin kustom tetap Tanti');
+
+  // 2. Render Pratinjau Merge (unit SMP, sumber SMK) -> body beradaptasi ke SMP, Kepsek jadi Yangyang, namun Nama Admin TETAP Tanti & posisi TETAP utuh
+  const units = buildRecipientUnits([{ Nama_Siswa: 'Lutfira Zulaika', Kelas: 'VIII B', _included: true }], tpl);
+  const verif0 = buildRecipientVerificationEntry(tpl, units[0], 0, { schoolProfile: smpProfile, startSequence: 19 });
+  const preview = renderHtmlTemplateForRecipient(tpl, units[0], 0, {
+    schoolProfile: smpProfile,
+    startSequence: 19,
+    renderTableBlockHtmlFn: renderTableBlockToHtml,
+    renderSignatureTableHtmlFn: renderSignatureTableHtml,
+    verificationEntry: verif0
+  });
+  const mergedHtml = preview.pages[0].html;
+  assert.ok(mergedHtml.includes('SMP IT Al-Hawari'), 'Isi badan surat harus menyesuaikan SMP');
+  assert.ok(mergedHtml.includes('Yangyang Budiman, S.Pd.'), 'Kepsek harus menyesuaikan ke Yangyang Budiman, S.Pd.');
+  assert.ok(mergedHtml.includes('Tanti Nurkomalasari, S.Pd'), 'Nama Admin Tanti TIDAK boleh berubah kembali ke Yoga Yudistira di Pratinjau Merge');
+  assert.equal(mergedHtml.includes('Yoga Yudistira'), false, 'Yoga Yudistira tidak boleh menggantikan nama kustom Tanti');
+  assert.ok(mergedHtml.includes('padding-top: 12px'), 'Tata letak sejajar Admin tetap terjaga di Pratinjau Merge');
+  assert.ok(mergedHtml.includes('left: 0.45cm; top: -0.35cm'), 'Koordinat drag TTD Admin tetap terjaga di Pratinjau Merge');
+});
+
+test('Combined Mail Merge cleanMailMergePerihal, lightweight verification summary, & cross-unit Admin store upsert', () => {
+  const cleanedMulti = cleanMailMergePerihal('Pemberitahuan Rincian Keuangan Siswa a.n. {{NAMA}}', 'SURAT PEMBERITAHUAN', 132);
+  assert.equal(cleanedMulti, 'Pemberitahuan Rincian Keuangan Siswa (132 Penerima)');
+  assert.equal(/\{\{/.test(cleanedMulti), false);
+
+  const cleanedSingle = cleanMailMergePerihal('Undangan {{NAMA}}', 'UNDANGAN', 1, 'Undangan Rapat Ahmad');
+  assert.equal(cleanedSingle, 'Undangan Rapat Ahmad');
+
+  const tpl = cloneMailMergeTemplate(MAIL_MERGE_PRESETS.tagihan_keuangan);
+  const units = buildRecipientUnits([
+    { Nama_Siswa: 'Muhamad Andika', Kelas: 'VII A', _included: true },
+    { Nama_Siswa: 'Naila Sapa', Kelas: 'VIII B', _included: true }
+  ], tpl);
+  const entries = units.map((u, idx) => {
+    const e = buildRecipientVerificationEntry(tpl, u, idx, { schoolProfile: DEFAULT_SCHOOL_PROFILE, startSequence: 19 });
+    e.registered = true;
+    return e;
+  });
+
+  const summaryList = buildMailMergeVerificationSummaryList(entries, 'smp');
+  assert.equal(summaryList.length, 2);
+  assert.equal(summaryList[0].index, 1);
+  assert.ok(summaryList[0].verificationId);
+  assert.equal(summaryList[0].qrDataUrl, undefined, 'Metadata arsip tidak boleh membawa PNG dataURL besar');
+  assert.equal(summaryList[1].recipientName, 'Naila Sapa');
+
+  const prevAuthUser = store.state.authUser;
+  const prevUnit = store.state.activeUnitId;
+  const prevOutgoing = [...store.getOutgoingLetters()];
+  try {
+    store.setState({ authUser: { id: 'usr_admin_1', role: 'admin', unitId: 'all' }, activeUnitId: 'smk' }, false);
+    const added = store.addOutgoingLetter({
+      sequenceNumber: 19,
+      typeCode: 'PBR',
+      nomorSurat: '421/019/PBR.SMPITA/XI/2026 s.d. #020 (2 Surat)',
+      title: 'SURAT PEMBERITAHUAN (Gabungan 2 Surat)',
+      perihal: cleanedMulti,
+      isVerifiedSah: true,
+      verificationStatus: 'sah',
+      isCombinedMailMerge: true,
+      mergeCount: 2,
+      verificationMode: 'qr',
+      mailMergeVerifications: summaryList,
+      cloudSynced: true,
+      unitId: 'smk'
+    });
+    assert.equal(added.verificationMode, 'qr');
+    assert.equal(added.mailMergeVerifications.length, 2);
+
+    const smpCloudItem = {
+      id: 'out-smp-cloud-test-19',
+      unitId: 'smp',
+      sequenceNumber: 19,
+      year: 2026,
+      typeCode: 'PBR',
+      nomorSurat: '421/019/PBR.SMPITA/XI/2026',
+      title: 'SURAT PEMBERITAHUAN SMP',
+      isCombinedMailMerge: true,
+      isVerifiedSah: true,
+      verificationStatus: 'sah',
+      mailMergeVerifications: summaryList
+    };
+    store.upsertOutgoingLetterFromCloud(smpCloudItem);
+    assert.ok(store.getOutgoingLetters().some(x => x.id === 'out-smp-cloud-test-19'), 'Admin lintas unit (all) harus menerima upsert Surat Keluar SMP di state SMK gabungan');
+
+    // Simulasikan item lokal yg gagal sync server (pendingCloudSync: true) + item eksternal sudah di-hydrate
+    store.addOutgoingLetter({
+      id: 'out-pending-local-20',
+      sequenceNumber: 20,
+      typeCode: 'PBR',
+      nomorSurat: '421/020/PBR.SMKITA/XI/2026',
+      title: 'Arsip Belum Terunggah',
+      cloudSynced: false,
+      pendingCloudSync: true,
+      cloudSyncError: 'Offline',
+      unitId: 'smk'
+    });
+    store.upsertOutgoingLetterFromCloud({
+      id: 'out-ext-cached-18',
+      unitId: 'smk',
+      sequenceNumber: 18,
+      year: 2026,
+      hasExternalSnapshot: true,
+      smartPagesSnapshot: { pages: [{ id: 'p1', html: '<p>Cached Page</p>' }], sharedMedia: {} }
+    });
+    store.applyLiveWorkspaceDelta({
+      ok: true,
+      changed: true,
+      unitId: 'smk',
+      rev: 999999,
+      workspace: {
+        unitId: 'smk',
+        outgoingLetters: [{
+          id: 'out-ext-cached-18',
+          unitId: 'smk',
+          sequenceNumber: 18,
+          year: 2026,
+          hasExternalSnapshot: true,
+          smartPagesSnapshot: null
+        }]
+      }
+    });
+    const afterDelta = store.getOutgoingLetters();
+    assert.ok(afterDelta.some(x => x.id === 'out-pending-local-20' && x.pendingCloudSync === true), 'Pending cloud item lokal tidak boleh terhapus saat delta/bootstrap');
+    const cached18 = afterDelta.find(x => x.id === 'out-ext-cached-18');
+    assert.equal(cached18?.smartPagesSnapshot?.pages?.length, 1, 'Snapshot yg sudah di-hydrate di memori harus bertahan meski poll membawa ringkasan smartPagesSnapshot: null');
+  } finally {
+    store.setState({ authUser: prevAuthUser, activeUnitId: prevUnit, outgoingLetters: prevOutgoing }, false);
+  }
 });

@@ -12,7 +12,98 @@ export function roundNum(val, decimals = 2) {
 }
 
 export function isSupportedImageDataUrl(src = '') {
-  return /^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i.test(String(src || '').trim());
+  return /^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml);(?:base64|charset=[^;,]+),/i.test(String(src || '').trim());
+}
+
+const rasterSvgCache = new Map();
+
+/**
+ * Mengonversi Data URL SVG (Kop Surat bawaan/galeri) menjadi PNG Data URL resolusi tinggi (1800px)
+ * agar terbawa utuh ke file Microsoft Word (.docx) maupun ekspor PDF tanpa kehilangan logo atau garis ganda.
+ */
+export async function ensureRasterImageDataUrl(src = '', { widthPx = 1800, heightPx = 360 } = {}) {
+  const raw = String(src || '').trim();
+  if (!raw) return '';
+  if (/^data:image\/(?:png|jpe?g|webp|gif|bmp);/i.test(raw)) {
+    return raw;
+  }
+  if (!raw.startsWith('data:image/svg+xml')) {
+    return raw;
+  }
+  const cacheKey = `${raw}|${widthPx}x${heightPx}`;
+  if (rasterSvgCache.has(cacheKey)) {
+    return rasterSvgCache.get(cacheKey);
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return raw;
+  }
+  try {
+    const img = await loadImageElement(raw);
+    const natW = Math.max(1, img.naturalWidth || widthPx);
+    const natH = Math.max(1, img.naturalHeight || heightPx);
+    const targetW = Math.max(600, Math.min(2400, Number(widthPx) || 1800));
+    const targetH = Math.max(80, Math.round(targetW * (natH / natW)));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return raw;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const pngUrl = canvas.toDataURL('image/png');
+    if (pngUrl && pngUrl.startsWith('data:image/png')) {
+      rasterSvgCache.set(cacheKey, pngUrl);
+      return pngUrl;
+    }
+  } catch {}
+  return raw;
+}
+
+/**
+ * Memastikan seluruh Kop Surat & gambar pada DocumentModel berformat raster (PNG/JPG) sebelum renderDocx
+ * sehingga logo maupun banner Kop 100% terbawa dalam file Word & ZIP.
+ */
+export async function prepareDocModelForDocxExport(docModel = null) {
+  if (!docModel || typeof docModel !== 'object') return docModel;
+  const resolveKop = async (src) => {
+    if (!src || typeof src !== 'string') return src;
+    return src.startsWith('data:image/svg+xml') ? ensureRasterImageDataUrl(src, { widthPx: 1800, heightPx: 360 }) : src;
+  };
+
+  const blocks = Array.isArray(docModel.blocks) ? docModel.blocks : [];
+  const nextBlocks = await Promise.all(blocks.map(async (b) => {
+    if (!b || typeof b !== 'object') return b;
+    if (b.type === 'letterKop') {
+      const candidateKop = b.image || b.school?.kopImage || docModel.letterData?.kopImage || docModel.letterData?.schoolProfile?.kopImage || '';
+      const rasterKop = await resolveKop(candidateKop);
+      const nextSchool = b.school ? { ...b.school, ...(rasterKop ? { kopImage: rasterKop } : {}) } : b.school;
+      return {
+        ...b,
+        ...(rasterKop ? { image: rasterKop } : {}),
+        ...(nextSchool ? { school: nextSchool } : {})
+      };
+    }
+    return b;
+  }));
+
+  const rootKopCandidate = docModel.letterData?.kopImage || docModel.letterData?.schoolProfile?.kopImage || '';
+  const rootRasterKop = await resolveKop(rootKopCandidate);
+
+  return {
+    ...docModel,
+    letterData: {
+      ...(docModel.letterData || {}),
+      ...(rootRasterKop ? { kopImage: rootRasterKop } : {}),
+      schoolProfile: docModel.letterData?.schoolProfile
+        ? {
+            ...docModel.letterData.schoolProfile,
+            ...(rootRasterKop ? { kopImage: rootRasterKop } : {})
+          }
+        : docModel.letterData?.schoolProfile
+    },
+    blocks: nextBlocks
+  };
 }
 
 export function clampImageWidthCm(widthCm, minCm = 1.8, maxCm = DOC_PRINTABLE_WIDTH_CM) {

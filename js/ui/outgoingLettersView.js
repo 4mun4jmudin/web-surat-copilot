@@ -7,6 +7,10 @@
 
 import { store } from '../state.js';
 import { renderDocx } from '../docx/render.js';
+import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
+import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
+import { hydrateCombinedMailMergeMedia } from '../letters/mailMerge.js';
+import { resolveSchoolProfileForUnit } from '../letters/schoolProfile.js';
 import { downloadFile } from '../utils/download.js';
 import { showToast } from './notification.js';
 import { LETTER_TYPE_CODES } from '../letters/numbering.js';
@@ -52,7 +56,9 @@ import {
   authorizeOutgoingCloud,
   blobToBase64,
   deleteOutgoingCloud,
+  fetchOutgoingDetailCloud,
   getStoredAuthToken,
+  recordOutgoingCloud,
   requestAccCloud,
   revokeOutgoingCloud,
   syncDriveCloud
@@ -412,7 +418,8 @@ export function renderOutgoingLettersView(container) {
           </span>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <button type="button" id="btn-modal-out-clone" class="btn btn-sm btn-secondary">${uiIcon('copy', 13)}<span>Salin jadi Draf Baru</span></button>
-            <button type="button" id="btn-modal-out-print" class="btn btn-sm btn-secondary">${uiIcon('printer', 13)}<span>Cetak / PDF</span></button>
+            <button type="button" id="btn-modal-out-print" class="btn btn-sm btn-secondary">${uiIcon('printer', 13)}<span>Cetak</span></button>
+            <button type="button" id="btn-modal-out-pdf" class="btn btn-sm btn-secondary">${uiIcon('filePdf', 13)}<span>Unduh PDF</span></button>
             <button type="button" id="btn-modal-out-download" class="btn btn-sm btn-success">${uiIcon('download', 13)}<span>Unduh .docx</span></button>
           </div>
         </div>
@@ -518,26 +525,35 @@ function updateOutgoingListInPlace(container) {
                 : 'a.n. Kepala Sekolah';
               const resolvedUnit = resolveOutgoingUnitId(item);
               const unitLabel = resolvedUnit.toUpperCase();
+              const mmCountLabel = Number(item.mergeCount) || Number(item.snapshotPageCount) || (Array.isArray(item.mailMergeVerifications) ? item.mailMergeVerifications.length : 0) || (Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages.length : 0);
+              const isCombinedSah = Boolean(item.isCombinedMailMerge && isSah && !isRevoked);
               const statusChipHtml = isRevoked
                 ? `<span class="status-chip" style="background:#fee2e2;color:#b91c1c;font-size:10px;padding:2px 7px;">${uiIcon('ban', 11)}<span>Dicabut</span></span>`
                 : isPendingAcc
                 ? '<span class="status-chip acc-row-pending-chip"><span class="acc-live-spinner acc-spinner-sm"></span> Menunggu ACC Kepsek</span>'
                 : isRejected
                 ? `<span class="status-chip" style="background:#fee2e2;color:#b91c1c;font-size:10px;padding:2px 7px;" title="${escapeHtml(item.rejectedReason || '')}">${uiIcon('xCircle', 11)}<span>Ditolak Kepsek</span></span>`
+                : isCombinedSah
+                ? `<span class="status-chip" style="background:#dcfce7;color:#15803d;font-size:10px;padding:2px 7px;">${uiIcon('check', 11)}<span>SAH ${mmCountLabel ? `(${mmCountLabel} Hal) • ` : ''}${escapeHtml(roleBadge)}</span></span>`
                 : isSah
                 ? `<span class="status-chip" style="background:#dcfce7;color:#15803d;font-size:10px;padding:2px 7px;">${uiIcon('check', 11)}<span>SAH (${escapeHtml(roleBadge)})</span></span>`
                 : '<span class="status-chip" style="background:#f1f5f9;color:#475569;font-size:10px;padding:2px 7px;">Manual (Belum SAH)</span>';
-              const cloudChipHtml = isSah && !isRevoked
-                ? (item.cloudSynced
-                    ? `<span class="status-chip" style="background:#eff6ff;color:#1d4ed8;font-size:10px;padding:2px 6px;" title="Tersinkron ke server verifikasi publik Netlify">${uiIcon('cloudCheck', 11)}<span>Online</span></span>`
-                    : `<span class="status-chip" style="background:#fef3c7;color:#b45309;font-size:10px;padding:2px 6px;" title="Belum tersinkron ke cloud; klik QR untuk Sync">${uiIcon('alertTriangle', 11)}<span>Lokal</span></span>`)
-                : '';
+              const cloudChipHtml = item.pendingCloudSync
+                ? `<button type="button" class="status-chip btn-out-sync-server" data-id="${escapeHtml(item.id)}" style="background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;font-size:10px;padding:2px 7px;cursor:pointer;" title="${escapeHtml(item.cloudSyncError || 'Gagal sinkron ke server — klik untuk unggah ulang ke Cloud')}">${uiIcon('alertTriangle', 11)}<span>Belum di Server (Klik Sync)</span></button>`
+                : (isSah && !isRevoked
+                  ? (item.cloudSynced
+                      ? `<span class="status-chip" style="background:#eff6ff;color:#1d4ed8;font-size:10px;padding:2px 6px;" title="Tersinkron ke server & verifikasi publik Netlify">${uiIcon('cloudCheck', 11)}<span>Online</span></span>`
+                      : `<span class="status-chip" style="background:#fef3c7;color:#b45309;font-size:10px;padding:2px 6px;" title="Belum tersinkron ke cloud; klik QR untuk Sync">${uiIcon('alertTriangle', 11)}<span>Lokal</span></span>`)
+                  : '');
               const driveLink = item.driveDocxUrl || item.driveJsonUrl || '';
               const driveChipHtml = item.driveSynced && driveLink
                 ? `<a href="${escapeHtml(driveLink)}" target="_blank" rel="noopener" class="status-chip" style="background:#ecfdf5;color:#15803d;font-size:10px;padding:2px 6px;text-decoration:none;" title="Buka arsip file di Google Drive">${uiIcon('folder', 11)}<span>Drive</span>${uiIcon('externalLink', 10)}</a>`
                 : '';
+              const mmQrCount = Array.isArray(item.mailMergeVerifications) ? item.mailMergeVerifications.length : 0;
               const qrBtnLabel = isPendingAcc
                 ? (canApprove ? `${uiIcon('checkCircle', 12)}<span>ACC</span>` : `${uiIcon('clock', 12)}<span>ACC</span>`)
+                : isCombinedSah
+                ? `${uiIcon('qrCode', 12)}<span>${mmQrCount ? `${mmQrCount} QR` : 'Info SAH'}</span>`
                 : (isSah && !isRevoked ? `${uiIcon('qrCode', 12)}<span>QR</span>` : `${uiIcon('shieldCheck', 12)}<span>Sahkan</span>`);
               return `
               <tr class="outgoing-row ${isPendingAcc ? 'is-pending-acc-row' : ''}">
@@ -547,6 +563,7 @@ function updateOutgoingListInPlace(container) {
                     <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
                       <span class="status-chip status-chip-blue" style="font-size: 10px; padding: 1px 6px;">${escapeHtml(item.typeCode || 'DINAS')}</span>
                       <span class="status-chip ${unitLabel === 'SMP' ? 'status-chip-blue' : 'status-chip-green'}" style="font-size: 10px; padding: 1px 6px;">${escapeHtml(unitLabel)}</span>
+                      ${item.isCombinedMailMerge ? `<span class="status-chip status-chip-purple" style="font-size: 10px; padding: 1px 6px;">Gabungan ${item.mergeCount || item.smartPagesSnapshot?.pages?.length || ''}</span>` : ''}
                     </div>
                   </div>
                 </td>
@@ -586,7 +603,8 @@ function updateOutgoingListInPlace(container) {
                   <div class="table-action-group">
                     <button type="button" class="btn btn-sm btn-secondary btn-out-view" data-id="${escapeHtml(item.id)}" title="Lihat pratinjau surat (Read-Only)">${uiIcon('eye', 13)}<span>Lihat</span></button>
                     <button type="button" class="btn btn-sm ${isPendingAcc && canApprove ? 'btn-primary acc-glow-btn' : 'btn-secondary'} btn-out-qr" data-id="${escapeHtml(item.id)}" title="Kelola Pengesahan SAH &amp; Barcode QR">${qrBtnLabel}</button>
-                    <button type="button" class="btn btn-sm btn-secondary btn-square-sm btn-out-print" data-id="${escapeHtml(item.id)}" title="Cetak / PDF (Pilih Barcode QR atau Kosongan TTD Manual)">${uiIcon('printer', 13)}</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-square-sm btn-out-print" data-id="${escapeHtml(item.id)}" title="Cetak (Pilih Barcode QR atau Kosongan TTD Manual)">${uiIcon('printer', 13)}</button>
+                    <button type="button" class="btn btn-sm btn-secondary btn-square-sm btn-out-pdf" data-id="${escapeHtml(item.id)}" title="Unduh berkas PDF resmi">${uiIcon('filePdf', 13)}</button>
                     <button type="button" class="btn btn-sm btn-success btn-square-sm btn-out-download" data-id="${escapeHtml(item.id)}" title="Unduh berkas .docx resmi (Pilih QR atau TTD Manual)">${uiIcon('download', 13)}</button>
                     <button type="button" class="btn btn-sm btn-secondary btn-out-clone" data-id="${escapeHtml(item.id)}" title="Salin isi surat sebagai draf baru di Lembar Kerja (tanpa mengubah arsip ini)">${uiIcon('copy', 13)}<span>Salin</span></button>
                     ${showDeleteActions && canDelete ? `<button type="button" class="btn btn-sm btn-danger btn-out-delete" data-id="${escapeHtml(item.id)}" title="Hapus data Surat Keluar ini">${uiIcon('trash', 13)}<span>Hapus</span></button>` : ''}
@@ -602,6 +620,67 @@ function updateOutgoingListInPlace(container) {
   `;
 
   bindOutgoingRowActions(container);
+}
+
+async function ensureOutgoingSnapshotLoaded(rawItem) {
+  if (!rawItem) return rawItem;
+  if (rawItem.smartPagesSnapshot?.pages?.length > 0) return rawItem;
+  if (rawItem.hasExternalSnapshot && getStoredAuthToken()) {
+    const res = await fetchOutgoingDetailCloud(rawItem.id, rawItem.unitId || '');
+    if (res.ok && res.item) {
+      return store.upsertOutgoingLetterFromCloud(res.item);
+    }
+  }
+  return rawItem;
+}
+
+async function syncPendingOutgoingItemToCloud(item, container) {
+  if (!item) return false;
+  if (!getStoredAuthToken()) {
+    showToast('Masuk akun terlebih dahulu untuk menyinkronkan arsip ke server cloud.', 'warning');
+    return false;
+  }
+  const st = store.getState();
+  const targetUnit = item.unitId && (st.authUser?.unitId === 'all' || st.authUser?.role === 'admin' || st.authUser?.unitId === item.unitId)
+    ? item.unitId
+    : (store.getActiveUnitId?.() || 'smk');
+  const school = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
+  let batchPayload = null;
+  if ((item.verificationStatus === 'sah' || item.isVerifiedSah) && item.verificationId) {
+    batchPayload = buildVerificationPayload({
+      entry: { ...item, verificationId: item.verificationId, manageToken: item.manageToken, verificationUrl: item.verificationUrl },
+      school,
+      signerRole: item.signerRole || 'kepala_sekolah'
+    });
+  }
+  const memorySnapshot = item.smartPagesSnapshot || null;
+  const res = await recordOutgoingCloud({
+    authorizeSah: false,
+    signerRole: item.signerRole || 'kepala_sekolah',
+    ...(batchPayload ? { verificationPayload: batchPayload } : {}),
+    entry: {
+      ...item,
+      documentSnapshot: item.documentSnapshot || null
+    }
+  }, targetUnit);
+
+  if (res.ok && res.item) {
+    const finalItem = {
+      ...res.item,
+      ...(res.item.hasExternalSnapshot && !res.item.smartPagesSnapshot?.pages?.length && memorySnapshot
+        ? { smartPagesSnapshot: memorySnapshot }
+        : {}),
+      pendingCloudSync: false,
+      cloudSyncError: ''
+    };
+    store.upsertOutgoingLetterFromCloud(finalItem);
+    if (res.syncRev) setLastKnownSyncRev(res.syncRev);
+    updateOutgoingListInPlace(container);
+    showToast(`✓ Arsip "${item.title}" berhasil disinkronkan ke Server Cloud!`, 'success');
+    return true;
+  }
+  showToast(`Gagal sinkron ke server: ${res.error || 'server tidak merespons'}`, 'error');
+  return false;
 }
 
 function bindOutgoingEvents(container) {
@@ -763,6 +842,7 @@ function bindOutgoingRowActions(container) {
   const modalSubtitle = container.querySelector('#modal-out-subtitle');
   const modalBody = container.querySelector('#modal-out-body');
   const btnModalDownload = container.querySelector('#btn-modal-out-download');
+  const btnModalPdf = container.querySelector('#btn-modal-out-pdf');
   const btnModalPrint = container.querySelector('#btn-modal-out-print');
   const btnModalClone = container.querySelector('#btn-modal-out-clone');
 
@@ -823,16 +903,33 @@ function bindOutgoingRowActions(container) {
     });
   });
 
-  container.querySelectorAll('.btn-out-view').forEach(btn => {
-    btn.addEventListener('click', () => {
+  container.querySelectorAll('.btn-out-sync-server').forEach(btn => {
+    btn.addEventListener('click', async () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
+      if (!item) return;
+      btn.disabled = true;
+      btn.innerHTML = `${uiIcon('loader', 11, 'spin-icon')}<span>Mengunggah...</span>`;
+      await syncPendingOutgoingItemToCloud(item, container);
+    });
+  });
+
+  container.querySelectorAll('.btn-out-view').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      let item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
       if (!item || !modal) return;
 
       modalTitle.textContent = `${item.title} (#${String(item.sequenceNumber || 0).padStart(3, '0')})`;
       modalSubtitle.textContent = `No: ${item.nomorSurat} • Atas Nama: ${item.recipientName} • Tanggal: ${item.tanggalSurat}`;
-      modalBody.innerHTML = renderReadOnlyDocumentHtml(item);
       modal.dataset.activeId = item.id;
       modal.classList.remove('hidden');
+
+      if (item.hasExternalSnapshot && !item.smartPagesSnapshot?.pages?.length && getStoredAuthToken()) {
+        modalBody.innerHTML = `<div style="padding:48px 24px;text-align:center;color:#475569;font-size:13.5px;">${uiIcon('loader', 20, 'spin-icon')}<div style="margin-top:10px;font-weight:600;">Memuat seluruh halaman arsip (${item.mergeCount || item.snapshotPageCount || ''} surat) dari Server Cloud...</div></div>`;
+        item = await ensureOutgoingSnapshotLoaded(item);
+        if (modal.dataset.activeId !== item.id || modal.classList.contains('hidden')) return;
+      }
+
+      modalBody.innerHTML = renderReadOnlyDocumentHtml(item);
 
       if (modalBody._previewResizeObserver) {
         try { modalBody._previewResizeObserver.disconnect(); } catch {}
@@ -855,6 +952,9 @@ function bindOutgoingRowActions(container) {
 
       if (btnModalPrint) {
         btnModalPrint.onclick = () => promptOutgoingActionWithChoice(item, 'print', container);
+      }
+      if (btnModalPdf) {
+        btnModalPdf.onclick = () => exportOutgoingItemToPdf(item);
       }
       if (btnModalDownload) {
         btnModalDownload.onclick = () => promptOutgoingActionWithChoice(item, 'docx', container);
@@ -882,6 +982,13 @@ function bindOutgoingRowActions(container) {
     });
   });
 
+  container.querySelectorAll('.btn-out-pdf').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
+      if (item) exportOutgoingItemToPdf(item);
+    });
+  });
+
   container.querySelectorAll('.btn-out-download').forEach(btn => {
     btn.addEventListener('click', () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
@@ -890,9 +997,12 @@ function bindOutgoingRowActions(container) {
   });
 
   container.querySelectorAll('.btn-out-clone').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
-      if (item) openOutgoingCloneChoiceModal(item, container);
+    btn.addEventListener('click', async () => {
+      let item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
+      if (item) {
+        item = await ensureOutgoingSnapshotLoaded(item);
+        openOutgoingCloneChoiceModal(item, container);
+      }
     });
   });
 }
@@ -1027,7 +1137,9 @@ export function printOutgoingItem(item, { mode = 'manual' } = {}) {
   });
 }
 
-export function promptOutgoingActionWithChoice(item, actionType, container) {
+export async function promptOutgoingActionWithChoice(rawItem, actionType, container) {
+  const item = await ensureOutgoingSnapshotLoaded(rawItem);
+  if (!item) return;
   const isRevoked = item.verificationStatus === 'revoked';
   const isPendingAcc = item.verificationStatus === 'pending_acc' || item.accStatus === 'pending';
   const isRejectedAcc = item.verificationStatus === 'rejected';
@@ -1036,7 +1148,11 @@ export function promptOutgoingActionWithChoice(item, actionType, container) {
   // Tombol Cetak tidak boleh memicu/menampilkan pengesahan:
   // langsung tampilkan pratinjau cetak (tanpa barcode bila belum SAH; pakai QR bila sudah SAH).
   if (actionType === 'print') {
-    printOutgoingItem(item, { mode: isVerifiedSah ? 'qr' : 'manual' });
+    printOutgoingItem(item, { mode: (isVerifiedSah && !item.isCombinedMailMerge) ? 'qr' : 'manual' });
+    return;
+  }
+  if (item.isCombinedMailMerge) {
+    await downloadOutgoingItem(item, { mode: item.isVerifiedSah ? 'qr' : 'manual' });
     return;
   }
   const itemSchool = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
@@ -1148,6 +1264,234 @@ function openOutgoingQrModal(initialItem, container) {
         </div>
       </div>
     `;
+
+    const wireOutgoingQrRevokeButton = (btnRevokeEl) => {
+      if (!btnRevokeEl) return;
+      btnRevokeEl.onclick = async () => {
+        const reason = prompt('Masukkan alasan pencabutan pengesahan surat ini (opsional):', 'Revisi / Pembatalan surat resmi');
+        if (reason === null) return;
+        btnRevokeEl.disabled = true;
+        btnRevokeEl.textContent = 'Mencabut...';
+
+        let cloudOk = false;
+        if (getStoredAuthToken()) {
+          const res = await revokeOutgoingCloud({
+            outgoingId: item.id,
+            status: 'revoked',
+            reason
+          });
+          if (res.forbidden) {
+            showToast(res.error || 'Tidak memiliki izin mencabut pengesahan ini.', 'error');
+            btnRevokeEl.disabled = false;
+            btnRevokeEl.innerHTML = `${uiIcon('ban', 13)}<span>Cabut Pengesahan</span>`;
+            return;
+          }
+          cloudOk = res.ok;
+        } else if (item.cloudSynced && item.manageToken && item.verificationId) {
+          const res = await updateCloudVerificationStatus({
+            verificationId: item.verificationId,
+            manageToken: item.manageToken,
+            status: 'revoked',
+            reason
+          });
+          cloudOk = res.ok;
+          if (!res.ok) {
+            showToast(`Status dicabut di arsip lokal (${res.error}).`, 'warning');
+          }
+        }
+        store.updateOutgoingLetterVerification(item.id, {
+          verificationStatus: 'revoked',
+          isVerifiedSah: false,
+          revokedAt: new Date().toISOString(),
+          revokedReason: reason || 'Pengesahan dibatalkan oleh admin'
+        });
+        updateOutgoingListInPlace(container);
+        renderModalContent();
+        showToast(cloudOk ? 'Pengesahan surat dicabut di arsip & cloud.' : 'Pengesahan surat dicabut di arsip lokal.', 'info');
+      };
+    };
+
+    if (item.isCombinedMailMerge && isSah) {
+      const verList = Array.isArray(item.mailMergeVerifications) ? item.mailMergeVerifications : [];
+      const totalMerge = Number(item.mergeCount) || verList.length || (Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages.length : 1);
+      const isDigitalMode = verList.length === 0 && item.verificationMode === 'digital';
+      const batchUrl = item.verificationUrl || '';
+
+      body.innerHTML = `
+        <div class="choice-status-banner choice-banner-sah" style="margin-bottom:12px;">
+          <strong style="display:inline-flex;align-items:center;gap:6px;">${uiIcon('checkCircle', 14)}<span>Sudah Disahkan per Halaman di Mail Merge — Tidak Perlu Pengesahan Ulang</span></strong>
+          <span>${escapeHtml(item.verificationStatement || `Arsip Mail Merge (${totalMerge} surat) ini sudah membawa pengesahan SAH langsung pada setiap halamannya.`)}</span>
+        </div>
+
+        <div style="display:grid; gap:10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:14px;">
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px;">
+            <div>
+              <div style="font-size:11px;color:#64748b;font-weight:700;">Atas Nama Pengesahan</div>
+              <div style="font-size:13px;font-weight:700;color:#0f172a;">${escapeHtml(roleInfo.roleLabel)} — ${escapeHtml(item.signerName || roleInfo.signerName)}</div>
+            </div>
+            <div>
+              <div style="font-size:11px;color:#64748b;font-weight:700;">Metode &amp; Cakupan Halaman</div>
+              <div style="font-size:13px;font-weight:700;color:#15803d;">${verList.length > 0 ? `${verList.length} Barcode QR Unik / Halaman` : (isDigitalMode ? 'TTD Digital Resmi / Halaman' : `Mail Merge SAH (${totalMerge} Surat)`)}</div>
+            </div>
+          </div>
+
+          <div>
+            <div style="font-size:11px;color:#64748b;font-weight:700;">Status Sinkronisasi Server Publik</div>
+            <div style="font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:5px;color:${item.cloudSynced ? '#15803d' : '#b45309'};">
+              ${item.cloudSynced
+                ? `${uiIcon('cloudCheck', 14)}<span>Tersinkron di Netlify Cloud (${verList.length > 0 ? `${verList.length} QR siswa siap dipindai publik` : 'Kartu verifikasi publik aktif'})</span>`
+                : `${uiIcon('alertTriangle', 14)}<span>Belum tersinkron penuh ke server publik (klik Sinkron Publik agar kartu verifikasi aktif)</span>`}
+            </div>
+          </div>
+
+          ${batchUrl ? `
+          <div>
+            <div style="font-size:11px;color:#64748b;font-weight:700;">Tautan Verifikasi Arsip Gabungan</div>
+            <div style="display:flex;gap:6px;margin-top:3px;">
+              <input type="text" readonly value="${escapeHtml(batchUrl)}" class="form-control" style="font-family:monospace;font-size:11px;height:30px;padding:4px 8px;" />
+              <button type="button" id="btn-mm-copy-url" class="btn btn-sm btn-secondary">Salin</button>
+              <button type="button" id="btn-mm-preview-batch" class="btn btn-sm btn-primary">${uiIcon('search', 13)}<span>Pratinjau Scan</span></button>
+            </div>
+          </div>` : ''}
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+            ${!item.cloudSynced || !item.verificationId ? `<button type="button" id="btn-mm-sync-public" class="btn btn-sm btn-primary">${uiIcon('cloud', 13)}<span>Sinkron ke Server Publik</span></button>` : ''}
+            ${canRevoke ? `<button type="button" id="btn-qr-revoke" class="btn btn-sm btn-danger">${uiIcon('ban', 13)}<span>Cabut Pengesahan</span></button>` : `<span style="font-size:11px;color:#64748b;display:inline-flex;align-items:center;gap:4px;">${uiIcon('lock', 12)}<span>Pencabutan khusus Kepsek/Admin</span></span>`}
+          </div>
+        </div>
+
+        ${verList.length > 0 ? `
+        <div style="margin-top:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <strong style="font-size:12px;color:#0f172a;">Daftar QR Verifikasi Publik per Penerima (${verList.length})</strong>
+            <input type="text" id="mm-qr-filter-input" class="form-control" placeholder="Cari nama atau nomor surat..." style="max-width:220px;height:28px;font-size:11.5px;padding:3px 8px;" />
+          </div>
+          <div id="mm-qr-list-body" style="max-height:220px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;background:#fff;">
+            ${verList.map((v, idx) => {
+              const vId = escapeHtml(v.verificationId || '');
+              const vName = escapeHtml(v.recipientName || `Penerima ${idx + 1}`);
+              const vNomor = escapeHtml(v.nomorSurat || '-');
+              const vUrl = escapeHtml(v.verificationUrl || '');
+              const searchKey = escapeHtml(`${v.recipientName || ''} ${v.nomorSurat || ''} ${v.verificationId || ''}`.toLowerCase());
+              return `
+              <div class="mm-ver-row-item" data-search="${searchKey}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:11.5px;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:700;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${idx + 1}. ${vName}</div>
+                  <div style="font-size:10.5px;color:#64748b;font-family:monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${vNomor} • ${vId}</div>
+                </div>
+                <div style="display:flex;gap:4px;flex-shrink:0;">
+                  <button type="button" class="btn btn-sm btn-secondary btn-mm-copy-student-url" data-url="${vUrl}" data-vid="${vId}" style="padding:2px 7px;font-size:10.5px;">Salin</button>
+                  <button type="button" class="btn btn-sm btn-primary btn-mm-open-student-ver" data-vid="${vId}" style="padding:2px 8px;font-size:10.5px;">Cek Scan</button>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>` : ''}
+      `;
+
+      body.querySelector('#btn-mm-copy-url')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(batchUrl);
+          showToast('Tautan verifikasi arsip gabungan disalin.', 'success');
+        } catch {
+          showToast('Salin tautan langsung dari kotak teks URL.', 'info');
+        }
+      });
+
+      body.querySelector('#btn-mm-preview-batch')?.addEventListener('click', () => {
+        const previewModal = container.querySelector('#modal-outgoing-verify-preview');
+        const mount = container.querySelector('#verify-preview-mount');
+        if (!previewModal || !mount || !item.verificationId) return;
+        previewModal.classList.remove('hidden');
+        renderQrVerificationView(mount, item.verificationId, {
+          localFallbackOnly: !item.cloudSynced,
+          isInlinePreview: true
+        });
+      });
+
+      const btnMmSync = body.querySelector('#btn-mm-sync-public');
+      if (btnMmSync) {
+        btnMmSync.onclick = async () => {
+          btnMmSync.disabled = true;
+          btnMmSync.innerHTML = `${uiIcon('loader', 13, 'spin-icon')}<span>Menyinkronkan...</span>`;
+          if (item.pendingCloudSync && getStoredAuthToken()) {
+            const uploadedOk = await syncPendingOutgoingItemToCloud(item, container);
+            if (uploadedOk) {
+              renderModalContent();
+              return;
+            }
+            btnMmSync.disabled = false;
+            btnMmSync.innerHTML = `${uiIcon('cloud', 13)}<span>Sinkron ke Server Publik</span>`;
+            return;
+          }
+          const payload = buildVerificationPayload({
+            entry: {
+              ...item,
+              verificationId: item.verificationId || undefined,
+              manageToken: item.manageToken || undefined,
+              verificationUrl: item.verificationUrl || undefined
+            },
+            school,
+            signerRole: activeRole
+          });
+          const res = await registerVerificationInCloud(payload);
+          if (res.ok) {
+            store.updateOutgoingLetterVerification(item.id, {
+              verificationId: payload.verificationId,
+              verificationUrl: payload.verificationUrl,
+              manageToken: payload.manageToken,
+              verificationStatement: payload.verificationStatement,
+              verificationDetails: payload.details,
+              cloudSynced: true
+            });
+            updateOutgoingListInPlace(container);
+            renderModalContent();
+            showToast('Kartu verifikasi arsip Mail Merge berhasil disinkronkan ke server publik!', 'success');
+          } else {
+            btnMmSync.disabled = false;
+            btnMmSync.innerHTML = `${uiIcon('cloud', 13)}<span>Sinkron ke Server Publik</span>`;
+            showToast(res.error || 'Gagal menyinkronkan ke server publik.', 'error');
+          }
+        };
+      }
+
+      body.querySelector('#mm-qr-filter-input')?.addEventListener('input', (ev) => {
+        const q = String(ev.target.value || '').trim().toLowerCase();
+        body.querySelectorAll('.mm-ver-row-item').forEach((rowEl) => {
+          const hay = rowEl.dataset.search || '';
+          rowEl.style.display = (!q || hay.includes(q)) ? 'flex' : 'none';
+        });
+      });
+
+      body.querySelector('#mm-qr-list-body')?.addEventListener('click', async (ev) => {
+        const btnOpen = ev.target.closest('.btn-mm-open-student-ver');
+        if (btnOpen) {
+          const vId = btnOpen.dataset.vid || '';
+          const previewModal = container.querySelector('#modal-outgoing-verify-preview');
+          const mount = container.querySelector('#verify-preview-mount');
+          if (!previewModal || !mount || !vId) return;
+          previewModal.classList.remove('hidden');
+          renderQrVerificationView(mount, vId, {
+            localFallbackOnly: false,
+            isInlinePreview: true
+          });
+          return;
+        }
+        const btnCopy = ev.target.closest('.btn-mm-copy-student-url');
+        if (btnCopy) {
+          const urlToCopy = btnCopy.dataset.url || `${window.location.origin}/?v=${encodeURIComponent(btnCopy.dataset.vid || '')}`;
+          try {
+            await navigator.clipboard.writeText(urlToCopy);
+            showToast('Tautan QR siswa disalin.', 'success');
+          } catch {
+            showToast(urlToCopy, 'info');
+          }
+        }
+      });
+
+      wireOutgoingQrRevokeButton(body.querySelector('#btn-qr-revoke'));
+      return;
+    }
 
     if (isSah && item.qrDataUrl) {
       body.innerHTML = `
@@ -1277,51 +1621,7 @@ function openOutgoingQrModal(initialItem, container) {
         };
       }
 
-      const btnRevokeEl = body.querySelector('#btn-qr-revoke');
-      if (btnRevokeEl) {
-        btnRevokeEl.onclick = async () => {
-          const reason = prompt('Masukkan alasan pencabutan pengesahan surat ini (opsional):', 'Revisi / Pembatalan surat resmi');
-          if (reason === null) return;
-          btnRevokeEl.disabled = true;
-          btnRevokeEl.textContent = 'Mencabut...';
-
-          let cloudOk = false;
-          if (getStoredAuthToken()) {
-            const res = await revokeOutgoingCloud({
-              outgoingId: item.id,
-              status: 'revoked',
-              reason
-            });
-            if (res.forbidden) {
-              showToast(res.error || 'Tidak memiliki izin mencabut pengesahan ini.', 'error');
-              btnRevokeEl.disabled = false;
-              btnRevokeEl.innerHTML = `${uiIcon('ban', 13)}<span>Cabut Pengesahan</span>`;
-              return;
-            }
-            cloudOk = res.ok;
-          } else if (item.cloudSynced && item.manageToken) {
-            const res = await updateCloudVerificationStatus({
-              verificationId: item.verificationId,
-              manageToken: item.manageToken,
-              status: 'revoked',
-              reason
-            });
-            cloudOk = res.ok;
-            if (!res.ok) {
-              showToast(`Status dicabut di arsip lokal (${res.error}).`, 'warning');
-            }
-          }
-          store.updateOutgoingLetterVerification(item.id, {
-            verificationStatus: 'revoked',
-            isVerifiedSah: false,
-            revokedAt: new Date().toISOString(),
-            revokedReason: reason || 'Pengesahan dibatalkan oleh admin'
-          });
-          updateOutgoingListInPlace(container);
-          renderModalContent();
-          showToast(cloudOk ? 'Pengesahan surat dicabut di arsip & cloud.' : 'Pengesahan surat dicabut di arsip lokal.', 'info');
-        };
-      }
+      wireOutgoingQrRevokeButton(body.querySelector('#btn-qr-revoke'));
       return;
     }
 
@@ -1431,7 +1731,9 @@ function openOutgoingQrModal(initialItem, container) {
   modal.classList.remove('hidden');
 }
 
-export async function downloadOutgoingItem(item, { mode = 'manual' } = {}) {
+export async function downloadOutgoingItem(rawItem, { mode = 'manual' } = {}) {
+  const item = await ensureOutgoingSnapshotLoaded(rawItem);
+  if (!item) return;
   const school = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
   const isSah = (item.verificationStatus === 'sah' || item.isVerifiedSah) && item.verificationStatus !== 'revoked';
   const signerInfo = buildSignerSelectionInfo(school, item.signerRole || 'kepala_sekolah', {
@@ -1440,6 +1742,82 @@ export async function downloadOutgoingItem(item, { mode = 'manual' } = {}) {
     signerNip: item.signerNip,
     signerRank: item.signerRank
   });
+
+  const hydratedSnapPages = hydrateCombinedMailMergeMedia(
+    Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [],
+    item.smartPagesSnapshot?.sharedMedia || {}
+  );
+  const hasDocBlocks = Boolean(item.documentSnapshot && Array.isArray(item.documentSnapshot.blocks) && item.documentSnapshot.blocks.length > 0);
+
+  if ((item.isCombinedMailMerge || !hasDocBlocks) && hydratedSnapPages.length > 0) {
+    showToast(`Menyusun berkas .docx (${hydratedSnapPages.length} halaman gabungan)...`, 'info');
+    try {
+      const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
+      const stAll = store.getState();
+      const baseSetup = item.documentSnapshot?.pageSetup || snapOpts || store.getLetterOptions() || {};
+      const allBlocks = [];
+      let firstDoc = null;
+
+      hydratedSnapPages.forEach((p, idx) => {
+        const pUnitId = p?.targetUnitId || item.unitId || school?.unitId || 'smk';
+        const pSchool = resolveSchoolProfileForUnit(pUnitId, stAll.schoolProfile || school || {}, stAll.kopGallery || []);
+        const pKopUrl = p?.kopImage || item.documentSnapshot?.letterData?.kopImage || pSchool.kopImage || DEFAULT_KOP_DATA_URL;
+        const pShowKop = p?.showKop !== undefined
+          ? Boolean(p.showKop)
+          : (snapOpts.showKop !== false && (idx === 0 || Boolean(item.isCombinedMailMerge || item.showKopEachPage)));
+        const pDoc = buildDocModelFromSmartPagesData({
+          pages: [{ id: p?.id || `out-p-${idx + 1}`, html: String(p?.html || '<p><br></p>') }],
+          schoolProfile: { ...pSchool, kopImage: pKopUrl },
+          letterOptions: { ...baseSetup, showKop: pShowKop },
+          meta: { title: item.title, nomorSurat: item.nomorSurat }
+        });
+        if (!firstDoc) firstDoc = pDoc;
+        if (idx > 0) {
+          allBlocks.push({ type: 'pageBreak' });
+        }
+        if (pShowKop) {
+          const kopBlk = (pDoc.blocks || []).find(b => b?.type === 'letterKop');
+          if (kopBlk) {
+            kopBlk.image = pKopUrl;
+            kopBlk.school = { ...pSchool, kopImage: pKopUrl };
+          }
+        }
+        allBlocks.push(...(pDoc.blocks || []));
+      });
+
+      const combinedModel = {
+        ...(item.documentSnapshot || firstDoc || {}),
+        pageSetup: baseSetup,
+        paperSize: baseSetup.paperSize || item.documentSnapshot?.paperSize || 'a4',
+        orientation: baseSetup.orientation || item.documentSnapshot?.orientation || 'portrait',
+        customMargins: baseSetup.margins || item.documentSnapshot?.customMargins,
+        fontFamily: baseSetup.fontFamily || item.documentSnapshot?.fontFamily || 'Times New Roman',
+        fontSize: baseSetup.fontSize || item.documentSnapshot?.fontSize || '12',
+        lineSpacing: baseSetup.lineSpacing || item.documentSnapshot?.lineSpacing || '1.15',
+        meta: { title: item.title, nomorSurat: item.nomorSurat },
+        blocks: allBlocks
+      };
+      const exportModel = await prepareDocModelForDocxExport(combinedModel);
+      const blob = await renderDocx(exportModel, 'blob');
+      const fileName = buildDocumentDownloadFilename({
+        kind: 'outgoing',
+        sequenceNumber: item.sequenceNumber,
+        typeCode: item.typeCode,
+        title: item.title,
+        perihal: item.perihal,
+        recipientName: item.recipientName,
+        tanggalSurat: item.tanggalSurat,
+        unitId: school?.unitId,
+        schoolProfile: school
+      });
+      downloadFile(blob, fileName);
+      showToast(`Berkas ${fileName} berhasil diunduh.`, 'success');
+      return;
+    } catch (err) {
+      showToast(`Gagal mengunduh: ${err.message}`, 'error');
+      return;
+    }
+  }
 
   if (item.documentSnapshot) {
     const finalModel = mode === 'qr' && isSah && item.qrDataUrl
@@ -1456,7 +1834,8 @@ export async function downloadOutgoingItem(item, { mode = 'manual' } = {}) {
 
     showToast(`Menyusun berkas .docx (${mode === 'qr' ? 'pakai Barcode QR' : 'kosongan TTD manual'}) untuk "${item.title}"...`, 'info');
     try {
-      const blob = await renderDocx(finalModel, 'blob');
+      const exportModel = await prepareDocModelForDocxExport(finalModel);
+      const blob = await renderDocx(exportModel, 'blob');
       const fileName = buildDocumentDownloadFilename({
         kind: 'outgoing',
         sequenceNumber: item.sequenceNumber,
@@ -1503,9 +1882,88 @@ export async function downloadOutgoingItem(item, { mode = 'manual' } = {}) {
   showToast('Snapshot dokumen tidak tersedia untuk item ini.', 'warning');
 }
 
+export async function exportOutgoingItemToPdf(rawItem) {
+  const item = await ensureOutgoingSnapshotLoaded(rawItem);
+  if (!item) return;
+  const school = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
+  const isSah = (item.verificationStatus === 'sah' || item.isVerifiedSah) && item.verificationStatus !== 'revoked';
+  const doc = item.documentSnapshot || {};
+  const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
+  const defaultOpts = store.getLetterOptions();
+  const paperSize = String(doc?.paperSize || doc?.pageSetup?.paperSize || snapOpts.paperSize || defaultOpts.paperSize || 'a4').toLowerCase();
+  const orientation = String(doc?.orientation || doc?.pageSetup?.orientation || snapOpts.orientation || defaultOpts.orientation || 'portrait').toLowerCase();
+  const html = renderReadOnlyDocumentHtml(item, {
+    signatureMode: (isSah && item.qrDataUrl && !item.isCombinedMailMerge) ? 'qr' : 'manual',
+    isForPrint: true
+  });
+  const parser = document.createElement('div');
+  parser.innerHTML = html;
+  const sheetHtmlList = [...parser.querySelectorAll('.smart-paper-sheet')].map((sh) => ({
+    html: sh.outerHTML,
+    paperSize,
+    orientation
+  }));
+  if (sheetHtmlList.length === 0) {
+    showToast('Halaman dokumen kosong dan tidak dapat dieskpor ke PDF.', 'warning');
+    return;
+  }
+
+  const pdfName = buildDocumentDownloadFilename({
+    kind: 'outgoing',
+    sequenceNumber: item.sequenceNumber,
+    typeCode: item.typeCode,
+    title: item.title,
+    perihal: item.perihal,
+    recipientName: item.recipientName,
+    tanggalSurat: item.tanggalSurat,
+    unitId: school?.unitId,
+    schoolProfile: school
+  }).replace(/\.docx$/i, '.pdf');
+
+  const progress = sheetHtmlList.length > 4
+    ? createSahkanProgressController({
+        title: 'Menyusun Berkas PDF Surat Keluar',
+        completeTitle: 'Berkas PDF Siap (100%)',
+        failTitle: 'Ekspor PDF Gagal',
+        subtitle: `${sheetHtmlList.length} halaman • ${item.title || 'Surat'}`,
+        steps: [
+          'Memproses tata letak halaman',
+          'Merender lembaran ke PDF',
+          'Mengunduh berkas PDF'
+        ]
+      })
+    : null;
+
+  try {
+    if (progress) progress.update(10, `Merender ${sheetHtmlList.length} halaman ke PDF...`, 1);
+    else showToast(`Menyusun berkas PDF (${sheetHtmlList.length} halaman)...`, 'info');
+    const res = await exportPaperSheetsToPdf({
+      sheetHtmlList,
+      paperSize,
+      orientation,
+      fileName: pdfName,
+      scale: sheetHtmlList.length > 50 ? 1.35 : 1.5,
+      onProgress: progress
+        ? ({ done, total }) => {
+            progress.update(10 + Math.round((done / Math.max(1, total)) * 85), `Merender halaman ${done}/${total}...`, done >= total ? 2 : 1);
+          }
+        : null
+    });
+    if (progress) await progress.complete(`✓ PDF ${res.pageCount} halaman selesai diunduh!`);
+    showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+  } catch (err) {
+    if (progress) await progress.fail(`Gagal membuat PDF: ${err.message || 'kesalahan'}`);
+    showToast(`Gagal mengekspor PDF: ${err.message}`, 'error');
+  }
+}
+
 function cloneOutgoingItem(item, targetEditor = 'auto') {
   const hasDoc = Boolean(item?.documentSnapshot?.blocks?.length);
-  const hasSnap = Boolean(Array.isArray(item?.smartPagesSnapshot?.pages) && item.smartPagesSnapshot.pages.length > 0);
+  const hydratedClonePages = hydrateCombinedMailMergeMedia(
+    Array.isArray(item?.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [],
+    item?.smartPagesSnapshot?.sharedMedia || {}
+  );
+  const hasSnap = hydratedClonePages.length > 0;
   const resolved = (targetEditor === 'canvas' || targetEditor === 'smart')
     ? targetEditor
     : ((item?.sourceMode === 'smart' || hasSnap) ? 'smart' : 'canvas');
@@ -1513,7 +1971,7 @@ function cloneOutgoingItem(item, targetEditor = 'auto') {
   if (resolved === 'canvas' && !hasDoc && hasSnap) {
     const school = store.getEffectiveSchoolForDocument(item) || store.getSchoolProfile();
     fallbackDocModel = buildDocModelFromSmartPagesData({
-      pages: item.smartPagesSnapshot.pages,
+      pages: hydratedClonePages,
       schoolProfile: school,
       letterOptions: item.smartPagesSnapshot.letterOptions || store.getLetterOptions(),
       meta: { title: item.title, nomorSurat: item.nomorSurat }
@@ -1728,14 +2186,19 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
   const kopUrl = kopBlock?.image || doc?.letterData?.kopImage || school.kopImage || DEFAULT_KOP_DATA_URL;
   const dims = computePrintableDimsMm({ paperSize, orientation, margins });
 
-  const smartSnapPages = Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [];
+  const smartSnapPages = hydrateCombinedMailMergeMedia(
+    Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [],
+    item.smartPagesSnapshot?.sharedMedia || {}
+  );
   const smartSnapHasContent = smartSnapPages.some(p => pageHtmlHasVisibleContent(p?.html));
 
   let pages = [];
   if (smartSnapPages.length > 0 && smartSnapHasContent) {
     pages = smartSnapPages.map((p, idx) => ({
       ...p,
-      html: idx === 0 && item.nomorSurat ? syncSmartNomorInHtml(p.html || '', item.nomorSurat) : (p.html || '<p><br></p>')
+      html: (idx === 0 && item.nomorSurat && !item.isCombinedMailMerge)
+        ? syncSmartNomorInHtml(p.html || '', item.nomorSurat)
+        : (p.html || '<p><br></p>')
     }));
   } else if (doc && Array.isArray(doc.blocks) && doc.blocks.length > 0) {
     const clonedDoc = JSON.parse(JSON.stringify(doc));
@@ -1811,9 +2274,16 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
       --doc-line-height: ${escapeHtmlText(String(lineSpacing))};
     `.trim();
 
+    const pageShowKop = showKop && (
+      page?.showKop !== undefined
+        ? Boolean(page.showKop)
+        : (idx === 0 || Boolean(item.isCombinedMailMerge || item.showKopEachPage))
+    );
+    const pageKopUrl = page?.kopImage || kopUrl;
+
     const innerSheet = `
       <div class="smart-paper-sheet paper-${escapeHtmlText(paperSize)} ${orientation === 'landscape' ? 'landscape' : ''}" style="${sheetStyle}">
-        ${idx === 0 && showKop ? `<div class="sheet-kop-container"><img src="${kopUrl}" alt="Kop Surat" class="sheet-kop-image" /></div>` : ''}
+        ${pageShowKop ? `<div class="sheet-kop-container"><img src="${pageKopUrl}" alt="Kop Surat" class="sheet-kop-image" /></div>` : ''}
         <div class="smart-editable-page outgoing-readonly-page">${page.html || '<p><br></p>'}</div>
         <div class="floating-qr-stage" data-qr-page="${idx}">${qrHtml}</div>
       </div>

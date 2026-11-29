@@ -25,6 +25,7 @@ export const BLOB_KEYS = Object.freeze({
   API_VAULT: 'data_api_vault',
   AGENDA_BOOK: 'data_agenda_book',
   OUTGOING_LIST: 'data_outgoing_list',
+  OUTGOING_SNAPSHOT_PREFIX: 'out_snap_',
   INCOMING_LIST: 'data_incoming_list',
   INCOMING_FILE_PREFIX: 'incoming_file_',
   DOC_DRAFTS: 'data_doc_drafts',
@@ -475,6 +476,31 @@ export function mergeCollectionById(existingList = [], incomingList = [], delete
   return Array.from(byId.values());
 }
 
+/**
+ * Merges two collections by `id`, keeping whichever entry has a strictly newer timestamp.
+ * Preserves primary ordering when timestamps match or are missing.
+ */
+export function mergeCollectionByNewest(primaryList = [], secondaryList = [], deletedIds = []) {
+  const deleteSet = new Set(Array.isArray(deletedIds) ? deletedIds : []);
+  const byId = new Map();
+  const upsert = (item) => {
+    if (!item?.id || deleteSet.has(item.id)) return;
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, item);
+      return;
+    }
+    const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+    const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+    if (nextTs > prevTs) {
+      byId.set(item.id, item);
+    }
+  };
+  for (const item of (Array.isArray(primaryList) ? primaryList : [])) upsert(item);
+  for (const item of (Array.isArray(secondaryList) ? secondaryList : [])) upsert(item);
+  return Array.from(byId.values());
+}
+
 export async function claimNextOutgoingSequence(wsStore, outgoingList, year, preferredSeq = 0, unitId = 'smk') {
   const unit = normalizeUnitId(unitId);
   const targetYear = String(year || new Date().getFullYear());
@@ -528,7 +554,7 @@ export async function getDriveConfigSafe(wsStore, env) {
   };
 }
 
-export async function callGasBridge(wsStore, env, action, payload = {}, fetchImpl = globalThis.fetch) {
+export async function callGasBridge(wsStore, env, action, payload = {}, fetchImpl = globalThis.fetch, options = {}) {
   const { internal } = await getDriveConfigSafe(wsStore, env);
   if (!internal.webhookUrl || !internal.webhookSecret) {
     return {
@@ -541,8 +567,9 @@ export async function callGasBridge(wsStore, env, action, payload = {}, fetchImp
     return { ok: false, error: 'Fetch client tidak tersedia di runtime.' };
   }
 
+  const timeoutMs = Math.max(1500, Number(options?.timeoutMs) || 28000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 28000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
     const res = await fetchImpl(internal.webhookUrl, {
@@ -616,7 +643,8 @@ export async function getSyncMeta(wsStore, unitId = 'smk') {
 }
 
 export async function bumpSyncMeta(wsStore, lastEvent = 'update', outgoingList = null, unitId = 'smk') {
-  const prev = await getSyncMeta(wsStore, unitId);
+  const unit = normalizeUnitId(unitId);
+  const prev = await getSyncMeta(wsStore, unit);
   const nextRev = Math.max(Date.now(), prev.rev + 1);
   let pendingAccCount = prev.pendingAccCount;
   if (Array.isArray(outgoingList)) {
@@ -628,7 +656,23 @@ export async function bumpSyncMeta(wsStore, lastEvent = 'update', outgoingList =
     lastEvent: String(lastEvent || 'update'),
     pendingAccCount
   };
-  await setUnitBlob(wsStore, unitId, BLOB_KEYS.SYNC_META, meta);
+  await setUnitBlob(wsStore, unit, BLOB_KEYS.SYNC_META, meta);
+
+  // Ketika unit SMP menulis perubahan (termasuk Surat Keluar Mail Merge SMP),
+  // naikkan pula rev sinkronisasi 'smk' agar pengguna lintas-unit (Admin/Kepsek/TU)
+  // yang memantau dashboard gabungan langsung menerima pembaruan saat polling.
+  if (unit === 'smp') {
+    const smkPrev = await getSyncMeta(wsStore, 'smk');
+    const smkNextRev = Math.max(nextRev, smkPrev.rev + 1);
+    const smkMeta = {
+      rev: smkNextRev,
+      updatedAt: meta.updatedAt,
+      lastEvent: `smp:${meta.lastEvent}`,
+      pendingAccCount: smkPrev.pendingAccCount
+    };
+    await setUnitBlob(wsStore, 'smk', BLOB_KEYS.SYNC_META, smkMeta);
+  }
+
   return meta;
 }
 

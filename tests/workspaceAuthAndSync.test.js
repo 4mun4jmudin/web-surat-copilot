@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 
 import { handleWorkspaceRequest } from '../netlify/functions/workspace.mjs';
 import { handleVerifyRequest } from '../netlify/functions/verify-letter.mjs';
@@ -31,6 +32,9 @@ function createMockBlobStore() {
       }
       data.set(key, JSON.parse(JSON.stringify(value)));
       return { modified: true, etag: String(Date.now()) };
+    },
+    async delete(key) {
+      data.delete(key);
     }
   };
 }
@@ -719,4 +723,298 @@ test('Multi-Unit Yayasan (SMP & SMK) & Privasi Ruang Kerja + Chat AI per Akun', 
   })).json();
   assert.equal(tuOwnBoot.privateWorkspace.activeChatId, 'chat_smp_tu_1');
   assert.equal(tuOwnBoot.privateWorkspace.chatSessions[0].title, 'Percakapan Privat TU SMP');
+});
+
+test('Combined Mail Merge Surat Keluar SMP: sinkron publik verifikasi, live poll Admin lintas unit, & cabut QR anak', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+  const mockFetch = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
+
+  const adminLogin = await loginAs(wsStore, verifyStore, 'admin', TEST_ENV.INITIAL_ADMIN_PASSWORD);
+  const tuSmpLogin = await loginAs(wsStore, verifyStore, 'tu_smp', 'TuSmpAlHawari#2026');
+
+  // Admin mengambil rev awal workspace gabungan ('smk')
+  const bootAdmin = await (await callWorkspace({
+    wsStore, verifyStore, method: 'GET', action: 'bootstrap', token: adminLogin.json.token
+  })).json();
+  const revAdminBefore = bootAdmin.syncMeta?.rev || 1;
+
+  // Simulasikan 2 QR siswa sudah terdaftar di verifyStore (seperti registerBatchVerificationsInCloud)
+  const childId1 = 'ALH-MM-2026-S1';
+  const childId2 = 'ALH-MM-2026-S2';
+  await verifyStore.setJSON(childId1, { verificationId: childId1, status: 'sah', recipientName: 'Siswa Satu' });
+  await verifyStore.setJSON(childId2, { verificationId: childId2, status: 'sah', recipientName: 'Siswa Dua' });
+
+  const batchVerId = 'ALH-PBR-2026-BATCH19';
+  const recordRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'record_outgoing',
+    token: adminLogin.json.token,
+    fetchImpl: mockFetch,
+    body: {
+      unit: 'smp',
+      authorizeSah: false,
+      signerRole: 'kepala_sekolah',
+      verificationPayload: {
+        verificationId: batchVerId,
+        typeCode: 'PBR',
+        sequenceNumber: 19,
+        year: 2026,
+        nomorSurat: '421/019/PBR.SMPITA/XI/2026 s.d. #020 (2 Surat)',
+        title: 'SURAT PEMBERITAHUAN (Gabungan 2 Surat)',
+        perihal: 'Pemberitahuan Rincian Keuangan (2 Penerima)',
+        recipientName: 'Gabungan 2 Penerima',
+        tanggalSurat: '29 November 2026',
+        schoolName: 'SMP IT AL-HAWARI - CIBIUK'
+      },
+      entry: {
+        id: 'out-mm-smp-19',
+        unitId: 'smp',
+        sequenceNumber: 19,
+        year: 2026,
+        typeCode: 'PBR',
+        nomorSurat: '421/019/PBR.SMPITA/XI/2026 s.d. #020 (2 Surat)',
+        title: 'SURAT PEMBERITAHUAN (Gabungan 2 Surat)',
+        perihal: 'Pemberitahuan Rincian Keuangan (2 Penerima)',
+        recipientName: 'Gabungan 2 Penerima',
+        isCombinedMailMerge: true,
+        isVerifiedSah: true,
+        verificationStatus: 'sah',
+        verificationMode: 'qr',
+        verificationId: batchVerId,
+        verificationUrl: `https://copilot-dokumen-alhawari.netlify.app/?v=${batchVerId}`,
+        cloudSynced: true,
+        mergeCount: 2,
+        mailMergeVerifications: [
+          { index: 1, verificationId: childId1, nomorSurat: '421/019/PBR.SMPITA/XI/2026', recipientName: 'Siswa Satu', unitId: 'smp', registered: true },
+          { index: 2, verificationId: childId2, nomorSurat: '421/020/PBR.SMPITA/XI/2026', recipientName: 'Siswa Dua', unitId: 'smp', registered: true }
+        ]
+      }
+    }
+  });
+  assert.equal(recordRes.status, 201);
+  const recordJson = await recordRes.json();
+  assert.equal(recordJson.item.verificationStatus, 'sah');
+  assert.equal(recordJson.item.cloudSynced, true);
+  assert.equal(recordJson.item.mailMergeVerifications.length, 2);
+
+  // Batch card otomatis tertulis di verifyStore publik
+  const batchPub = await verifyStore.get(batchVerId, { type: 'json' });
+  assert.equal(batchPub.status, 'sah');
+  assert.equal(batchPub.unitId, 'smp');
+
+  // Admin (workspace default smk / lintas unit) poll_updates langsung mendeteksi perubahan SMP & menggabungkan outgoingLetters SMP
+  const adminPoll = await (await callWorkspace({
+    wsStore, verifyStore, method: 'GET', action: 'poll_updates',
+    query: { unit: 'smk', since: revAdminBefore, lite: '1' },
+    token: adminLogin.json.token
+  })).json();
+  assert.equal(adminPoll.changed, true, 'syncMeta smk harus ikut naik saat SMP menyimpan surat keluar');
+  assert.ok(adminPoll.workspace.outgoingLetters.some(i => i.id === 'out-mm-smp-19' && i.unitId === 'smp'));
+
+  // TU SMP juga melihat arsip Mail Merge yang sama di unit SMP
+  const tuSmpPoll = await (await callWorkspace({
+    wsStore, verifyStore, method: 'GET', action: 'poll_updates',
+    query: { unit: 'smp', since: 0, lite: '1' },
+    token: tuSmpLogin.json.token
+  })).json();
+  assert.ok(tuSmpPoll.workspace.outgoingLetters.some(i => i.id === 'out-mm-smp-19'));
+
+  // Mencabut pengesahan gabungan turut mencabut kartu batch & QR anak di verifyStore publik
+  const revokeRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'revoke_outgoing',
+    token: adminLogin.json.token, fetchImpl: mockFetch,
+    body: { unit: 'smp', outgoingId: 'out-mm-smp-19', status: 'revoked', reason: 'Revisi tagihan' }
+  });
+  assert.equal(revokeRes.status, 200);
+  const child1After = await verifyStore.get(childId1, { type: 'json' });
+  const batchAfter = await verifyStore.get(batchVerId, { type: 'json' });
+  assert.equal(child1After.status, 'revoked');
+  assert.equal(batchAfter.status, 'revoked');
+});
+
+test('Compressed gzip Mail Merge >200 hal, ketahanan Drive timeout, bootstrap ?unit=smk Admin, & lazy get_outgoing_detail', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+  // Simulasikan Google Apps Script Drive error / lambat — Surat Keluar HARUS tetap tersimpan permanen di Blobs!
+  const failingGasFetch = async () => {
+    throw new Error('GAS Drive timeout');
+  };
+
+  const adminLogin = await loginAs(wsStore, verifyStore, 'admin', TEST_ENV.INITIAL_ADMIN_PASSWORD);
+
+  const bigSnap = {
+    pages: Array.from({ length: 248 }, (_, i) => ({
+      id: `mm-out-${i + 1}-1`,
+      html: `<div><img src="__MM_MEDIA_0__"><p>Tagihan Siswa ${i + 1}</p></div>`,
+      showKop: true,
+      targetUnitId: 'smp'
+    })),
+    sharedMedia: { __MM_MEDIA_0__: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }
+  };
+  const gzB64 = zlib.gzipSync(Buffer.from(JSON.stringify(bigSnap), 'utf8')).toString('base64');
+
+  const saveSmpRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'record_outgoing',
+    token: adminLogin.json.token,
+    fetchImpl: failingGasFetch,
+    body: {
+      unit: 'smp',
+      authorizeSah: false,
+      entry: {
+        id: 'out-big-smp-248',
+        unitId: 'smp',
+        sequenceNumber: 19,
+        year: 2026,
+        typeCode: 'PBR',
+        nomorSurat: '421/019/PBR.SMPITA/XI/2026 s.d. #266 (248 Surat)',
+        title: 'SURAT PEMBERITAHUAN TAGIHAN SMP (Gabungan 248 Surat)',
+        isCombinedMailMerge: true,
+        isVerifiedSah: true,
+        verificationStatus: 'sah',
+        compressedSnapshotGzipB64: gzB64,
+        snapshotPageCount: 248,
+        hasExternalSnapshot: true,
+        mergeCount: 248
+      }
+    }
+  });
+  assert.equal(saveSmpRes.status, 201, 'Simpan ke Blobs wajib sukses meski GAS Drive error/timeout');
+  const savedJson = await saveSmpRes.json();
+  assert.equal(savedJson.item.hasExternalSnapshot, true);
+  assert.equal(savedJson.item.smartPagesSnapshot, null, 'Daftar Surat Keluar ringkas tidak boleh membengkak oleh 248 HTML pages');
+  assert.equal(savedJson.driveSync.ok, false);
+
+  // Perangkat/browser lain atau refresh (bootstrap dengan explicit ?unit=smk seperti workspaceClient) WAJIB melihat arsip SMP & SMK!
+  const bootOtherDevice = await (await callWorkspace({
+    wsStore, verifyStore, method: 'GET', action: 'bootstrap', query: { unit: 'smk' }, token: adminLogin.json.token
+  })).json();
+  assert.ok(
+    bootOtherDevice.workspace.outgoingLetters.some(x => x.id === 'out-big-smp-248' && x.hasExternalSnapshot && x.snapshotPageCount === 248),
+    'Bootstrap ?unit=smk oleh Admin lintas unit harus mengikutsertakan Mail Merge SMP'
+  );
+
+  // Buka / Cetak / PDF di perangkat lain memuat detail snapshot secara malas (lazy) melalui get_outgoing_detail
+  const detailRes = await callWorkspace({
+    wsStore, verifyStore, method: 'GET', action: 'get_outgoing_detail',
+    query: { unit: 'smk', id: 'out-big-smp-248' },
+    token: adminLogin.json.token
+  });
+  assert.equal(detailRes.status, 200);
+  const detailJson = await detailRes.json();
+  assert.equal(detailJson.item.smartPagesSnapshot.pages.length, 248);
+
+  // Hapus arsip SMP dari sesi Admin gabungan juga membersihkan blob list & snapshot eksternalnya
+  const delRes = await callWorkspace({
+    wsStore, verifyStore, method: 'POST', action: 'delete_outgoing',
+    token: adminLogin.json.token,
+    body: { unit: 'smk', outgoingId: 'out-big-smp-248' }
+  });
+  assert.equal(delRes.status, 200);
+  const snapAfterDelete = await wsStore.get('u_smp__out_snap_out-big-smp-248', { type: 'json' });
+  assert.equal(snapAfterDelete, null);
+});
+
+test('Gudang Surat Cloud Sync: handleSaveState dekode gzip meski GAS Drive gagal & handleBootstrap utamakan updatedAt terbaru atas arsip SMP', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+  const adminLogin = await loginAs(wsStore, verifyStore, 'admin', 'TestAdmin#Pass1');
+  assert.equal(adminLogin.status, 200);
+
+  // Seed item lama di 'smp' yang sama ID-nya dengan item yang akan diedit Admin di 'smk'
+  const oldIso = '2026-11-28T05:00:00.000Z';
+  const newIso = '2026-11-29T09:00:00.000Z';
+  await wsStore.setJSON('u_smp__data_letter_vault', [
+    {
+      id: 'letter-shared-tagihan',
+      unitId: 'smp',
+      title: 'Tagihan Lama',
+      updatedAt: oldIso,
+      document: { blocks: [{ type: 'paragraph', text: 'Pembayaran melalui bendahara sekolah' }] }
+    },
+    {
+      id: 'letter-smp-to-delete',
+      unitId: 'smp',
+      title: 'Akan Dihapus Admin',
+      updatedAt: oldIso
+    }
+  ]);
+
+  const editedVault = [
+    {
+      id: 'letter-shared-tagihan',
+      unitId: 'smk',
+      title: 'Tagihan Revisi Langsung',
+      updatedAt: newIso,
+      pendingVaultSync: true,
+      document: { blocks: [{ type: 'paragraph', text: 'Pembayaran secara langsung paling lambat 31 Desember 2026' }] }
+    },
+    {
+      id: 'letter-save-as-copy',
+      unitId: 'smk',
+      title: 'Tagihan Revisi (Salinan Save As)',
+      updatedAt: newIso,
+      document: { blocks: [{ type: 'paragraph', text: 'Salinan mandiri hasil Save As' }] }
+    }
+  ];
+  const gzipVaultB64 = zlib.gzipSync(Buffer.from(JSON.stringify(editedVault), 'utf8')).toString('base64');
+
+  const failingGasFetch = async () => new Response('GAS Timeout', { status: 504 });
+  const saveRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'save_state',
+    token: adminLogin.json.token,
+    fetchImpl: failingGasFetch,
+    body: {
+      unit: 'smk',
+      replaceLetterVault: true,
+      compressedLetterVaultGzipB64: gzipVaultB64,
+      deletedIds: ['letter-smp-to-delete'],
+      syncDriveItem: {
+        type: 'vault',
+        item: { id: 'letter-shared-tagihan', title: 'Tagihan Revisi Langsung' }
+      }
+    }
+  });
+  assert.equal(saveRes.status, 200, 'save_state wajib sukses saat GAS Drive error/timeout');
+  const saveJson = await saveRes.json();
+  assert.ok(saveJson.savedKeys.includes('letterVault'));
+
+  // Pastikan pendingVaultSync dibersihkan di server dan perubahan + Save As tersimpan di Blobs
+  const storedSmkVault = await wsStore.get('u_smk__data_letter_vault', { type: 'json' });
+  const savedEdited = storedSmkVault.find(v => v.id === 'letter-shared-tagihan');
+  const savedCopy = storedSmkVault.find(v => v.id === 'letter-save-as-copy');
+  assert.equal(savedEdited.pendingVaultSync, undefined);
+  assert.equal(savedEdited.document.blocks[0].text, 'Pembayaran secara langsung paling lambat 31 Desember 2026');
+  assert.ok(savedCopy, 'Save As wajib tersimpan di server');
+
+  // Seed kembali entri SMP lama seolah-olah unit SMP tertinggal di belakang, lalu pastikan bootstrap memenangkan updatedAt terbaru
+  await wsStore.setJSON('u_smp__data_letter_vault', [
+    {
+      id: 'letter-shared-tagihan',
+      unitId: 'smp',
+      title: 'Tagihan Versi Lama Banget',
+      updatedAt: '2026-11-27T01:00:00.000Z',
+      document: { blocks: [{ type: 'paragraph', text: 'Versi usang SMP' }] }
+    }
+  ]);
+
+  const bootJson = await (await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'bootstrap',
+    query: { unit: 'smk' },
+    token: adminLogin.json.token
+  })).json();
+  const resolved = bootJson.workspace.letterVault.find(v => v.id === 'letter-shared-tagihan');
+  assert.equal(resolved.title, 'Tagihan Revisi Langsung', 'Bootstrap mergedVault tidak boleh menimpa edit terbaru dengan versi SMP yang lebih lama');
+  assert.ok(!bootJson.workspace.letterVault.some(v => v.id === 'letter-smp-to-delete'), 'Item yang dihapus Admin tidak boleh muncul kembali');
 });

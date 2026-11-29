@@ -408,27 +408,31 @@ export function adaptTextForSchoolUnit(text = '', targetUnitId = 'smk') {
     return raw
       .replace(/PEMERINTAH\s+DAERAH\s+PROVINSI\s+JAWA\s+BARAT/g, smp.government)
       .replace(/CABANG\s+DINAS\s+PENDIDIKAN\s+WILAYAH\s+XI/g, smp.subOffice)
+      .replace(/\bSekolah\s+Menengah\s+Kejuruan\b/gi, 'Sekolah Menengah Pertama')
       .replace(/\bSMKS?\s+IT\s+AL-?HAWARI(?:\s*-\s*CIBIUK)?\b/gi, (m) => (m === m.toUpperCase() ? smp.schoolName : smp.unitLabel))
       .replace(/\bSMKITA\b/g, smp.schoolCode)
       .replace(/\bDian\s+Nurh(?:amdani|adian)(?:,\s*S\.?\s*Pd\.?)?/gi, smp.principalName)
-      .replace(/\bTanti\s+Nurkomalasari\b/gi, smp.tuName)
+      .replace(/\bTanti\s+Nurkomalasari(?:,\s*S\.?\s*Pd\.?)?/gi, smp.tuName)
       .replace(/\b69758993\b/g, smp.npsn)
       .replace(/smkitalhawari@gmail\.com/gi, smp.email)
       .replace(/Kp\.?\s*Curug\s*RT\.?\s*0?2\s*\/?\s*RW\.?\s*0?6\s*,?\s*Desa\s*Cipareuan\s*,?\s*Kec\.?\s*Cibiuk/gi, smp.address)
-      .replace(/\b(?:421\.3|800)(?=\s*\/[^\/\n]*\/\s*(?:KET|ST)\.SMPITA)/gi, '421.2');
+      .replace(/\b(?:421\.3|421|800)(?=\s*\/[^\/\n]*\/[^\/\n]*SMPITA)/gi, '421.2')
+      .replace(/\bSMKS?\b/g, 'SMP');
   }
 
   return raw
     .replace(/PEMERINTAH\s+KABUPATEN\s+GARUT/g, smk.government)
     .replace(/KECAMATAN\s+CIBIUK/g, smk.subOffice)
+    .replace(/\bSekolah\s+Menengah\s+Pertama\b/gi, 'Sekolah Menengah Kejuruan')
     .replace(/\bSMP\s+IT\s+AL-?HAWARI(?:\s*-\s*CIBIUK)?\b/gi, (m) => (m === m.toUpperCase() ? smk.schoolName : smk.unitLabel))
     .replace(/\bSMPITA\b/g, smk.schoolCode)
     .replace(/\bYangyang\s+Budiman(?:,\s*S\.?\s*Pd\.?)?/gi, smk.principalName)
-    .replace(/\bYoga\s+Yudistira\b/gi, smk.tuName)
+    .replace(/\bYoga\s+Yudistira(?:,\s*S\.?\s*Pd\.?)?/gi, smk.tuName)
     .replace(/\b20279898\b/g, smk.npsn)
     .replace(/smpit_alhawari09@yahoo\.co\.id/gi, smk.email)
     .replace(/Jl\.?\s*Raya\s*Cibiuk\s*,?\s*Desa\s*Cipareuan\s*,?\s*Kec\.?\s*Cibiuk/gi, smk.address)
-    .replace(/\b(?:421\.2|800)(?=\s*\/[^\/\n]*\/\s*(?:KET|ST)\.SMKITA)/gi, '421.3');
+    .replace(/\b(?:421\.2|421|800)(?=\s*\/[^\/\n]*\/[^\/\n]*SMKITA)/gi, '421.3')
+    .replace(/\bSMP\b/g, 'SMK');
 }
 
 function adaptTextArrayDeep(value, targetUnitId) {

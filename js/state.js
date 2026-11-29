@@ -1182,9 +1182,13 @@ class StateStore {
         ...unifiedBaseGallery.filter(k => k?.id && !seenKopIds.has(k.id))
       ];
 
-      const resolvedVault = (Array.isArray(ws.letterVault) && ws.letterVault.length > 0)
+      const resolvedVaultBase = (Array.isArray(ws.letterVault) && ws.letterVault.length > 0)
         ? upgradeVaultStNomor(ws.letterVault, unitId)
         : buildDefaultVaultForUnit(unitId);
+      const resolvedVault = this._mergeVaultCloudWithLocalCache(
+        resolvedVaultBase,
+        this.state.letterVault
+      );
 
       // Pulihkan Ruang Kerja Pribadi & Chat AI eksklusif untuk akun + unit ini saja
       const priv = payload.privateWorkspace && typeof payload.privateWorkspace === 'object'
@@ -1247,6 +1251,10 @@ class StateStore {
 
       const resolvedStaffFromCloud = resolveStaffDirectoryForProfile(ws.schoolProfile || {});
       const staffCustomFlag = Boolean(ws.schoolProfile?.staffDirectoryCustomized);
+      const mergedOutgoing = this._mergeOutgoingCloudWithLocalCache(
+        Array.isArray(ws.outgoingLetters) ? ws.outgoingLetters : [],
+        this.state.outgoingLetters
+      );
       const nextPatch = {
         authUser: resolvedUser,
         activeUnitId: unitId,
@@ -1262,7 +1270,7 @@ class StateStore {
         kopGallery: resolvedGallery,
         letterVault: resolvedVault,
         agendaBook: Array.isArray(ws.agendaBook) ? ws.agendaBook : [],
-        outgoingLetters: Array.isArray(ws.outgoingLetters) ? ws.outgoingLetters : [],
+        outgoingLetters: mergedOutgoing,
         incomingLetters: Array.isArray(ws.incomingLetters) ? ws.incomingLetters : [],
         letterOptions: finalOpts,
         document: nextDoc,
@@ -1327,7 +1335,10 @@ class StateStore {
         nextPatch.authPermissions = { ...DEFAULT_ACCESS_PERMISSIONS, ...payload.permissions };
       }
       if (Array.isArray(ws.outgoingLetters)) {
-        nextPatch.outgoingLetters = ws.outgoingLetters;
+        nextPatch.outgoingLetters = this._mergeOutgoingCloudWithLocalCache(
+          ws.outgoingLetters,
+          this.state.outgoingLetters
+        );
       }
       if (Array.isArray(ws.incomingLetters)) {
         nextPatch.incomingLetters = ws.incomingLetters;
@@ -1392,21 +1403,82 @@ class StateStore {
     }
   }
 
+  _mergeVaultCloudWithLocalCache(remoteList = [], localList = []) {
+    const remoteArr = Array.isArray(remoteList) ? remoteList : [];
+    const localArr = Array.isArray(localList) ? localList : [];
+    const deletedSet = new Set(Array.isArray(this.pendingVaultDeletedIds) ? this.pendingVaultDeletedIds : []);
+    const byId = new Map();
+
+    for (const r of remoteArr) {
+      if (r?.id && !deletedSet.has(r.id)) {
+        byId.set(r.id, r);
+      }
+    }
+    for (const loc of localArr) {
+      if (!loc?.id || deletedSet.has(loc.id)) continue;
+      if (loc.pendingVaultSync) {
+        const rem = byId.get(loc.id);
+        const locTs = Date.parse(loc.updatedAt || loc.createdAt || '') || 0;
+        const remTs = Date.parse(rem?.updatedAt || rem?.createdAt || '') || 0;
+        if (!rem || locTs >= remTs) {
+          byId.set(loc.id, loc);
+        }
+      }
+    }
+    return Array.from(byId.values());
+  }
+
+  _mergeOutgoingCloudWithLocalCache(remoteList = [], localList = []) {
+    const remoteArr = Array.isArray(remoteList) ? remoteList : [];
+    const localArr = Array.isArray(localList) ? localList : [];
+    const localById = new Map(localArr.filter(x => x?.id).map(x => [x.id, x]));
+    const seenIds = new Set();
+
+    const merged = remoteArr.map((r) => {
+      if (!r?.id) return r;
+      seenIds.add(r.id);
+      const localMatch = localById.get(r.id);
+      if (r.hasExternalSnapshot && !r.smartPagesSnapshot?.pages?.length && localMatch?.smartPagesSnapshot?.pages?.length) {
+        return { ...r, smartPagesSnapshot: localMatch.smartPagesSnapshot, pendingCloudSync: false, cloudSyncError: '' };
+      }
+      return r;
+    });
+
+    for (const loc of localArr) {
+      if (loc?.id && !seenIds.has(loc.id) && loc.pendingCloudSync) {
+        merged.push(loc);
+      }
+    }
+
+    return merged.sort((a, b) => {
+      const yDiff = Number(b?.year || 0) - Number(a?.year || 0);
+      if (yDiff !== 0) return yDiff;
+      return (Number(b?.sequenceNumber) || 0) - (Number(a?.sequenceNumber) || 0);
+    });
+  }
+
   upsertOutgoingLetterFromCloud(item) {
     if (!item?.id) return item;
-    if (item.unitId && normalizeUnitId(item.unitId) !== this.getActiveUnitId()) {
+    const isUnifiedAllScope = this.state.authUser?.unitId === 'all' || this.state.authUser?.role === 'admin';
+    if (!isUnifiedAllScope && item.unitId && normalizeUnitId(item.unitId) !== this.getActiveUnitId()) {
       return item;
     }
     const list = this.getOutgoingLetters();
-    const exists = list.some(x => x.id === item.id);
-    const updated = (exists ? list.map(x => (x.id === item.id ? item : x)) : [item, ...list]).sort((a, b) => {
+    const prev = list.find(x => x.id === item.id);
+    const hydratedItem = (
+      item.hasExternalSnapshot && !item.smartPagesSnapshot?.pages?.length && prev?.smartPagesSnapshot?.pages?.length
+    )
+      ? { ...item, smartPagesSnapshot: prev.smartPagesSnapshot }
+      : item;
+    const exists = Boolean(prev);
+    const updated = (exists ? list.map(x => (x.id === hydratedItem.id ? hydratedItem : x)) : [hydratedItem, ...list]).sort((a, b) => {
       const yDiff = Number(b.year || 0) - Number(a.year || 0);
       if (yDiff !== 0) return yDiff;
       return (Number(b.sequenceNumber) || 0) - (Number(a.sequenceNumber) || 0);
     });
     this.setState({ outgoingLetters: updated }, false);
     this.saveOutgoingLetters(updated);
-    return item;
+    return hydratedItem;
   }
 
   buildPrivateWorkspaceSnapshot() {
@@ -1477,7 +1549,14 @@ class StateStore {
     if (this.suppressCloudSync || typeof window === 'undefined') return;
     if (!this.state.authUser || !getStoredAuthToken()) return;
 
-    this.cloudSyncQueue = { ...this.cloudSyncQueue, ...patch };
+    const mergedDeleted = Array.isArray(this.cloudSyncQueue.deletedIds) || Array.isArray(patch.deletedIds)
+      ? Array.from(new Set([...(this.cloudSyncQueue.deletedIds || []), ...(patch.deletedIds || [])]))
+      : undefined;
+    this.cloudSyncQueue = {
+      ...this.cloudSyncQueue,
+      ...patch,
+      ...(mergedDeleted ? { deletedIds: mergedDeleted } : {})
+    };
     if (this.cloudSyncTimer) clearTimeout(this.cloudSyncTimer);
     if (immediate) {
       this.flushCloudSyncQueue();
@@ -1492,18 +1571,43 @@ class StateStore {
     this.cloudSyncTimer = null;
     const payload = { ...this.cloudSyncQueue };
     this.cloudSyncQueue = {};
-    if (Object.keys(payload).length === 0 || !getStoredAuthToken()) return;
+    if (Object.keys(payload).length === 0 || !getStoredAuthToken()) return true;
+
+    if (payload.letterVault && Array.isArray(this.pendingVaultDeletedIds) && this.pendingVaultDeletedIds.length > 0) {
+      payload.deletedIds = Array.from(new Set([...(payload.deletedIds || []), ...this.pendingVaultDeletedIds]));
+    }
 
     this.setState({ cloudSyncState: 'syncing' }, false);
-    const res = await saveWorkspaceStatePatch({ ...payload, activeUnitId: this.getActiveUnitId() });
+    const activeUnit = this.getActiveUnitId();
+    const res = await saveWorkspaceStatePatch({ ...payload, activeUnitId: activeUnit }, activeUnit);
     if (res.ok) {
+      if (Array.isArray(this.state.letterVault) && this.state.letterVault.some(v => v?.pendingVaultSync)) {
+        const cleared = this.state.letterVault.map(v => (v?.pendingVaultSync ? { ...v, pendingVaultSync: false } : v));
+        this.suppressCloudSync = true;
+        try {
+          this.setState({ letterVault: cleared }, false);
+          this.saveLetterVault(cleared);
+        } finally {
+          this.suppressCloudSync = false;
+        }
+      }
+      if (Array.isArray(payload.deletedIds)) {
+        this.pendingVaultDeletedIds = (this.pendingVaultDeletedIds || []).filter(id => !payload.deletedIds.includes(id));
+      }
       this.setState({
         cloudSyncState: 'synced',
         cloudLastSyncAt: res.syncedAt || new Date().toISOString()
       }, false);
-    } else {
-      this.setState({ cloudSyncState: 'error' }, false);
+      return true;
     }
+
+    this.setState({ cloudSyncState: 'error' }, false);
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('docbuilder:cloud-sync-error', {
+        detail: { error: res.error || 'Gagal menyinkronkan ke server cloud.', hasVaultPatch: Boolean(payload.letterVault) }
+      }));
+    }
+    return false;
   }
 
   // --- PEMBARUAN FORM SURAT ---
@@ -1722,8 +1826,41 @@ class StateStore {
     if (entryLike.document && typeof entryLike.document === 'object') {
       try {
         docClone = JSON.parse(JSON.stringify(entryLike.document));
-        if (docClone?.letterData?.kopImage && String(docClone.letterData.kopImage).length > 4000) {
-          docClone.letterData.kopImage = '';
+        const trimSnapshotProfile = (prof) => {
+          if (!prof || typeof prof !== 'object') return prof;
+          const base = stripLargeProfileMedia(prof);
+          for (const key of ['kopImage', 'principalSignatureImage', 'adminFinanceSignatureImage']) {
+            if (typeof base[key] === 'string' && base[key].length > 4000) {
+              base[key] = '';
+            }
+          }
+          return base;
+        };
+        if (docClone.letterData && typeof docClone.letterData === 'object') {
+          for (const key of ['kopImage', 'principalSignatureImage', 'adminFinanceSignatureImage']) {
+            if (typeof docClone.letterData[key] === 'string' && docClone.letterData[key].length > 4000) {
+              docClone.letterData[key] = '';
+            }
+          }
+          if (docClone.letterData.schoolProfile && typeof docClone.letterData.schoolProfile === 'object') {
+            docClone.letterData.schoolProfile = trimSnapshotProfile(docClone.letterData.schoolProfile);
+          }
+        }
+        if (Array.isArray(docClone.blocks)) {
+          docClone.blocks = docClone.blocks.map((block) => {
+            if (!block || typeof block !== 'object') return block;
+            const limit = block.type === 'letterKop' ? 4000 : 120000;
+            const nextBlock = { ...block };
+            if (nextBlock.school && typeof nextBlock.school === 'object') {
+              nextBlock.school = trimSnapshotProfile(nextBlock.school);
+            }
+            for (const imgKey of ['image', 'qrImage', 'src']) {
+              if (typeof nextBlock[imgKey] === 'string' && nextBlock[imgKey].length > limit) {
+                nextBlock[imgKey] = '';
+              }
+            }
+            return nextBlock;
+          });
         }
       } catch {
         docClone = null;
@@ -1759,11 +1896,13 @@ class StateStore {
       isMasterTemplate: Boolean(entry.isMasterTemplate),
       isLockedTemplate: Boolean(entry.isLockedTemplate || entry.isMasterTemplate),
       source: entry.source || 'builder',
+      unitId: entry.unitId || this.getActiveUnitId(),
       preferSmartCanvas: Boolean(entry.preferSmartCanvas),
       ...(entry.smartPagesSnapshot ? { smartPagesSnapshot: entry.smartPagesSnapshot } : {}),
       document: entry.document || null,
       uploadedDocx: entry.uploadedDocx || null,
       versionHistory: initialHistory,
+      pendingVaultSync: Boolean(getStoredAuthToken()),
       createdAt: entry.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -1775,7 +1914,7 @@ class StateStore {
       letterVault: updated,
       replaceLetterVault: true,
       syncDriveItem: { type: 'vault', item: newEntry }
-    });
+    }, entry.immediateSync !== false);
     return newEntry;
   }
 
@@ -1817,8 +1956,13 @@ class StateStore {
     const nextMerged = {
       ...currentEntry,
       ...updates,
+      unitId: updates?.unitId || currentEntry.unitId || this.getActiveUnitId(),
+      pendingVaultSync: Boolean(getStoredAuthToken()),
       updatedAt: new Date().toISOString()
     };
+    if (updates && Object.prototype.hasOwnProperty.call(updates, 'smartPagesSnapshot') && !updates.smartPagesSnapshot) {
+      delete nextMerged.smartPagesSnapshot;
+    }
 
     if (updates && updates.document) {
       const existingHistory = Array.isArray(currentEntry.versionHistory) ? [...currentEntry.versionHistory] : [];
@@ -1844,7 +1988,7 @@ class StateStore {
       letterVault: updated,
       replaceLetterVault: true,
       syncDriveItem: { type: 'vault', item: nextMerged }
-    });
+    }, options.immediate !== false);
     return nextMerged;
   }
 
@@ -1914,7 +2058,8 @@ class StateStore {
         activeSmartVaultId: this.state.activeSmartVaultId || null
       });
     }
-    this.queueCloudSyncPatch({ letterVault: vault, replaceLetterVault: true, deletedIds: [id] });
+    this.pendingVaultDeletedIds = Array.from(new Set([...(this.pendingVaultDeletedIds || []), id]));
+    this.queueCloudSyncPatch({ letterVault: vault, replaceLetterVault: true, deletedIds: [id] }, true);
     return true;
   }
 
@@ -2347,10 +2492,20 @@ class StateStore {
       verificationStatement: entry.verificationStatement || '',
       verificationDetails: Array.isArray(entry.verificationDetails) ? entry.verificationDetails : [],
       cloudSynced: Boolean(entry.cloudSynced),
+      pendingCloudSync: Boolean(entry.pendingCloudSync),
+      cloudSyncError: entry.cloudSyncError || '',
+      hasExternalSnapshot: Boolean(entry.hasExternalSnapshot),
+      snapshotPageCount: Number(entry.snapshotPageCount) || 0,
       authorizedAt: entry.authorizedAt || (entry.verificationStatus === 'sah' || entry.isVerifiedSah ? now.toISOString() : null),
       revokedAt: entry.revokedAt || null,
       revokedReason: entry.revokedReason || '',
       sourceMode: entry.sourceMode || 'standard',
+      isCombinedMailMerge: Boolean(entry.isCombinedMailMerge),
+      mergeCount: Number(entry.mergeCount) || 0,
+      showKopEachPage: Boolean(entry.showKopEachPage),
+      verificationMode: entry.verificationMode || '',
+      mailMergeVerifications: Array.isArray(entry.mailMergeVerifications) ? entry.mailMergeVerifications : [],
+      ...(entry.unitId ? { unitId: entry.unitId } : {}),
       isLocked: true, // Surat keluar bersifat tetap & tidak dapat diedit kembali
       documentSnapshot: lockedSnapshot,
       ...(lockedSmartPages ? { smartPagesSnapshot: lockedSmartPages } : {}),
@@ -3088,8 +3243,15 @@ class StateStore {
       const txLetter = this.db.transaction([STORE_LETTER_VAULT], 'readonly');
       const reqLetter = txLetter.objectStore(STORE_LETTER_VAULT).get(uKey('vault_list'));
       reqLetter.onsuccess = () => {
-        if (!this.state.authUser?.id && Array.isArray(reqLetter.result)) {
+        if (!Array.isArray(reqLetter.result)) return;
+        if (!this.state.authUser?.id) {
           this.setState({ letterVault: upgradeVaultStNomor(reqLetter.result, unitId) }, false);
+        } else {
+          const pendingOnly = reqLetter.result.filter(x => x?.pendingVaultSync);
+          if (pendingOnly.length > 0) {
+            const merged = this._mergeVaultCloudWithLocalCache(this.state.letterVault, pendingOnly);
+            this.setState({ letterVault: merged }, false);
+          }
         }
       };
     } catch (e) {}
@@ -3099,9 +3261,16 @@ class StateStore {
       const txOutgoing = this.db.transaction([STORE_OUTGOING_LETTERS], 'readonly');
       const reqOutgoing = txOutgoing.objectStore(STORE_OUTGOING_LETTERS).get(uKey('outgoing_list'));
       reqOutgoing.onsuccess = () => {
-        if (!this.state.authUser?.id && Array.isArray(reqOutgoing.result)) {
+        if (!Array.isArray(reqOutgoing.result)) return;
+        if (!this.state.authUser?.id) {
           this.setState({ outgoingLetters: reqOutgoing.result }, false);
           this.syncActiveDocumentNumberToNextOutgoing(false);
+        } else {
+          const pendingOnly = reqOutgoing.result.filter(x => x?.pendingCloudSync);
+          if (pendingOnly.length > 0) {
+            const merged = this._mergeOutgoingCloudWithLocalCache(this.state.outgoingLetters, pendingOnly);
+            this.setState({ outgoingLetters: merged }, false);
+          }
         }
       };
     } catch (e) {}

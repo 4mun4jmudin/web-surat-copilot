@@ -35,6 +35,8 @@ import { parseDocxForEditing, convertDocxToDocumentModel } from '../docx/patch.j
 import { DEFAULT_KOP_DATA_URL } from '../letters/defaultKop.js';
 import { generateLetterNumber, formatSmartNomorSurat, detectLetterTypeCode, LETTER_TYPE_CODES } from '../letters/numbering.js';
 import { extractDocumentMetadata, buildDocumentDownloadFilename } from '../letters/smartNaming.js';
+import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
+import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
 import {
   getSchoolCodeFromProfile,
   detectTargetUnitFromText,
@@ -47,7 +49,7 @@ import { callAiWithValidation, polishMessyDocumentWithAi, editDocumentWithAi, co
 import { COPILOT_SYSTEM_PROMPT, buildCopilotUserPrompt } from '../ai/prompts.js';
 import { summarizeKnowledgeBaseStats, describeAiMatchFeedback } from '../ai/knowledgeBase.js';
 import { extractClipboardImageFiles, processEmbeddedImageSource, clampImageWidthCm } from '../letters/imageMedia.js';
-import { buildDocImageFigureHtml, attachInteractiveImages } from './imageCanvasHelper.js';
+import { buildDocImageFigureHtml, attachInteractiveImages, attachInteractiveSignatureElements, normalizeWrapMode } from './imageCanvasHelper.js';
 import { renderCanvasVaultBadge, openLockedMasterSaveChoiceModal, buildMetaAutoScanBarHtml, wireMetaAutoScanBar } from './vaultSaveHelper.js';
 import { mountCompactChatDrawer } from './aiChatWorkspace.js';
 import { renderDocx } from '../docx/render.js';
@@ -535,6 +537,44 @@ function parseSignatureTableToBlock(sigTableNode, schoolProfile = {}) {
     }
   }
 
+  const findWrapAttr = (rootNode, role, attr, fallbackAttr = '') => {
+    let hit = '';
+    const walk = (n) => {
+      if (!n || n.type !== 'element' || hit) return;
+      if (n.attrs?.['data-sig-role'] === role || (n.attrs?.class || '').includes(`smart-sig-${role}-wrap`)) {
+        if (n.attrs?.[attr] !== undefined && n.attrs[attr] !== '') {
+          hit = String(n.attrs[attr]);
+          return;
+        }
+      }
+      (n.children || []).forEach(walk);
+    };
+    walk(rootNode);
+    if (hit !== '') return hit;
+    return fallbackAttr && sigTableNode.attrs?.[fallbackAttr] !== undefined ? String(sigTableNode.attrs[fallbackAttr]) : '';
+  };
+
+  const qrWrapRaw = findWrapAttr(rightCell, 'qr', 'data-wrap-mode', 'data-qr-wrap');
+  if (qrWrapRaw) sigBlock.qrWrapMode = normalizeWrapMode(qrWrapRaw);
+  const qrOxRaw = parseFloat(findWrapAttr(rightCell, 'qr', 'data-ox-cm', 'data-qr-ox'));
+  if (Number.isFinite(qrOxRaw) && qrOxRaw !== 0) sigBlock.qrOffsetXCm = qrOxRaw;
+  const qrOyRaw = parseFloat(findWrapAttr(rightCell, 'qr', 'data-oy-cm', 'data-qr-oy'));
+  if (Number.isFinite(qrOyRaw) && qrOyRaw !== 0) sigBlock.qrOffsetYCm = qrOyRaw;
+
+  const kepsekWrapRaw = findWrapAttr(rightCell, 'kepsek', 'data-wrap-mode', 'data-kepsek-wrap');
+  if (kepsekWrapRaw) sigBlock.kepsekWrapMode = normalizeWrapMode(kepsekWrapRaw);
+  const kepsekOxRaw = parseFloat(findWrapAttr(rightCell, 'kepsek', 'data-ox-cm', 'data-kepsek-ox'));
+  if (Number.isFinite(kepsekOxRaw) && kepsekOxRaw !== 0) sigBlock.kepsekOffsetXCm = kepsekOxRaw;
+  const kepsekOyRaw = parseFloat(findWrapAttr(rightCell, 'kepsek', 'data-oy-cm', 'data-kepsek-oy'));
+  if (Number.isFinite(kepsekOyRaw) && kepsekOyRaw !== 0) sigBlock.kepsekOffsetYCm = kepsekOyRaw;
+
+  const adminWrapRaw = findWrapAttr(leftCell, 'admin', 'data-wrap-mode', 'data-admin-wrap');
+  if (adminWrapRaw) sigBlock.adminWrapMode = normalizeWrapMode(adminWrapRaw);
+  const adminOxRaw = parseFloat(findWrapAttr(leftCell, 'admin', 'data-ox-cm', 'data-admin-ox'));
+  if (Number.isFinite(adminOxRaw) && adminOxRaw !== 0) sigBlock.adminOffsetXCm = adminOxRaw;
+  const adminOyRaw = parseFloat(findWrapAttr(leftCell, 'admin', 'data-oy-cm', 'data-admin-oy'));
+  if (Number.isFinite(adminOyRaw) && adminOyRaw !== 0) sigBlock.adminOffsetYCm = adminOyRaw;
+
   return sigBlock;
 }
 
@@ -807,6 +847,9 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
           const heightCmAttr = parseFloat(node.attrs?.['data-height-cm'] || '0') || 0;
           const alignAttr = String(node.attrs?.['data-align'] || 'center');
           const borderAttr = node.attrs?.['data-border'] === '1' || (node.attrs?.class || '').includes('has-border');
+          const wrapAttr = normalizeWrapMode(node.attrs?.['data-wrap-mode'] || 'in_line');
+          const oxAttr = parseFloat(node.attrs?.['data-ox-cm'] || '0') || 0;
+          const oyAttr = parseFloat(node.attrs?.['data-oy-cm'] || '0') || 0;
           const findCaption = (n) => {
             if (!n || n.type !== 'element') return '';
             if (n.tag === 'figcaption') return getNodePlainText(n).trim();
@@ -823,6 +866,9 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
             widthCm: clampImageWidthCm(widthCmAttr || 9.0),
             ...(heightCmAttr > 0 ? { heightCm: heightCmAttr } : {}),
             alignment: alignAttr,
+            ...(wrapAttr !== 'in_line' ? { wrapMode: wrapAttr } : {}),
+            ...(oxAttr !== 0 ? { offsetXCm: oxAttr } : {}),
+            ...(oyAttr !== 0 ? { offsetYCm: oyAttr } : {}),
             ...(capText ? { caption: capText } : {}),
             ...(borderAttr ? { border: true } : {})
           });
@@ -1023,7 +1069,11 @@ export function buildDocModelFromSmartPagesData({
   const blocks = [];
 
   if (showKop) {
-    blocks.push({ type: 'letterKop', school: schoolProfile });
+    blocks.push({
+      type: 'letterKop',
+      school: schoolProfile,
+      ...(schoolProfile?.kopImage ? { image: schoolProfile.kopImage } : {})
+    });
   }
 
   let extractedTitle = meta.title || 'Surat Dinas Sekolah';
@@ -1443,6 +1493,24 @@ export function renderSignatureTableHtml(sig = {}, school = {}) {
   const leftTitle = String(sig.leftTitle || school.adminFinanceTitle || 'Bagian Administrasi').trim();
   const leftName = String(sig.leftName || school.adminFinanceName || school.tuName || '').trim();
   const leftImg = (sig.useAdminSigImage !== false) ? (sig.leftSignatureImage || '') : '';
+  const adminWrap = normalizeWrapMode(sig.adminWrapMode || 'in_line');
+  const adminOx = Number(sig.adminOffsetXCm) || 0;
+  const adminOy = Number(sig.adminOffsetYCm) || 0;
+  const kepsekWrap = normalizeWrapMode(sig.kepsekWrapMode || 'in_line');
+  const kepsekOx = Number(sig.kepsekOffsetXCm) || 0;
+  const kepsekOy = Number(sig.kepsekOffsetYCm) || 0;
+  const qrWrap = normalizeWrapMode(sig.qrWrapMode || 'in_line');
+  const qrOx = Number(sig.qrOffsetXCm) || 0;
+  const qrOy = Number(sig.qrOffsetYCm) || 0;
+  const buildSigWrapStyle = (w, ox, oy) => {
+    const parts = [];
+    if (w !== 'in_line' || ox !== 0 || oy !== 0) {
+      parts.push('position: relative', `left: ${ox}cm`, `top: ${oy}cm`);
+    }
+    if (w === 'behind') parts.push('z-index: 0', 'opacity: 0.88');
+    else if (w === 'front') parts.push('z-index: 25');
+    return parts.length ? ` style="${parts.join('; ')};"` : '';
+  };
 
   const hasCustomGap = Number.isFinite(Number(sig.sigGapPct));
   const gapPct = hasCustomGap ? Math.max(0, Math.min(32, Number(sig.sigGapPct))) : 18;
@@ -1458,7 +1526,7 @@ export function renderSignatureTableHtml(sig = {}, school = {}) {
         ${leftLead ? `<strong>${escapeHtmlText(leftLead)}</strong><br>` : ''}
         <span>${escapeHtmlText(leftTitle)}</span><br>
         ${leftImg
-          ? `<div class="smart-sig-admin-wrap"><img src="${escapeHtmlText(leftImg)}" alt="TTD Administrasi" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="${adminWidthCm}" style="width: ${adminWidthCm}cm; max-height: ${adminMaxHCm}cm;" /></div>`
+          ? `<div class="smart-sig-admin-wrap wrap-${adminWrap}" data-sig-role="admin" data-wrap-mode="${adminWrap}" data-ox-cm="${adminOx}" data-oy-cm="${adminOy}"${buildSigWrapStyle(adminWrap, adminOx, adminOy)}><img src="${escapeHtmlText(leftImg)}" alt="TTD Administrasi" class="smart-sig-admin-img" data-sig-role="admin" data-admin-cm="${adminWidthCm}" style="width: ${adminWidthCm}cm; max-height: ${adminMaxHCm}cm;" /></div>`
           : `<div class="smart-sig-manual-space"><br><br><br></div>`
         }
         <div><strong><u>${escapeHtmlText(leftName)}</u></strong></div>
@@ -1472,14 +1540,14 @@ export function renderSignatureTableHtml(sig = {}, school = {}) {
 
   const rightBodyHtml = useInlineQr
     ? `
-      <div class="smart-sig-qr-wrap" data-sig-role="qr">
+      <div class="smart-sig-qr-wrap wrap-${qrWrap}" data-sig-role="qr" data-wrap-mode="${qrWrap}" data-ox-cm="${qrOx}" data-oy-cm="${qrOy}"${buildSigWrapStyle(qrWrap, qrOx, qrOy)}>
         <img src="${escapeHtmlText(sig.qrImage)}" alt="Barcode QR Pengesahan Surat" class="smart-sig-qr-img" data-sig-role="qr" data-qr-cm="${qrSizeCm}" style="width: ${qrSizeCm}cm; height: ${qrSizeCm}cm;" />
         <div class="smart-sig-qr-cap">${escapeHtmlText(qrCaption)}</div>
       </div>
     `.trim()
     : (useDigitalRight
       ? (rightSigImg
-        ? `<div class="smart-sig-kepsek-wrap" data-sig-role="kepsek"><img src="${escapeHtmlText(rightSigImg)}" alt="TTD Digital Kepala Sekolah" class="smart-sig-kepsek-img" data-sig-role="kepsek" data-kepsek-cm="${kepsekWidthCm}" style="width: ${kepsekWidthCm}cm; max-height: ${kepsekMaxHCm}cm;" /></div>`
+        ? `<div class="smart-sig-kepsek-wrap wrap-${kepsekWrap}" data-sig-role="kepsek" data-wrap-mode="${kepsekWrap}" data-ox-cm="${kepsekOx}" data-oy-cm="${kepsekOy}"${buildSigWrapStyle(kepsekWrap, kepsekOx, kepsekOy)}><img src="${escapeHtmlText(rightSigImg)}" alt="TTD Digital Kepala Sekolah" class="smart-sig-kepsek-img" data-sig-role="kepsek" data-kepsek-cm="${kepsekWidthCm}" style="width: ${kepsekWidthCm}cm; max-height: ${kepsekMaxHCm}cm;" /></div>`
         : `<div class="smart-sig-kepsek-placeholder">[Belum Upload TTD Digital Kepsek di Profil]</div>`)
       : '<div class="smart-sig-manual-space"><br><br><br></div>');
 
@@ -1495,7 +1563,7 @@ export function renderSignatureTableHtml(sig = {}, school = {}) {
     : '<td class="smart-sig-spacer"></td>';
 
   return `
-<table class="smart-sig-table" data-smart-role="signature" data-sig-layout="${showLeft ? 'dual' : 'single'}" data-left-col-pct="${leftPct}" data-gap-pct="${showLeft ? dualGapPct : gapPct}" data-qr-cm="${qrSizeCm}" data-admin-cm="${adminWidthCm}" data-kepsek-cm="${kepsekWidthCm}">
+<table class="smart-sig-table" data-smart-role="signature" data-sig-layout="${showLeft ? 'dual' : 'single'}" data-left-col-pct="${leftPct}" data-gap-pct="${showLeft ? dualGapPct : gapPct}" data-qr-cm="${qrSizeCm}" data-admin-cm="${adminWidthCm}" data-kepsek-cm="${kepsekWidthCm}" data-admin-wrap="${adminWrap}" data-admin-ox="${adminOx}" data-admin-oy="${adminOy}" data-kepsek-wrap="${kepsekWrap}" data-kepsek-ox="${kepsekOx}" data-kepsek-oy="${kepsekOy}" data-qr-wrap="${qrWrap}" data-qr-ox="${qrOx}" data-qr-oy="${qrOy}">
   <tbody>
     <tr>
       ${leftTdHtml}
@@ -1857,7 +1925,8 @@ export function triggerSmartCanvasDownloadWithChoice() {
 
     showToast(`Menyusun berkas Word Pro .docx (${mode === 'qr' ? 'dengan Barcode QR' : 'kosongan TTD manual'})...`, 'info');
     try {
-      const blob = await renderDocx(finalModel, 'blob');
+      const exportModel = await prepareDocModelForDocxExport(finalModel);
+      const blob = await renderDocx(exportModel, 'blob');
       const dlMeta = extractDocumentMetadata({
         docModel: finalModel,
         smartPages: store.getState().smartDocument?.pages || [],
@@ -2256,6 +2325,10 @@ export function renderSmartWordCanvas(container) {
                 <button class="ribbon-tile is-compact-row" id="smart-btn-import-docx" title="Impor Berkas .docx ke Kanvas Word Pro">
                   ${ICON_DOC_UPLOAD}
                   <span>Impor</span>
+                </button>
+                <button class="ribbon-tile is-compact-row" id="smart-btn-export-pdf" title="Unduh langsung dokumen Word Pro menjadi berkas PDF">
+                  📑
+                  <span>Unduh PDF</span>
                 </button>
                 <button class="ribbon-tile is-compact-row" id="smart-btn-to-mail-merge" title="Gunakan dokumen Word Pro ini sebagai template Mail Merge massal">
                   📊
@@ -2779,6 +2852,12 @@ export function renderSmartWordCanvas(container) {
         pushUndoSnapshot();
         updateStatusCounters();
         scheduleReflowPagination();
+        schedulePersistSmartDoc();
+      }
+    });
+    attachInteractiveSignatureElements(pagesStack, {
+      onMutate: () => {
+        pushUndoSnapshot();
         schedulePersistSmartDoc();
       }
     });
@@ -4742,10 +4821,10 @@ export function renderSmartWordCanvas(container) {
       const st = store.getState();
       const targetSchool = resolveSchoolProfileForUnit(nextUnit, st.schoolProfile, st.kopGallery || []);
       const livePages = collectLivePagesData();
-      const nextPages = livePages.map((p, idx) => {
+      const nextPages = livePages.map((p) => {
         if (typeof p?.html !== 'string') return p;
         let nextHtml = p.html.replace(/>([^<]+)</g, (_, txt) => `>${adaptTextForSchoolUnit(txt, nextUnit)}<`);
-        if (idx === 0 && targetSchool?.kopImage) {
+        if (targetSchool?.kopImage) {
           nextHtml = nextHtml.replace(
             /(<img\b[^>]*class=["'][^"']*sheet-kop-image[^"']*["'][^>]*\bsrc=["'])([^"']+)(["'])/i,
             `$1${targetSchool.kopImage}$3`
@@ -4765,6 +4844,7 @@ export function renderSmartWordCanvas(container) {
         b.classList.toggle('is-active', b.dataset.smartSwitchUnit === nextUnit);
       });
       renderAllSmartPages(nextPages);
+      schedulePersistSmartDoc();
       showToast(`Kop, nomor & Kepsek Word Pro diubah ke ${nextUnit === 'smp' ? 'SMP IT Al-Hawari - Cibiuk (Yangyang Budiman, S.Pd.)' : 'SMK IT Al-Hawari (Dian Nurhamdani, S.Pd.)'}.`, 'success');
     });
   });
@@ -5598,6 +5678,7 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       : (lastAiCompareState ? 'Simpan pasca revisi AI' : 'Simpan perubahan (Ctrl+S)');
 
     store.updateLetterVaultEntry(targetEntry.id, {
+      unitId: liveDocModel?.targetUnitId || targetEntry.unitId || store.getActiveUnitId(),
       nomorSurat: snap.nomorSurat || targetEntry.nomorSurat || '-',
       tanggalSurat: snap.signer?.date || targetEntry.tanggalSurat || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }),
       targetPerson: snap.tujuan || targetEntry.targetPerson || '-',
@@ -5745,23 +5826,27 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
     modalRoot.querySelector('#smart-modal-close').onclick = closeSmartSaveModal;
     modalRoot.querySelector('#smart-modal-cancel').onclick = closeSmartSaveModal;
 
-    const buildEntryPayload = (titleVal) => ({
-      title: titleVal,
-      category: modalRoot.querySelector('#sm-v-cat').value.trim() || autoMeta.category,
-      nomorSurat: modalRoot.querySelector('#sm-v-nomor').value.trim() || '-',
-      tanggalSurat: modalRoot.querySelector('#sm-v-date')?.value.trim() || autoMeta.tanggalSurat,
-      targetPerson: modalRoot.querySelector('#sm-v-person')?.value.trim() || autoMeta.recipientName || '-',
-      perihal: modalRoot.querySelector('#sm-v-hal').value.trim() || titleVal,
-      summary: autoMeta.summary || 'Dokumen persuratan dari Kanvas Word Pro.',
-      document: getActiveSmartDocModel(),
-      preferSmartCanvas: true,
-      smartPagesSnapshot: {
-        pages: collectLivePagesData(),
-        letterOptions: store.getLetterOptions()
-      },
-      isAiReference: true,
-      source: 'created'
-    });
+    const buildEntryPayload = (titleVal) => {
+      const liveDocModel = getActiveSmartDocModel();
+      return {
+        title: titleVal,
+        unitId: liveDocModel?.targetUnitId || store.getActiveUnitId(),
+        category: modalRoot.querySelector('#sm-v-cat').value.trim() || autoMeta.category,
+        nomorSurat: modalRoot.querySelector('#sm-v-nomor').value.trim() || '-',
+        tanggalSurat: modalRoot.querySelector('#sm-v-date')?.value.trim() || autoMeta.tanggalSurat,
+        targetPerson: modalRoot.querySelector('#sm-v-person')?.value.trim() || autoMeta.recipientName || '-',
+        perihal: modalRoot.querySelector('#sm-v-hal').value.trim() || titleVal,
+        summary: autoMeta.summary || 'Dokumen persuratan dari Kanvas Word Pro.',
+        document: liveDocModel,
+        preferSmartCanvas: true,
+        smartPagesSnapshot: {
+          pages: collectLivePagesData(),
+          letterOptions: store.getLetterOptions()
+        },
+        isAiReference: true,
+        source: 'created'
+      };
+    };
 
     if (overwriteBtn) {
       overwriteBtn.onclick = () => {
@@ -6140,6 +6225,68 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
   // Simpan (Save: Ctrl+S) & Save As (Duplikat: Ctrl+Shift+S / F12)
   container.querySelector('#smart-btn-save-vault')?.addEventListener('click', () => performSmartSave({ clearAfterSave: false }));
   container.querySelector('#smart-btn-save-as-vault')?.addEventListener('click', () => openSmartSaveVaultModal({ mode: 'save-as', clearAfterSave: false }));
+  container.querySelector('#smart-btn-export-pdf')?.addEventListener('click', async () => {
+    const sheets = [...pagesStack.querySelectorAll('.smart-paper-sheet')];
+    if (sheets.length === 0) {
+      showToast('Tidak ada halaman aktif untuk diekspor ke PDF.', 'warning');
+      return;
+    }
+    const opts = store.getLetterOptions();
+    const liveModel = getActiveSmartDocModel();
+    const school = store.getEffectiveSchoolForDocument(liveModel);
+    const v = store.getState().smartDocument?.verification || null;
+    const dlMeta = extractDocumentMetadata({
+      docModel: liveModel,
+      smartPages: store.getState().smartDocument?.pages || [],
+      schoolProfile: school
+    });
+    const pdfName = buildDocumentDownloadFilename({
+      kind: v?.outgoingId ? 'outgoing' : 'vault',
+      sequenceNumber: v?.sequenceNumber || 0,
+      typeCode: dlMeta.typeCode,
+      title: dlMeta.formattedTitle,
+      perihal: dlMeta.perihal,
+      recipientName: dlMeta.recipientName,
+      tanggalSurat: dlMeta.tanggalSurat,
+      unitId: school?.unitId,
+      schoolProfile: school
+    }).replace(/\.docx$/i, '.pdf');
+
+    const stackDocVars = ['--doc-font', '--doc-font-size', '--doc-line-height', '--doc-para-after']
+      .map((prop) => {
+        const val = pagesStack.style.getPropertyValue(prop);
+        return val ? `${prop}: ${val}` : '';
+      })
+      .filter(Boolean);
+
+    const sheetHtmlList = sheets.map((sh) => {
+      const clone = sh.cloneNode(true);
+      clone.querySelectorAll('.is-selected, .sig-el-selected').forEach((el) => {
+        el.classList.remove('is-selected', 'sig-el-selected');
+      });
+      clone.querySelectorAll('.doc-img-resize-handle, .doc-img-size-badge, .sig-drag-badge, .sig-resize-handle, .floating-qr-resize, .no-print').forEach((el) => el.remove());
+      stackDocVars.forEach((decl) => {
+        const [k, ...rest] = decl.split(':');
+        clone.style.setProperty(k.trim(), rest.join(':').trim());
+      });
+      return clone.outerHTML;
+    });
+
+    showToast(`Menyusun PDF (${sheets.length} halaman)...`, 'info');
+    try {
+      const res = await exportPaperSheetsToPdf({
+        sheetHtmlList,
+        paperSize: opts.paperSize || 'a4',
+        orientation: opts.orientation || 'portrait',
+        fileName: pdfName,
+        scale: 1.5
+      });
+      showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+    } catch (err) {
+      showToast(`Gagal mengekspor PDF: ${err.message || 'kesalahan tidak diketahui'}`, 'error');
+    }
+  });
+
   container.querySelector('#smart-btn-to-mail-merge')?.addEventListener('click', async () => {
     try {
       const domPages = [...pagesStack.querySelectorAll('.smart-editable-page')].map((el, i) => ({

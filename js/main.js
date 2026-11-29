@@ -736,6 +736,14 @@ async function initApp() {
     }
   });
 
+  window.addEventListener('docbuilder:cloud-sync-error', (ev) => {
+    const detail = ev?.detail || {};
+    const msg = detail.hasVaultPatch
+      ? `Pembaruan Gudang Surat tersimpan di browser ini, namun gagal tersinkron ke server cloud (${detail.error || 'jaringan/ukuran'}). Coba simpan ulang atau periksa koneksi.`
+      : `Gagal menyinkronkan data ke server cloud (${detail.error || 'gangguan jaringan'}).`;
+    showToast(msg, 'error');
+  });
+
   window.addEventListener('resize', () => {
     const user = store.getState().authUser;
     const lockedNow = isCanvasLockedForUser(user);

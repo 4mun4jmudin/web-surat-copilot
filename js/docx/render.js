@@ -19,6 +19,8 @@ import {
   buildIdentityTableXml,
   buildLetterSignatureXml,
   buildQrDrawingXml,
+  buildPictureDrawingXml,
+  getRasterImageDimensions,
   parseBase64Image
 } from '../letters/builder.js';
 import {
@@ -100,12 +102,59 @@ function collectDynamicBodyImages(docModel = {}) {
       widthCm,
       heightCm,
       alignment: blk.alignment || 'center',
+      wrapMode: blk.wrapMode || 'in_line',
+      offsetXCm: Number(blk.offsetXCm) || 0,
+      offsetYCm: Number(blk.offsetYCm) || 0,
       caption: String(blk.caption || '').trim(),
       border: Boolean(blk.border)
     });
     seq++;
   });
   return list;
+}
+
+/**
+ * Mengumpulkan gambar Kop Surat raster (PNG/JPG/WEBP) per blok letterKop (dideduplikasi),
+ * mendukung Kop berbeda antar unit (SMK & SMP) dalam satu file Word gabungan.
+ */
+function collectKopMediaEntries(docModel = {}) {
+  const mediaFiles = [];
+  const blockKopMap = new Map();
+  const seenByUrl = new Map();
+  let kopSeq = 0;
+
+  const fallbackRootKop = docModel.letterData?.kopImage || docModel.letterData?.schoolProfile?.kopImage || '';
+  const blocks = Array.isArray(docModel?.blocks) ? docModel.blocks : [];
+
+  blocks.forEach((blk, idx) => {
+    if (!blk || blk.type !== 'letterKop') return;
+    const candidate = blk.image || blk.school?.kopImage || fallbackRootKop || '';
+    const parsed = candidate ? safeParseEmbeddedImage(candidate) : null;
+    if (!parsed || !parsed.bytes?.length || parsed.extension === 'svg') return;
+
+    const dims = getRasterImageDimensions(parsed.bytes);
+    const widthCm = Math.min(18.0, Math.max(12.0, Number(blk.widthCm) || 16.5));
+    const heightCm = blk.heightCm
+      ? Number(blk.heightCm)
+      : (dims ? Number(Math.max(1.8, Math.min(5.5, widthCm * (dims.height / dims.width))).toFixed(2)) : 3.3);
+
+    if (seenByUrl.has(candidate)) {
+      const cached = seenByUrl.get(candidate);
+      blockKopMap.set(idx, { relId: cached.relId, widthCm, heightCm });
+      return;
+    }
+
+    kopSeq++;
+    const relId = kopSeq === 1 ? 'rIdKop' : `rIdKop_${kopSeq}`;
+    const ext = parsed.extension || 'png';
+    const fileName = kopSeq === 1 ? `kop.${ext}` : `kop_${kopSeq}.${ext}`;
+    const entry = { relId, fileName, parsed, widthCm, heightCm };
+    seenByUrl.set(candidate, entry);
+    mediaFiles.push(entry);
+    blockKopMap.set(idx, { relId, widthCm, heightCm });
+  });
+
+  return { mediaFiles, blockKopMap };
 }
 
 /**
@@ -193,41 +242,21 @@ function collectSignatureMediaEntries(docModel = {}, legacyQrDataUrl = '') {
 }
 
 function buildBodyImageDrawingXml(imgSpec) {
-  const cx = Math.round(Number(imgSpec.widthCm || 9) * 360000);
-  const cy = Math.round(Number(imgSpec.heightCm || 6) * 360000);
   const borderXml = imgSpec.border
     ? '<a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>'
     : '';
-  return `
-    <w:drawing>
-      <wp:inline distT="0" distB="0" distL="0" distR="0">
-        <wp:extent cx="${cx}" cy="${cy}"/>
-        <wp:docPr id="${imgSpec.docPrId}" name="${escapeXml(imgSpec.fileName)}"/>
-        <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-          <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
-            <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-              <pic:nvPicPr>
-                <pic:cNvPr id="${imgSpec.docPrId}" name="${escapeXml(imgSpec.fileName)}"/>
-                <pic:cNvPicPr/>
-              </pic:nvPicPr>
-              <pic:blipFill>
-                <a:blip r:embed="${imgSpec.relId}"/>
-                <a:stretch><a:fillRect/></a:stretch>
-              </pic:blipFill>
-              <pic:spPr>
-                <a:xfrm>
-                  <a:off x="0" y="0"/>
-                  <a:ext cx="${cx}" cy="${cy}"/>
-                </a:xfrm>
-                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-                ${borderXml}
-              </pic:spPr>
-            </pic:pic>
-          </a:graphicData>
-        </a:graphic>
-      </wp:inline>
-    </w:drawing>
-  `.trim();
+  return buildPictureDrawingXml({
+    relId: imgSpec.relId,
+    widthCm: imgSpec.widthCm || 9,
+    heightCm: imgSpec.heightCm || 6,
+    docPrId: imgSpec.docPrId,
+    name: imgSpec.fileName,
+    fileName: imgSpec.fileName,
+    wrapMode: imgSpec.wrapMode || 'in_line',
+    offsetXCm: imgSpec.offsetXCm || 0,
+    offsetYCm: imgSpec.offsetYCm || 0,
+    borderXml
+  });
 }
 
 function renderRuns(runs = []) {
@@ -592,9 +621,12 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
     const block = doc.blocks[i];
 
     switch (block.type) {
-      // 1. KOP SURAT (Dukungan Banner Gambar & Tabel Profil)
+      // 1. KOP SURAT (Prioritas Banner Gambar Kop Raster per Blok; fallback Tabel Profil + Logo)
       case 'letterKop': {
-        if (block.school) {
+        const kopEntry = dynamicImages?._kopBlockMap?.get(i);
+        if (kopEntry?.relId) {
+          bodyXmlParts.push(buildKopBannerDrawingXml(kopEntry.relId, kopEntry.widthCm || 16.5, kopEntry.heightCm || 3.3));
+        } else if (block.school) {
           bodyXmlParts.push(buildKopSuratXml(block.school, hasKopImage));
         } else if (hasKopImage) {
           bodyXmlParts.push(buildKopBannerDrawingXml('rIdKop', block.widthCm || 16.5, block.heightCm || 3.3));
@@ -1010,7 +1042,7 @@ export function buildDocRelsXml(hasKopImage = false, hasQrImage = false, dynamic
   <Relationship Id="rIdHeader1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
   <Relationship Id="rIdFooter1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
   <Relationship Id="rIdFooter2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/>
-  ${hasKopImage ? '<Relationship Id="rIdKop" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/kop.png"/><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>' : ''}
+  ${hasKopImage ? '<Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>' : ''}
   ${hasQrImage ? '<Relationship Id="rIdQr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/qr.png"/>' : ''}
   ${dynRels}
 </Relationships>`.trim();
@@ -1134,12 +1166,13 @@ export async function renderDocx(docModel, outputType = 'blob') {
     }
   });
 
-  // Cari apakah ada gambar banner kop surat atau logo sekolah
-  let kopParsed = null;
+  // Cari gambar banner kop surat (multi-unit) maupun logo sekolah fallback
+  const kopMedia = collectKopMediaEntries(docModel);
   const kopBlock = (docModel.blocks || []).find(b => b.type === 'letterKop');
-  const kopDataUrl = kopBlock?.image || docModel.letterData?.kopImage || kopBlock?.school?.logo || docModel.letterData?.schoolProfile?.logo;
-  if (kopDataUrl) {
-    kopParsed = parseBase64Image(kopDataUrl);
+  const logoFallbackUrl = kopBlock?.school?.logo || docModel.letterData?.schoolProfile?.logo || kopBlock?.image || docModel.letterData?.kopImage || kopBlock?.school?.kopImage || docModel.letterData?.schoolProfile?.kopImage || '';
+  let logoParsed = logoFallbackUrl ? safeParseEmbeddedImage(logoFallbackUrl) : null;
+  if (logoParsed && logoParsed.extension === 'svg' && kopMedia.mediaFiles[0]?.parsed) {
+    logoParsed = kopMedia.mediaFiles[0].parsed;
   }
 
   // Cari gambar Barcode QR pengesahan jika signatureMode === 'qr'
@@ -1147,29 +1180,32 @@ export async function renderDocx(docModel, outputType = 'blob') {
   const qrDataUrl = docModel.qrSignatureOverlay?.qrImage || firstQrBlk?.qrImage || '';
   const qrParsed = qrDataUrl ? safeParseEmbeddedImage(qrDataUrl) : null;
 
-  const hasKopImage = !!kopParsed;
+  const hasKopLogo = Boolean(logoParsed && logoParsed.bytes?.length && logoParsed.extension !== 'svg');
   const hasQrImage = !!qrParsed;
   const bodyImages = collectDynamicBodyImages(docModel);
   const sigMedia = collectSignatureMediaEntries(docModel, qrDataUrl);
-  const dynamicImages = [...bodyImages, ...sigMedia.mediaFiles];
+  const dynamicImages = [...kopMedia.mediaFiles, ...bodyImages, ...sigMedia.mediaFiles];
   dynamicImages._sigRelMap = sigMedia.blockRelMap;
+  dynamicImages._kopBlockMap = kopMedia.blockKopMap;
 
   const files = {
-    '[Content_Types].xml': buildContentTypesXml(hasKopImage, hasQrImage, dynamicImages),
+    '[Content_Types].xml': buildContentTypesXml(hasKopLogo, hasQrImage, dynamicImages),
     '_rels/.rels': buildRootRelsXml(),
-    'word/_rels/document.xml.rels': buildDocRelsXml(hasKopImage, hasQrImage, dynamicImages),
+    'word/_rels/document.xml.rels': buildDocRelsXml(hasKopLogo, hasQrImage, dynamicImages),
     'word/settings.xml': buildSettingsXml(),
     'word/styles.xml': buildStylesXml(profile),
     'word/numbering.xml': buildNumberingXml(customNumberingOverrides),
     'word/header1.xml': buildHeader1Xml(),
     'word/footer1.xml': buildFooter1Xml(),
     'word/footer2.xml': buildFooter2Xml(),
-    'word/document.xml': buildDocumentXml(docModel, profile, hasKopImage, hasQrImage, customListStartMap, dynamicImages)
+    'word/document.xml': buildDocumentXml(docModel, profile, hasKopLogo, hasQrImage, customListStartMap, dynamicImages)
   };
 
-  if (hasKopImage) {
-    files['word/media/kop.png'] = kopParsed.bytes;
-    files['word/media/logo.png'] = kopParsed.bytes;
+  if (hasKopLogo) {
+    files['word/media/logo.png'] = logoParsed.bytes;
+    if (kopMedia.mediaFiles.length === 0) {
+      files['word/media/kop.png'] = logoParsed.bytes;
+    }
   }
 
   if (hasQrImage) {

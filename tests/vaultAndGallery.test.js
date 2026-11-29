@@ -124,7 +124,8 @@ test('Gudang Kop Surat: Tersedia template bawaan dan mendukung penambahan kop ku
   // Terapkan ke lembar kerja
   store.applyKopFromGallery(newKop.id);
   const currentSchool = store.getState().schoolProfile;
-  assert.equal(currentSchool.kopImage, 'data:image/svg+xml;utf-8,<svg></svg>');
+  assert.ok(currentSchool.kopImage.startsWith('data:image/svg+xml'));
+  assert.ok(decodeURIComponent(currentSchool.kopImage).includes('<svg></svg>'));
 
   // Hapus kop kustom
   store.removeKopGalleryEntry(newKop.id);
@@ -264,5 +265,98 @@ test('Gudang API: Kunci API AI bawaan sistem terpasang otomatis dan menjadi fall
   } finally {
     globalThis.fetch = origFetch;
     if (prevActiveId) store.setActiveApi(prevActiveId);
+  }
+});
+
+test('Gudang Surat Persistensi: buildVaultVersionSnapshot pangkas media besar, update hapus stale smartPagesSnapshot, dan bootstrap hormati pendingVaultSync', () => {
+  const prevVault = store.getLetterVault();
+  const prevLocal = globalThis.localStorage;
+  const prevDeleted = store.pendingVaultDeletedIds;
+  const mem = new Map([['ai_docbuilder_auth_token', 'tok-test-123']]);
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: (k) => { mem.delete(k); }
+  };
+
+  try {
+    const heavyImg = 'data:image/png;base64,' + 'A'.repeat(12000);
+    const snap = store.buildVaultVersionSnapshot({
+      title: 'Surat Tagihan',
+      nomorSurat: '421/019/PBR.SMKITA/XI/2026',
+      perihal: 'Tagihan',
+      document: {
+        letterData: {
+          kopImage: heavyImg,
+          principalSignatureImage: heavyImg,
+          schoolProfile: { schoolName: 'SMK IT AL-HAWARI', kopImage: heavyImg, principalSignatureImage: heavyImg }
+        },
+        blocks: [
+          { type: 'letterKop', image: heavyImg, school: { schoolName: 'SMK', kopImage: heavyImg } },
+          { type: 'paragraph', text: 'Pembayaran secara langsung paling lambat 31 Desember 2026.' }
+        ]
+      }
+    }, 'Simpan Uji');
+    assert.equal(snap.document.letterData.kopImage, '');
+    assert.equal(snap.document.letterData.schoolProfile.kopImage, '');
+    assert.equal(snap.document.blocks[0].image, '');
+    assert.equal(snap.document.blocks[1].text, 'Pembayaran secara langsung paling lambat 31 Desember 2026.');
+
+    // Tambah entri awal dengan smartPagesSnapshot lama
+    const created = store.addLetterVaultEntry({
+      id: 'vault-persist-test-1',
+      title: 'Tagihan Sekolah Uji',
+      unitId: 'smk',
+      preferSmartCanvas: true,
+      smartPagesSnapshot: { pages: [{ html: '<div>versi lama</div>' }] },
+      document: { blocks: [{ type: 'paragraph', text: 'Versi awal melalui bendahara' }] }
+    });
+    assert.equal(created.pendingVaultSync, true);
+    assert.ok(created.smartPagesSnapshot?.pages?.length === 1);
+
+    // Edit melalui Lembar Kerja (clear smartPagesSnapshot -> null) wajib menghapus snapshot lama
+    const updated = store.updateLetterVaultEntry('vault-persist-test-1', {
+      preferSmartCanvas: false,
+      smartPagesSnapshot: null,
+      document: { blocks: [{ type: 'paragraph', text: 'Versi baru secara langsung' }] }
+    });
+    assert.equal(updated.smartPagesSnapshot, undefined);
+    assert.equal(updated.preferSmartCanvas, false);
+    assert.equal(updated.pendingVaultSync, true);
+
+    // Simulasikan bootstrap server masih membawa versi lama (stale timestamp) sebelum sync selesai
+    const staleRemoteTs = new Date(Date.now() - 120_000).toISOString();
+    store.applyRemoteBootstrap({
+      ok: true,
+      unitId: 'smk',
+      user: { id: 'usr-admin', username: 'admin', role: 'admin', unitId: 'all' },
+      workspace: {
+        unitId: 'smk',
+        letterVault: [
+          {
+            id: 'vault-persist-test-1',
+            title: 'Tagihan Sekolah Uji',
+            updatedAt: staleRemoteTs,
+            document: { blocks: [{ type: 'paragraph', text: 'Versi lama dari server' }] }
+          }
+        ]
+      }
+    });
+    const afterBoot = store.getLetterVault().find(v => v.id === 'vault-persist-test-1');
+    assert.equal(afterBoot.document.blocks[0].text, 'Versi baru secara langsung', 'Edit lokal pendingVaultSync tidak boleh tertimpa data server yang lebih lama');
+
+    // Simulasikan hapus lokal yang belum terkonfirmasi cloud
+    assert.equal(store.removeLetterVaultEntry('vault-persist-test-1'), true);
+    assert.ok(store.pendingVaultDeletedIds.includes('vault-persist-test-1'));
+  } finally {
+    store.suppressCloudSync = true;
+    store.setState({ letterVault: prevVault }, false);
+    store.pendingVaultDeletedIds = prevDeleted || [];
+    store.suppressCloudSync = false;
+    if (prevLocal === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      globalThis.localStorage = prevLocal;
+    }
   }
 });

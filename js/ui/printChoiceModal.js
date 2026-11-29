@@ -114,6 +114,8 @@ export function buildSignerRoleSelectorHtml({
 export function createSahkanProgressController({
   title = 'Memproses Pengesahan Surat',
   subtitle = 'Mohon tunggu hingga pengesahan selesai 100%',
+  completeTitle = 'Pengesahan Selesai (100%)',
+  failTitle = 'Pengesahan Gagal',
   steps = [
     'Validasi otorisasi & persiapan dokumen',
     'Membuat Barcode QR / data pengesahan',
@@ -224,7 +226,7 @@ export function createSahkanProgressController({
     }
     if (trackEl) trackEl.setAttribute('aria-valuenow', '100');
     if (statusEl) statusEl.textContent = doneMessage;
-    if (titleEl) titleEl.textContent = 'Pengesahan Selesai (100%)';
+    if (titleEl) titleEl.textContent = completeTitle || 'Selesai (100%)';
     if (emblemEl) {
       emblemEl.classList.add('is-done');
       emblemEl.innerHTML = '<span>✓</span>';
@@ -234,8 +236,8 @@ export function createSahkanProgressController({
     close();
   };
 
-  const fail = async (errorMessage = 'Pengesahan gagal diproses.', activeStepIdx = null) => {
-    if (titleEl) titleEl.textContent = 'Pengesahan Gagal';
+  const fail = async (errorMessage = 'Proses gagal diproses.', activeStepIdx = null) => {
+    if (titleEl) titleEl.textContent = failTitle || 'Proses Gagal';
     if (statusEl) {
       statusEl.textContent = errorMessage;
       statusEl.classList.add('is-error');
