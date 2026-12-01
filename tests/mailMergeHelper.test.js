@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   extractTemplatePlaceholders,
   syncFieldMappings,
@@ -69,4 +70,15 @@ test('mailMergeHelper: ekstraksi placeholder, auto-mapping sinonim, validasi, & 
 
   const fname = formatDynamicOutputFilename('Surat_Tagihan_{{NAMA}}_{{Kelas}}', { row: aliased[0], index: 0, ext: 'docx' });
   assert.equal(fname, 'Surat-Tagihan-Ahmad-Fauzi-X-ATPH.docx');
+});
+
+test('mailMergeView layout regression: vertical CM ruler containment tidak bocor ke .mm-stage', () => {
+  const viewSrc = fs.readFileSync(new URL('../js/ui/mailMergeView.js', import.meta.url), 'utf8');
+  const cssSrc = fs.readFileSync(new URL('../css/mail-merge-enterprise.css', import.meta.url), 'utf8');
+
+  assert.ok(viewSrc.includes('class="word-cm-vruler" id="mm-v-ruler"'), 'Ruler vertikal Mail Merge harus memakai class word-cm-vruler agar position:relative + overflow:hidden aktif');
+  assert.equal(viewSrc.includes('word-v-cm-ruler'), false, 'Typo word-v-cm-ruler tidak boleh ada karena membuat .wvr-margin-shade bocor menutupi .mm-stage');
+  assert.match(cssSrc, /\.mm-v-ruler-col\s+\.word-cm-vruler\s*\{[^}]*position:\s*relative[^}]*overflow:\s*hidden/s);
+  assert.match(cssSrc, /\.mm-center-workspace\s*\{[^}]*position:\s*relative/s);
+  assert.equal(/@media\s+screen\s*\{[\s\S]*@media\s*\(/.test(cssSrc), false, 'Media query di mail-merge-enterprise.css tidak boleh nested');
 });

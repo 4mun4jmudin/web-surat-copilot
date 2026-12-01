@@ -3369,7 +3369,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
           <div class="mm-resizer mm-left-resizer no-print ${uiPrefs.leftCollapsed ? 'hidden' : ''}" id="mm-left-resizer" title="Seret untuk mengatur lebar sidebar data"></div>
 
           <!-- CENTER PANEL: MAIN DOCUMENT EDITOR -->
-          <main class="mm-center-workspace">
+          <section class="mm-center-workspace" aria-label="Editor Dokumen Mail Merge">
             <!-- Mode Tabs Bar -->
             <div class="mm-mode-bar no-print">
               <div class="mm-mode-tabs" role="tablist">
@@ -3570,7 +3570,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
             <div class="mm-canvas-scroll" id="mm-canvas-scroll">
               <div class="mm-canvas-frame-row">
                 <div class="mm-v-ruler-col no-print ${session.showRulers ? '' : 'hidden'}">
-                  <div class="word-v-cm-ruler" id="mm-v-ruler"></div>
+                  <div class="word-cm-vruler" id="mm-v-ruler" title="Penggaris vertikal dokumen (cm) &amp; margin atas-bawah"></div>
                 </div>
                 <div class="mm-zoom-box" id="mm-zoom-box">
                   <div class="mm-paper-stack" id="mm-paper-stack"></div>
@@ -3610,7 +3610,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
                 <button type="button" class="mm-sb-btn" id="mm-sb-fullscreen" title="Layar Penuh" aria-label="Layar Penuh">${uiIcon('maximize', 13)}</button>
               </div>
             </div>
-          </main>
+          </section>
 
           <!-- Right Drag Resizer -->
           <div class="mm-resizer mm-right-resizer no-print ${isInspectorOpen ? '' : 'hidden'}" id="mm-right-resizer" title="Seret untuk mengatur lebar inspector"></div>

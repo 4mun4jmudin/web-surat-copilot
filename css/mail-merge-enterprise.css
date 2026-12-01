@@ -936,6 +936,7 @@
     flex-direction: column;
     background: #E9EDF2;
     overflow: hidden;
+    position: relative;
   }
 
   /* Editor Mode Tabs Bar (Desain Template | Pratinjau Hasil) */
@@ -1317,7 +1318,8 @@
     border-bottom: 1px solid #DDE2E8;
     flex-shrink: 0;
     overflow: hidden;
-    padding-left: 22px;
+    padding-left: 28px;
+    position: relative;
   }
 
   .mm-canvas-ruler-top.hidden {
@@ -1333,6 +1335,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    position: relative;
   }
 
   .mm-canvas-frame-row {
@@ -1340,11 +1343,24 @@
     align-items: flex-start;
     gap: 8px;
     max-width: 100%;
+    position: relative;
   }
 
   .mm-v-ruler-col {
+    width: 20px;
     flex-shrink: 0;
     padding-top: 2px;
+    position: relative;
+  }
+
+  .mm-v-ruler-col .word-cm-vruler {
+    position: relative;
+    width: 20px;
+    background: #FFFFFF;
+    border: 1px solid #DDE2E8;
+    border-radius: 3px;
+    overflow: hidden;
+    user-select: none;
   }
 
   .mm-v-ruler-col.hidden {
@@ -1968,70 +1984,71 @@
     color: #64748B;
   }
 
-  /* ==========================================================================
-     7. RESPONSIVE BREAKPOINTS (1024px - 2560px)
-     ========================================================================== */
-  @media (max-width: 1280px) {
-    .mm-wf-subtitle {
-      display: none;
-    }
+}
 
-    .mm-step-line {
-      width: 20px;
-    }
-
-    .mm-left-sidebar {
-      width: 292px;
-      flex-basis: 292px;
-    }
+/* ==========================================================================
+   7. RESPONSIVE BREAKPOINTS (1024px - 2560px)
+   ========================================================================== */
+@media screen and (max-width: 1280px) {
+  .mm-wf-subtitle {
+    display: none;
   }
 
-  @media (max-width: 1120px) {
-    .mm-right-inspector-drawer:not(.hidden) {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      right: 60px;
-      z-index: 45;
-      box-shadow: -8px 0 24px rgba(15, 23, 42, 0.14);
-    }
-
-    .mm-right-resizer {
-      display: none;
-    }
-
-    .mm-workflow-bar {
-      padding: 6px 10px;
-      gap: 8px;
-    }
-
-    .mm-step-btn {
-      padding: 3px 6px;
-    }
+  .mm-step-line {
+    width: 20px;
   }
 
-  @media (max-width: 900px) {
-    .mm-stepper {
-      display: none;
-    }
+  .mm-left-sidebar {
+    width: 292px;
+    flex-basis: 292px;
+  }
+}
 
-    .mm-left-sidebar:not(.hidden) {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      z-index: 45;
-      box-shadow: 8px 0 24px rgba(15, 23, 42, 0.14);
-    }
+@media screen and (max-width: 1120px) {
+  .mm-right-inspector-drawer:not(.hidden) {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 60px;
+    z-index: 45;
+    box-shadow: -8px 0 24px rgba(15, 23, 42, 0.14);
+  }
 
-    .mm-left-resizer {
-      display: none;
-    }
+  .mm-right-resizer {
+    display: none;
+  }
 
-    .mm-out-summary-grid,
-    .mm-format-radio-grid {
-      grid-template-columns: 1fr;
-    }
+  .mm-workflow-bar {
+    padding: 6px 10px;
+    gap: 8px;
+  }
+
+  .mm-step-btn {
+    padding: 3px 6px;
+  }
+}
+
+@media screen and (max-width: 900px) {
+  .mm-stepper {
+    display: none;
+  }
+
+  .mm-left-sidebar:not(.hidden) {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 45;
+    box-shadow: 8px 0 24px rgba(15, 23, 42, 0.14);
+  }
+
+  .mm-left-resizer {
+    display: none;
+  }
+
+  .mm-out-summary-grid,
+  .mm-format-radio-grid {
+    grid-template-columns: 1fr;
   }
 }
 
