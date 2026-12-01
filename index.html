@@ -4,10 +4,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Document Builder - Word Copilot Persuratan Sekolah</title>
+  <title>AI DocBuilder — AI Document Editor Persuratan Sekolah</title>
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
   <meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
-  <meta name="theme-color" content="#156c3b">
+  <meta name="theme-color" content="#2563EB">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -17,10 +17,11 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" href="img/logo.png">
   <link rel="apple-touch-icon" href="img/icon-192.png">
-  <link rel="stylesheet" href="css/app.css?v=20261129_u29">
+  <link rel="stylesheet" href="css/app.css?v=20261202_u32">
+  <link rel="stylesheet" href="css/enterprise-redesign.css?v=20261202_u32">
+  <link rel="stylesheet" href="css/mail-merge-enterprise.css?v=20261202_u32">
   <style id="critical-layout-fix">
     @media screen {
-
       html,
       body {
         position: fixed !important;
@@ -55,57 +56,22 @@
 
       .app-header {
         display: flex !important;
-        align-items: center !important;
-        justify-content: space-between !important;
         width: 100% !important;
         max-width: 100vw !important;
         min-width: 0 !important;
         box-sizing: border-box !important;
         overflow: visible;
         flex-shrink: 0 !important;
-        z-index: 60 !important;
-      }
-
-      .brand-group {
-        display: flex !important;
-        align-items: center !important;
-        gap: 8px !important;
-        flex-shrink: 0;
-        min-width: 0;
-        visibility: visible !important;
-        opacity: 1 !important;
-      }
-
-      .brand-title {
-        font-size: 13.5px !important;
-        font-weight: 700 !important;
-        line-height: 1.15 !important;
-        margin: 0 !important;
-        white-space: nowrap !important;
-        display: block !important;
-      }
-
-      .brand-subtitle {
-        font-size: 10px !important;
-        line-height: 1.15 !important;
-        white-space: nowrap;
-        display: block !important;
+        z-index: 80 !important;
       }
 
       @media (min-width: 861px) {
         .app-header {
-          flex-wrap: wrap !important;
+          flex-direction: column !important;
+          flex-wrap: nowrap !important;
           height: auto !important;
           padding: 0 !important;
           gap: 0 !important;
-        }
-
-        .brand-title {
-          color: #ffffff !important;
-        }
-
-        .brand-subtitle {
-          color: rgba(236, 253, 245, 0.88) !important;
         }
       }
 
@@ -118,7 +84,7 @@
 
         .brand-group {
           flex: 1 1 0% !important;
-          padding: 9px 0 13px 12px !important;
+          padding: 9px 0 11px 12px !important;
         }
       }
 
@@ -132,30 +98,6 @@
         min-width: 0 !important;
         min-height: 0 !important;
         overflow: hidden !important;
-        box-sizing: border-box !important;
-      }
-
-      .word-ribbon {
-        display: flex !important;
-        flex-wrap: wrap !important;
-        align-items: stretch !important;
-        justify-content: flex-start !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        box-sizing: border-box !important;
-        overflow: visible !important;
-        flex-shrink: 0 !important;
-        z-index: 50 !important;
-      }
-
-      .ribbon-group {
-        display: flex !important;
-        flex-direction: column !important;
-        justify-content: space-between !important;
-        flex-shrink: 1 !important;
-        min-width: 0 !important;
-        max-width: 100% !important;
         box-sizing: border-box !important;
       }
 
@@ -194,60 +136,242 @@
 
 <body>
   <div id="app" class="app-layout">
-    <!-- HEADER UTAMA -->
+    <!-- HEADER UTAMA ENTERPRISE (ROW 1: APPLICATION HEADER 46px | ROW 2: MODULE NAVIGATION 38px) -->
     <header class="app-header" id="app-header">
-      <div class="brand-group">
-        <div class="brand-logo" style="display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-          <img src="img/AI_DocBuilder_Mobile_UI_Assets/branding/brand_logo_original.png" alt="Logo AI DocBuilder"
-            class="brand-logo-img"
-            style="width: 30px; height: 30px; object-fit: contain; display: block; border-radius: 6px;">
-        </div>
-        <div class="brand-text-wrap"
-          style="display: flex; flex-direction: column; justify-content: center; min-width: 0;">
-          <h1 class="brand-title"
-            style="font-size: 14.5px; font-weight: 800; color: #0f172a; margin: 0; line-height: 1.15;">AI DocBuilder
-          </h1>
-          <span id="header-brand-subtitle" class="brand-subtitle"
-            style="font-size: 10.5px; color: #64748b; display: block; line-height: 1.15;">Yayasan Al-Irsyad •
-            Al-Hawari</span>
-        </div>
-      </div>
+      <div class="app-header-top">
+        <div class="app-header-left">
+          <div class="brand-group" id="header-brand-home" title="AI DocBuilder — Editor Dokumen Persuratan Sekolah">
+            <div class="brand-logo" style="display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+              <img src="img/AI_DocBuilder_Mobile_UI_Assets/branding/brand_logo_original.png" alt="Logo AI DocBuilder"
+                class="brand-logo-img">
+            </div>
+            <div class="brand-text-wrap" style="display: flex; flex-direction: column; justify-content: center; min-width: 0;">
+              <h1 class="brand-title">AI DocBuilder</h1>
+              <span id="header-brand-subtitle" class="brand-subtitle">AI Document Editor</span>
+            </div>
+          </div>
 
-      <div class="mobile-header-controls">
-        <button type="button" id="btn-mobile-notif" class="mobile-icon-circle-btn hidden" title="Notifikasi Antrean ACC"
-          aria-label="Notifikasi Antrean ACC">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-          </svg>
-          <span id="mobile-menu-badge" class="mobile-menu-badge hidden">0</span>
-        </button>
-        <button type="button" id="mobile-user-chip" class="mobile-user-pill hidden"
-          title="Status Akun &amp; Sinkronisasi">
-          <span id="mobile-user-chip-label">👤</span>
-          <span id="mobile-sync-dot" class="mobile-sync-dot">☁️</span>
-        </button>
-        <button type="button" id="btn-mobile-menu" class="mobile-profile-trigger" aria-expanded="false"
-          aria-label="Buka Menu Akun &amp; Navigasi">
-          <span class="mobile-avatar-circle">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
-              stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-              <circle cx="12" cy="7" r="4" />
+          <span class="header-vsep" aria-hidden="true"></span>
+
+          <!-- Nama Dokumen Aktif (Editable) & Status Autosave -->
+          <div class="header-doc-meta" id="header-doc-meta">
+            <input type="text" id="header-doc-title-input" class="header-doc-title-input"
+              value="Dokumen Baru.docx" aria-label="Nama dokumen aktif"
+              title="Klik untuk mengubah nama dokumen aktif (tekan Enter untuk simpan)">
+            <span id="header-autosave-status" class="header-autosave-pill is-saved"
+              title="Status penyimpanan otomatis lokal &amp; sinkronisasi cloud">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" />
+                <path d="m9 15 2 2 4-4" />
+              </svg>
+              <span class="header-autosave-text" id="header-autosave-text">Tersimpan otomatis</span>
+            </span>
+          </div>
+        </div>
+
+        <!-- Quick Actions Icon-Only (Tooltip + Keyboard Shortcut + ARIA) -->
+        <div class="header-quick-actions" role="toolbar" aria-label="Aksi cepat dokumen">
+          <button type="button" id="header-btn-save" class="hdr-icon-btn" title="Simpan ke Gudang Surat (Ctrl+S)"
+            aria-label="Simpan Dokumen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+              <polyline points="17 21 17 13 7 13 7 21" />
+              <polyline points="7 3 7 8 15 8" />
             </svg>
-          </span>
-          <svg class="mobile-chevron-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
-        </button>
+          </button>
+          <button type="button" id="header-btn-undo" class="hdr-icon-btn" title="Urungkan Perubahan (Ctrl+Z)"
+            aria-label="Urungkan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 14 4 9l5-5" />
+              <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+            </svg>
+          </button>
+          <button type="button" id="header-btn-redo" class="hdr-icon-btn" title="Ulangi Perubahan (Ctrl+Y)"
+            aria-label="Ulangi">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 14 5-5-5-5" />
+              <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />
+            </svg>
+          </button>
+
+          <span class="header-vsep" aria-hidden="true"></span>
+
+          <button type="button" id="header-btn-download" class="hdr-icon-btn" title="Unduh Berkas Word (.docx)"
+            aria-label="Unduh DOCX">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </button>
+          <button type="button" id="header-btn-pdf" class="hdr-icon-btn" title="Unduh Berkas PDF"
+            aria-label="Unduh PDF">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M9 15h6" />
+              <path d="M9 11h3" />
+            </svg>
+          </button>
+          <button type="button" id="header-btn-print" class="hdr-icon-btn" title="Cetak Dokumen (Ctrl+P)"
+            aria-label="Cetak Dokumen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 6 2 18 2 18 9" />
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+              <rect x="6" y="14" width="12" height="8" />
+            </svg>
+          </button>
+          <button type="button" id="header-btn-settings" class="hdr-icon-btn" title="Pengaturan Halaman &amp; Gudang API"
+            aria-label="Pengaturan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          <button type="button" id="header-btn-fullscreen" class="hdr-icon-btn" title="Mode Layar Penuh (F11)"
+            aria-label="Layar Penuh">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Mobile Header Controls (khusus viewport <= 860px) -->
+        <div class="mobile-header-controls">
+          <button type="button" id="btn-mobile-notif" class="mobile-icon-circle-btn hidden" title="Notifikasi Antrean ACC"
+            aria-label="Notifikasi Antrean ACC">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span id="mobile-menu-badge" class="mobile-menu-badge hidden">0</span>
+          </button>
+          <button type="button" id="mobile-user-chip" class="mobile-user-pill hidden"
+            title="Status Akun &amp; Sinkronisasi">
+            <span id="mobile-user-chip-label">Akun</span>
+            <span id="mobile-sync-dot" class="mobile-sync-dot">✓</span>
+          </button>
+          <button type="button" id="btn-mobile-menu" class="mobile-profile-trigger" aria-expanded="false"
+            aria-label="Buka Menu Akun &amp; Navigasi">
+            <span class="mobile-avatar-circle">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+            </span>
+            <svg class="mobile-chevron-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Identitas Instansi, Profil Pengguna, Notifikasi & PWA -->
+        <div class="header-actions">
+          <div id="header-unit-wrap" class="header-unit-wrap hidden">
+            <span id="header-unit-badge" class="header-unit-badge"
+              title="Ruang Kerja Terpadu SMP &amp; SMK IT Al-Hawari">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 21h18" />
+                <path d="M5 21V7l8-4v18" />
+                <path d="M19 21V11l-6-4" />
+              </svg>
+              <span id="header-unit-badge-text">SMP &amp; SMK IT Al-Hawari</span>
+            </span>
+            <select id="header-unit-select" class="header-unit-select hidden" aria-hidden="true" tabindex="-1"
+              title="Ruang Kerja Gabungan SMP &amp; SMK">
+              <option value="smk">SMP &amp; SMK IT Al-Hawari</option>
+            </select>
+          </div>
+
+          <div class="header-user-dropdown-wrap">
+            <button type="button" id="header-user-pill" class="hidden" aria-haspopup="menu" aria-expanded="false"
+              title="Profil Pengguna &amp; Menu Akun">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+              <span id="header-user-role-badge">Akun</span>
+              <span id="header-sync-dot" class="sync-dot-pill">Cloud</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+            <div id="header-user-menu" class="header-user-menu hidden" role="menu">
+              <div class="header-user-menu-head">
+                <strong id="header-menu-user-name">Administrator</strong>
+                <small id="header-menu-user-sub">Ruang Kerja Terpadu SMP &amp; SMK</small>
+              </div>
+              <button type="button" class="header-menu-item" data-hdr-nav="access" role="menuitem">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
+                <span>Akses &amp; Google Drive</span>
+              </button>
+              <button type="button" class="header-menu-item" data-hdr-nav="school" role="menuitem">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z" /><path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5" /></svg>
+                <span>Profil Sekolah &amp; Kop</span>
+              </button>
+              <button type="button" class="header-menu-item" data-hdr-nav="settings" role="menuitem">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5" /><path d="m21 3-9.5 9.5" /></svg>
+                <span>Gudang API &amp; Model AI</span>
+              </button>
+              <div class="header-menu-sep"></div>
+              <button type="button" id="header-btn-logout" class="header-menu-item is-danger hidden" role="menuitem"
+                title="Keluar dari akun aktif">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
+                <span>Keluar Akun</span>
+              </button>
+            </div>
+          </div>
+
+          <button type="button" id="header-btn-notif" class="hdr-icon-btn hidden" title="Notifikasi Antrean ACC"
+            aria-label="Notifikasi Antrean ACC">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span id="header-notif-badge" class="hdr-notif-badge hidden">0</span>
+          </button>
+
+          <button id="header-btn-install" class="btn btn-sm btn-secondary hidden"
+            title="Pasang AI DocBuilder sebagai aplikasi desktop/PWA" aria-label="Pasang Aplikasi">
+            <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="14" rx="2" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+              <polyline points="9 10 12 13 15 10" />
+              <line x1="12" y1="7" x2="12" y2="13" />
+            </svg>
+            <span>Pasang App</span>
+          </button>
+        </div>
       </div>
 
-      <nav class="app-nav-header">
+      <!-- ROW 2: MODULE NAVIGATION (SELURUH 11 MODUL TERINTEGRASI + OVERFLOW MENU) -->
+      <nav class="app-nav-header" id="app-module-nav" aria-label="Navigasi Modul Aplikasi">
         <button class="btn btn-sm nav-tab active" data-tab="canvas" title="Lembar Kerja Persuratan Word">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
             <polyline points="14 2 14 8 20 8" />
             <line x1="16" y1="13" x2="8" y2="13" />
@@ -257,26 +381,25 @@
           <span>Lembar Kerja</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="smart-canvas"
-          title="Kanvas Word Pro (Dokumen Bebas Multi-Halaman)">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          title="Word Pro — Editor Dokumen Bebas Multi-Halaman">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" />
             <path d="M7 9l2 6 2.5-4.5L14 15l2-6" />
           </svg>
           <span>Word Pro</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="ai-chat" title="AI Asisten Percakapan &amp; Penyusun Surat Cerdas">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            <path d="M12 7v2m0 4v.01" />
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
           </svg>
           <span>AI Asisten</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="incoming"
-          title="Kotak Arsip &amp; Daftar Surat Masuk (Upload Gambar, PDF, Foto Kamera ke Drive)">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          title="Kotak Arsip &amp; Daftar Surat Masuk (Gambar, PDF, Kamera ke Drive)">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
             <path
               d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
@@ -284,9 +407,9 @@
           <span>Surat Masuk</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="mail-merge"
-          title="Surat Khusus &amp; Mail Merge Massal dari Excel (Buat Banyak Surat Sekaligus)">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          title="Mail Merge Massal dari Excel &amp; SIMDIK">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2" />
             <path d="M3 9h18" />
             <path d="M3 15h18" />
@@ -295,61 +418,78 @@
           <span>Mail Merge</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="outgoing"
-          title="Buku Catatan & Dashboard Surat Keluar (Arsip Tetap Terkunci)">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          title="Buku Agenda &amp; Arsip Surat Keluar">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <line x1="22" y1="2" x2="11" y2="13" />
             <polygon points="22 2 15 22 11 13 2 9 22 2" />
           </svg>
           <span>Surat Keluar</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="vault"
-          title="Gudang Template & Draf Surat (Dapat Diedit & Digunakan Ulang)">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          title="Gudang Template &amp; Draf Surat">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="12 2 2 7 12 12 22 7 12 2" />
             <polyline points="2 12 12 17 22 12" />
             <polyline points="2 17 12 22 22 17" />
           </svg>
           <span>Gudang Surat</span>
         </button>
-        <button class="btn btn-sm nav-tab" data-tab="school" title="Profil Sekolah & Koleksi Kop Resmi">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button class="btn btn-sm nav-tab" data-tab="school" title="Profil Sekolah &amp; Koleksi Kop Resmi">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
             <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5" />
           </svg>
-          <span>Profil & Kop</span>
+          <span>Profil &amp; Kop</span>
         </button>
-        <button class="btn btn-sm nav-tab" data-tab="settings" title="Gudang API & Model AI Multi-Provider">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        <button class="btn btn-sm nav-tab" data-tab="settings" title="Gudang API &amp; Model AI Multi-Provider">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="7.5" cy="15.5" r="4.5" />
+            <path d="m21 3-9.5 9.5" />
+            <path d="m15.5 7.5 3 3M18 5l2 2" />
           </svg>
           <span>Gudang API</span>
         </button>
         <button class="btn btn-sm nav-tab" data-tab="acc-queue"
           title="Antrean ACC Kepala Sekolah &amp; Monitoring Status QR">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 11l3 3L22 4" />
             <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
           </svg>
           <span>Antrean ACC</span>
           <span id="nav-acc-badge" class="nav-acc-badge hidden">0</span>
         </button>
-        <button class="btn btn-sm nav-tab" data-tab="access" title="Hak Akses, Akun Pengguna, & Sinkron Google Drive">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button class="btn btn-sm nav-tab" data-tab="access" title="Hak Akses, Akun Pengguna, &amp; Sinkron Google Drive">
+          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
           </svg>
           <span>Akses &amp; Drive</span>
         </button>
+
+        <!-- Overflow Menu Desktop (otomatis aktif saat layar sempit / zoom tinggi) -->
+        <div id="nav-overflow-wrap" class="nav-overflow-wrap hidden">
+          <button type="button" id="btn-nav-overflow" class="nav-overflow-btn" aria-haspopup="menu" aria-expanded="false"
+            title="Modul lainnya">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.3" fill="currentColor" stroke="none" />
+              <circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none" />
+              <circle cx="19" cy="12" r="1.3" fill="currentColor" stroke="none" />
+            </svg>
+            <span>Lainnya</span>
+          </button>
+          <div id="nav-overflow-menu" class="nav-overflow-menu hidden" role="menu"></div>
+        </div>
+
         <button type="button" id="btn-mobile-more-tabs" class="btn btn-sm mobile-more-tab-btn" aria-expanded="false"
           title="Tampilkan Semua Menu">
           <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="7" height="7" rx="1" />
             <rect x="14" y="3" width="7" height="7" rx="1" />
             <rect x="3" y="14" width="7" height="7" rx="1" />
@@ -358,55 +498,6 @@
           <span>Lainnya ▾</span>
         </button>
       </nav>
-
-      <div class="header-actions">
-        <div id="header-unit-wrap" class="header-unit-wrap hidden">
-          <span id="header-unit-badge" class="header-unit-badge"
-            title="Ruang Kerja Terpadu SMP &amp; SMK IT Al-Hawari">SMP &amp; SMK IT Al-Hawari</span>
-          <select id="header-unit-select" class="header-unit-select hidden" aria-hidden="true" tabindex="-1"
-            title="Ruang Kerja Gabungan SMP &amp; SMK">
-            <option value="smk">SMP &amp; SMK IT Al-Hawari</option>
-          </select>
-        </div>
-        <button id="header-user-pill" class="btn btn-sm btn-secondary hidden" title="Akun Aktif & Status Sinkronisasi">
-          <span id="header-user-role-badge">Akun</span>
-          <span id="header-sync-dot" class="sync-dot-pill">Cloud</span>
-        </button>
-        <button id="header-btn-install" class="btn btn-sm btn-secondary hidden"
-          title="Pasang AI DocBuilder sebagai aplikasi di perangkat Anda"
-          style="border-color: #156c3b; color: #156c3b; background: #ecfdf5;">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="14" rx="2" />
-            <line x1="8" y1="21" x2="16" y2="21" />
-            <line x1="12" y1="17" x2="12" y2="21" />
-            <polyline points="9 10 12 13 15 10" />
-            <line x1="12" y1="7" x2="12" y2="13" />
-          </svg>
-          <span>Pasang App</span>
-        </button>
-        <button id="header-btn-download" class="btn btn-sm btn-success" title="Unduh berkas .docx">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
-          </svg>
-          <span>Unduh .docx</span>
-        </button>
-        <button id="header-btn-print" class="btn btn-sm btn-secondary" title="Cetak atau Simpan PDF">
-          <svg class="svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 6 2 18 2 18 9" />
-            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-            <rect x="6" y="14" width="12" height="8" />
-          </svg>
-          <span>Cetak/PDF</span>
-        </button>
-        <button id="header-btn-logout" class="btn btn-sm btn-secondary hidden" title="Keluar dari akun aktif">
-          <span>Keluar</span>
-        </button>
-      </div>
     </header>
 
     <!-- AREA KONTEN UTAMA -->
@@ -414,10 +505,10 @@
       style="flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; width: 100%; height: 100%;">
     </main>
 
-    <!-- BOTTOM NAVIGATION BAR KHUSUS MOBILE (STANDAR PRO MOBILE APP) -->
+    <!-- BOTTOM NAVIGATION BAR KHUSUS MOBILE -->
     <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Navigasi Utama Mobile">
       <button type="button" class="mobile-bottom-item" data-bottom-slot="home">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
           stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
           <polyline points="9 22 9 12 15 12 15 22" />
@@ -426,7 +517,7 @@
       </button>
       <button type="button" class="mobile-bottom-item" data-bottom-slot="acc">
         <span class="mobile-bottom-icon-wrap">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 11l3 3L22 4" />
             <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
@@ -437,7 +528,7 @@
       </button>
       <button type="button" id="btn-mobile-fab" class="mobile-bottom-item mobile-bottom-action" title="Aksi Cepat"
         aria-label="Aksi Cepat">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
           stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="9" />
           <line x1="12" y1="8" x2="12" y2="16" />
@@ -446,7 +537,7 @@
         <span id="bottom-fab-label">Aksi Cepat</span>
       </button>
       <button type="button" class="mobile-bottom-item" data-bottom-slot="ai-chat">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
           stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
           <path d="M9.5 9h5" />
@@ -455,7 +546,7 @@
         <span>AI Asisten</span>
       </button>
       <button type="button" class="mobile-bottom-item" data-bottom-slot="settings">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
           stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3" />
           <path
@@ -480,7 +571,7 @@
   <script src="vendor/docx-preview.min.js"></script>
 
   <!-- APLIKASI UTAMA (ES MODULES MURNI) -->
-  <script type="module" src="js/main.js?v=20261129_u29"></script>
+  <script type="module" src="js/main.js?v=20261201_u30"></script>
 </body>
 
 </html>

@@ -22,17 +22,17 @@ export function renderCanvasVaultBadge(badgeEl, activeEntry) {
   if (activeEntry) {
     const isLockedMaster = Boolean(activeEntry.isLockedTemplate || activeEntry.isMasterTemplate);
     badgeEl.textContent = isLockedMaster
-      ? `🔒⭐ Master Terkunci: ${activeEntry.title}`
-      : `📂 File Gudang: ${activeEntry.title}`;
+      ? `Master: ${activeEntry.title}`
+      : `Gudang: ${activeEntry.title}`;
     badgeEl.classList.add('is-linked');
     badgeEl.classList.toggle('is-master-locked', isLockedMaster);
     badgeEl.title = isLockedMaster
-      ? `"${activeEntry.title}" dikunci sebagai ⭐ Master Template. Tekan Ctrl+S untuk Save As salinan aman atau buka kunci; tekan Ctrl+Shift+S / F12 untuk Save As langsung.`
-      : `Mengedit "${activeEntry.title}". Tekan Ctrl+S untuk Save (perbarui file ini) atau Ctrl+Shift+S / F12 untuk Save As (duplikat).`;
+      ? `"${activeEntry.title}" dikunci sebagai Master Template. Tekan Ctrl+S untuk Save As salinan aman atau Ctrl+Shift+S.`
+      : `Mengedit "${activeEntry.title}". Tekan Ctrl+S untuk simpan atau Ctrl+Shift+S untuk Save As.`;
   } else {
-    badgeEl.textContent = '📄 Draf Baru (Ctrl+S Simpan / Ctrl+Shift+S Save As)';
+    badgeEl.textContent = 'Draf Baru';
     badgeEl.classList.remove('is-linked', 'is-master-locked');
-    badgeEl.title = 'Dokumen baru belum ditautkan ke Gudang. Tekan Ctrl+S untuk menyimpan pertama kali.';
+    badgeEl.title = 'Dokumen baru belum disimpan ke Gudang. Tekan Ctrl+S untuk menyimpan pertama kali.';
   }
 }
 

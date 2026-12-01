@@ -52,6 +52,8 @@ import {
   setActiveWorkspaceUnitId
 } from './sync/workspaceClient.js';
 import { initPwa } from './pwa.js';
+import { uiIcon } from './ui/icons.js';
+import { toggleAppFullscreen } from './ui/workspaceShellHelper.js';
 
 const CACHED_USER_KEY = 'ai_docbuilder_cached_user';
 
@@ -101,12 +103,32 @@ async function initApp() {
 
   let currentTab = 'canvas';
   const appHeaderEl = document.getElementById('app-header');
+  const brandHomeEl = document.getElementById('header-brand-home');
   const brandSubtitleEl = document.getElementById('header-brand-subtitle');
+  const docTitleInputEl = document.getElementById('header-doc-title-input');
+  const autosaveStatusEl = document.getElementById('header-autosave-status');
+  const autosaveTextEl = document.getElementById('header-autosave-text');
+  const headerSaveBtn = document.getElementById('header-btn-save');
+  const headerUndoBtn = document.getElementById('header-btn-undo');
+  const headerRedoBtn = document.getElementById('header-btn-redo');
+  const headerPdfBtn = document.getElementById('header-btn-pdf');
+  const headerSettingsBtn = document.getElementById('header-btn-settings');
+  const headerFullscreenBtn = document.getElementById('header-btn-fullscreen');
+  const headerNotifBtn = document.getElementById('header-btn-notif');
+  const headerNotifBadgeEl = document.getElementById('header-notif-badge');
   const unitWrapEl = document.getElementById('header-unit-wrap');
   const unitBadgeEl = document.getElementById('header-unit-badge');
+  const unitBadgeTextEl = document.getElementById('header-unit-badge-text');
   const unitSelectEl = document.getElementById('header-unit-select');
+  const moduleNavEl = document.getElementById('app-module-nav');
+  const navOverflowWrapEl = document.getElementById('nav-overflow-wrap');
+  const navOverflowBtn = document.getElementById('btn-nav-overflow');
+  const navOverflowMenuEl = document.getElementById('nav-overflow-menu');
   const navTabs = document.querySelectorAll('.nav-tab');
   const userPillBtn = document.getElementById('header-user-pill');
+  const userMenuEl = document.getElementById('header-user-menu');
+  const userMenuNameEl = document.getElementById('header-menu-user-name');
+  const userMenuSubEl = document.getElementById('header-menu-user-sub');
   const userRoleBadge = document.getElementById('header-user-role-badge');
   const syncDotEl = document.getElementById('header-sync-dot');
   const logoutBtn = document.getElementById('header-btn-logout');
@@ -125,6 +147,267 @@ async function initApp() {
   const mobileFabBtn = document.getElementById('btn-mobile-fab');
   const mobileFabSheet = document.getElementById('mobile-fab-sheet');
   let lastMobileLockState = isCanvasLockedForUser(store.getState().authUser);
+
+  // Adaptive Desktop Module Navigation Overflow Controller
+  function layoutDesktopModuleNav() {
+    if (!moduleNavEl || !navOverflowWrapEl || !navOverflowMenuEl || !navOverflowBtn) return;
+    if (window.innerWidth <= 860) {
+      navTabs.forEach(t => t.classList.remove('is-overflow-hidden'));
+      navOverflowWrapEl.classList.add('hidden');
+      navOverflowMenuEl.classList.add('hidden');
+      return;
+    }
+
+    const tabsList = [...navTabs];
+    tabsList.forEach(t => t.classList.remove('is-overflow-hidden'));
+    navOverflowWrapEl.classList.add('hidden');
+
+    const navWidth = moduleNavEl.clientWidth - 24;
+    if (navWidth <= 120) return;
+
+    const totalNeeded = tabsList.reduce((sum, el) => sum + el.offsetWidth + 4, 0);
+    if (totalNeeded <= navWidth) {
+      navOverflowMenuEl.innerHTML = '';
+      navOverflowMenuEl.classList.add('hidden');
+      return;
+    }
+
+    const overflowReserve = 96;
+    const maxVisibleWidth = Math.max(200, navWidth - overflowReserve);
+    let used = 0;
+    const overflowTabs = [];
+    for (const tab of tabsList) {
+      const w = tab.offsetWidth + 4;
+      if (used + w <= maxVisibleWidth) {
+        used += w;
+      } else {
+        tab.classList.add('is-overflow-hidden');
+        overflowTabs.push(tab);
+      }
+    }
+
+    if (overflowTabs.length === 0) {
+      navOverflowWrapEl.classList.add('hidden');
+      return;
+    }
+
+    navOverflowWrapEl.classList.remove('hidden');
+    const hasActiveInOverflow = overflowTabs.some(t => t.classList.contains('active'));
+    navOverflowBtn.classList.toggle('has-active', hasActiveInOverflow);
+    navOverflowMenuEl.innerHTML = overflowTabs.map(tab => {
+      const tabKey = tab.dataset.tab;
+      const iconHtml = tab.querySelector('svg')?.outerHTML || '';
+      const labelText = tab.querySelector('span')?.textContent?.trim() || tabKey;
+      const badgeEl = tab.querySelector('.nav-acc-badge:not(.hidden)');
+      const badgeHtml = badgeEl ? `<span class="nav-acc-badge">${badgeEl.textContent}</span>` : '';
+      return `
+        <button type="button" class="nav-overflow-item ${tab.classList.contains('active') ? 'is-active' : ''}" data-overflow-tab="${tabKey}" role="menuitem">
+          <span class="nav-overflow-item-lead">${iconHtml}<span>${labelText}</span></span>
+          ${badgeHtml}
+        </button>
+      `;
+    }).join('');
+    navOverflowMenuEl.querySelectorAll('[data-overflow-tab]').forEach(btn => {
+      btn.onclick = () => {
+        navOverflowMenuEl.classList.add('hidden');
+        navOverflowBtn.setAttribute('aria-expanded', 'false');
+        activateNavTab(btn.dataset.overflowTab);
+      };
+    });
+  }
+
+  navOverflowBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = navOverflowMenuEl.classList.toggle('hidden');
+    navOverflowBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+  });
+
+  if (typeof ResizeObserver !== 'undefined' && moduleNavEl) {
+    const navRo = new ResizeObserver(() => layoutDesktopModuleNav());
+    navRo.observe(moduleNavEl);
+  }
+
+  function closeHeaderMenus() {
+    if (userMenuEl) userMenuEl.classList.add('hidden');
+    if (userPillBtn) userPillBtn.setAttribute('aria-expanded', 'false');
+    if (navOverflowMenuEl) navOverflowMenuEl.classList.add('hidden');
+    if (navOverflowBtn) navOverflowBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.header-user-dropdown-wrap') && !e.target.closest('#nav-overflow-wrap')) {
+      closeHeaderMenus();
+    }
+  });
+
+  brandHomeEl?.addEventListener('click', () => {
+    const isKepsek = store.getState().authUser?.role === 'kepsek';
+    activateNavTab(isKepsek ? 'acc-queue' : 'canvas');
+  });
+
+  // Sync nama dokumen aktif & status autosave di Application Header
+  function syncHeaderDocTitleFromStore() {
+    if (!docTitleInputEl || document.activeElement === docTitleInputEl) return;
+    const st = store.getState();
+    let title = '';
+    if (currentTab === 'smart-canvas') {
+      const activeEntry = store.getActiveVaultEntry('smart');
+      title = activeEntry?.name || st.smartDocument?.meta?.title || 'Dokumen Word Pro';
+    } else if (currentTab === 'canvas') {
+      const activeEntry = store.getActiveVaultEntry('standard');
+      title = activeEntry?.name || st.activeUploadedDocx?.fileName || st.document?.meta?.title || 'Surat Dinas Sekolah';
+    } else {
+      const activeTabEl = document.querySelector(`.nav-tab[data-tab="${CSS.escape(currentTab)}"] span`);
+      title = activeTabEl?.textContent?.trim() || 'AI DocBuilder';
+    }
+    const displayTitle = (currentTab === 'canvas' || currentTab === 'smart-canvas') && !/\.[a-z0-9]{2,5}$/i.test(title)
+      ? `${title}.docx`
+      : title;
+    docTitleInputEl.value = displayTitle;
+    docTitleInputEl.disabled = !(currentTab === 'canvas' || currentTab === 'smart-canvas');
+  }
+
+  window.addEventListener('docbuilder:header-doc-sync', (ev) => {
+    const detail = ev?.detail || {};
+    if (docTitleInputEl && detail.title && document.activeElement !== docTitleInputEl) {
+      const normalized = /\.[a-z0-9]{2,5}$/i.test(detail.title) ? detail.title : `${detail.title}.docx`;
+      docTitleInputEl.value = normalized;
+    }
+    if (autosaveStatusEl && autosaveTextEl && detail.saveStatus) {
+      autosaveTextEl.textContent = detail.saveStatus;
+      autosaveStatusEl.classList.remove('is-saved', 'is-saving', 'is-unsaved', 'is-offline');
+      autosaveStatusEl.classList.add(`is-${detail.saveState || 'saved'}`);
+    }
+  });
+
+  function commitHeaderDocTitleEdit() {
+    if (!docTitleInputEl || docTitleInputEl.disabled) return;
+    const raw = docTitleInputEl.value.trim().replace(/\.docx$/i, '').trim();
+    if (!raw) {
+      syncHeaderDocTitleFromStore();
+      return;
+    }
+    const st = store.getState();
+    if (currentTab === 'smart-canvas' && st.smartDocument) {
+      const nextSmart = {
+        ...st.smartDocument,
+        meta: { ...(st.smartDocument.meta || {}), title: raw }
+      };
+      store.setState({ smartDocument: nextSmart }, false);
+      const activeEntry = store.getActiveVaultEntry('smart');
+      if (activeEntry?.id && typeof store.updateLetterInVault === 'function') {
+        store.updateLetterInVault(activeEntry.id, { name: raw });
+      }
+      showToast(`Nama dokumen diperbarui: ${raw}`, 'success');
+    } else if (currentTab === 'canvas' && st.document) {
+      const nextDoc = {
+        ...st.document,
+        meta: { ...(st.document.meta || {}), title: raw }
+      };
+      store.setState({ document: nextDoc }, false);
+      const activeEntry = store.getActiveVaultEntry('standard');
+      if (activeEntry?.id && typeof store.updateLetterInVault === 'function') {
+        store.updateLetterInVault(activeEntry.id, { name: raw });
+      }
+      showToast(`Nama dokumen diperbarui: ${raw}`, 'success');
+    }
+    docTitleInputEl.value = `${raw}.docx`;
+  }
+
+  docTitleInputEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      docTitleInputEl.blur();
+    }
+  });
+  docTitleInputEl?.addEventListener('blur', commitHeaderDocTitleEdit);
+
+  // Header Quick Actions: Save, Undo, Redo, PDF, Settings, Fullscreen, Notifications
+  headerSaveBtn?.addEventListener('click', () => {
+    if (currentTab === 'smart-canvas') {
+      mainContainer.querySelector('#smart-btn-save-vault')?.click();
+    } else if (currentTab === 'canvas') {
+      mainContainer.querySelector('#btn-save-to-vault')?.click();
+    } else if (currentTab === 'mail-merge') {
+      const mmSaveBtn = mainContainer.querySelector('#mm-btn-save-template');
+      if (mmSaveBtn) {
+        mmSaveBtn.click();
+      } else {
+        store.flushPrivateWorkspaceNow();
+        showToast('Template Mail Merge tersimpan.', 'success');
+      }
+    } else {
+      store.flushPrivateWorkspaceNow();
+      showToast('Data ruang kerja telah disimpan.', 'success');
+    }
+  });
+
+  headerUndoBtn?.addEventListener('click', () => {
+    if (currentTab === 'smart-canvas') {
+      mainContainer.querySelector('#smart-btn-undo')?.click();
+    } else if (currentTab === 'canvas') {
+      mainContainer.querySelector('#cmd-undo')?.click();
+    } else {
+      document.execCommand('undo');
+    }
+  });
+
+  headerRedoBtn?.addEventListener('click', () => {
+    if (currentTab === 'smart-canvas') {
+      mainContainer.querySelector('#smart-btn-redo')?.click();
+    } else if (currentTab === 'canvas') {
+      mainContainer.querySelector('#cmd-redo')?.click();
+    } else {
+      document.execCommand('redo');
+    }
+  });
+
+  headerPdfBtn?.addEventListener('click', () => {
+    if (isCanvasLockedForUser(store.getState().authUser) && (currentTab === 'canvas' || currentTab === 'smart-canvas')) {
+      showToast('Kanvas editor terkunci di Handphone. Unduh PDF melalui Antrean ACC atau Surat Keluar.', 'info');
+      return;
+    }
+    if (currentTab === 'smart-canvas') {
+      mainContainer.querySelector('#smart-btn-export-pdf')?.click();
+    } else if (currentTab === 'canvas') {
+      mainContainer.querySelector('#btn-export-pdf-word')?.click();
+    } else if (currentTab === 'mail-merge') {
+      mainContainer.querySelector('#mm-btn-export-pdf')?.click() || mainContainer.querySelector('#mm-btn-print-all')?.click();
+    } else {
+      document.getElementById('header-btn-print')?.click();
+    }
+  });
+
+  headerSettingsBtn?.addEventListener('click', () => {
+    if (currentTab === 'smart-canvas' && mainContainer.querySelector('#smart-btn-format-modal')) {
+      mainContainer.querySelector('#smart-btn-format-modal').click();
+    } else if (currentTab === 'canvas' && mainContainer.querySelector('#btn-open-doc-settings')) {
+      mainContainer.querySelector('#btn-open-doc-settings').click();
+    } else {
+      activateNavTab('settings');
+    }
+  });
+
+  headerFullscreenBtn?.addEventListener('click', async () => {
+    const isFs = await toggleAppFullscreen();
+    headerFullscreenBtn.classList.toggle('is-active', isFs);
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    headerFullscreenBtn?.classList.toggle('is-active', Boolean(document.fullscreenElement));
+  });
+
+  headerNotifBtn?.addEventListener('click', () => {
+    closeHeaderMenus();
+    activateNavTab('acc-queue');
+  });
+
+  userMenuEl?.querySelectorAll('[data-hdr-nav]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      closeHeaderMenus();
+      activateNavTab(btn.dataset.hdrNav);
+    });
+  });
 
   function setMobileMenuOpen(open) {
     if (!appHeaderEl) return;
@@ -158,7 +441,7 @@ async function initApp() {
       ? [
           {
             id: 'sheet-acc',
-            icon: '🛡️',
+            icon: uiIcon('shieldCheck', 18),
             title: pendingCount > 0 ? `Tinjau Antrean ACC (${pendingCount} Surat)` : 'Buka Antrean ACC Kepala Sekolah',
             sub: 'Periksa isi surat & terbitkan Barcode QR resmi',
             highlight: pendingCount > 0,
@@ -166,35 +449,35 @@ async function initApp() {
           },
           {
             id: 'sheet-ai-chat',
-            icon: '🤖',
+            icon: uiIcon('sparkle', 18),
             title: 'AI Asisten Percakapan Persuratan',
             sub: 'Konsultasi redaksi surat, ringkas lampiran, atau siapkan draf baru',
             onClick: () => activateNavTab('ai-chat')
           },
           {
             id: 'sheet-delegasi',
-            icon: '🔐',
+            icon: uiIcon('lock', 18),
             title: 'Setelan Delegasi Kepsek → TU',
             sub: 'Aktifkan/kunci izin tanda tangan a.n. Kepsek oleh TU',
             onClick: () => activateNavTab('access')
           },
           {
             id: 'sheet-outgoing',
-            icon: '📤',
+            icon: uiIcon('sendOut', 18),
             title: 'Riwayat & Arsip Surat Keluar',
             sub: 'Cetak QR, unduh .docx, atau lihat arsip Google Drive',
             onClick: () => activateNavTab('outgoing')
           },
           {
             id: 'sheet-incoming',
-            icon: '📥',
+            icon: uiIcon('inbox', 18),
             title: 'Daftar Surat Masuk (Drive)',
             sub: 'Lihat dokumen Gambar / PDF / Foto yang diarsipkan ke Drive',
             onClick: () => activateNavTab('incoming')
           },
           {
             id: 'sheet-school',
-            icon: '🏛️',
+            icon: uiIcon('institution', 18),
             title: 'Profil Sekolah & Galeri Kop',
             sub: 'Lihat identitas sekolah dan format kop surat resmi',
             onClick: () => activateNavTab('school')
@@ -203,50 +486,50 @@ async function initApp() {
       : [
           {
             id: 'sheet-ai-chat',
-            icon: '🤖',
-            title: 'AI Asisten Chat (Percakapan Gaya ChatGPT)',
+            icon: uiIcon('sparkle', 18),
+            title: 'AI Asisten Chat Persuratan',
             sub: 'Tanya AI, buat surat baru, & revisi dokumen lewat obrolan cerdas',
             highlight: true,
             onClick: () => activateNavTab('ai-chat')
           },
           {
             id: 'sheet-canvas',
-            icon: '📄',
+            icon: uiIcon('doc', 18),
             title: 'Buat Surat Baru (Lembar Kerja)',
-            sub: 'Draft surat resmi SMK dengan kop & penomoran otomatis',
+            sub: 'Draft surat resmi sekolah dengan kop & penomoran otomatis',
             onClick: () => activateNavTab('canvas')
           },
           {
             id: 'sheet-wordpro',
-            icon: '✨',
+            icon: uiIcon('filePlus', 18),
             title: 'Buka Word Pro Multi-Halaman',
             sub: 'Editor surat bebas & bantuan AI Copilot Persuratan',
             onClick: () => activateNavTab('smart-canvas')
           },
           {
             id: 'sheet-mail-merge',
-            icon: '📊',
+            icon: uiIcon('spreadsheet', 18),
             title: 'Mail Merge & Surat Massal Excel',
             sub: 'Buat banyak surat personal sekaligus dengan tabel dinamis',
             onClick: () => activateNavTab('mail-merge')
           },
           {
             id: 'sheet-incoming',
-            icon: '📥',
+            icon: uiIcon('inbox', 18),
             title: 'Catat & Foto Surat Masuk (Drive)',
             sub: 'Upload gambar/PDF atau jepret foto langsung tersimpan ke Google Drive',
             onClick: () => activateNavTab('incoming')
           },
           {
             id: 'sheet-acc',
-            icon: '⏳',
+            icon: uiIcon('clock', 18),
             title: pendingCount > 0 ? `Pantau Antrean ACC (${pendingCount} Menunggu)` : 'Status Antrean ACC Kepsek',
             sub: 'Cek persetujuan Kepala Sekolah secara real-time tanpa refresh',
             onClick: () => activateNavTab('acc-queue')
           },
           {
             id: 'sheet-vault',
-            icon: '📚',
+            icon: uiIcon('layers', 18),
             title: 'Buka Gudang Template Surat',
             sub: 'Gunakan ulang template surat sekolah siap pakai',
             onClick: () => activateNavTab('vault')
@@ -361,8 +644,8 @@ async function initApp() {
         <div class="kepsek-mobile-lock-shell">
           <div class="kepsek-mobile-lock-card">
             <div class="kepsek-lock-icon-wrap">
-              <span class="kepsek-lock-badge">🔒</span>
-              <span>💻</span>
+              <span class="kepsek-lock-badge">${uiIcon('lock', 20)}</span>
+              <span>${uiIcon('monitor', 26)}</span>
             </div>
             <h2>Akses ${label} Terkunci di Handphone</h2>
             <p class="kepsek-lock-desc">
@@ -375,13 +658,13 @@ async function initApp() {
             </div>
             <div class="kepsek-lock-actions">
               <button type="button" id="btn-lock-go-acc" class="btn btn-primary ${pendingCount > 0 ? 'acc-glow-btn' : ''}">
-                🛡️ Buka Antrean ACC Kepala Sekolah ${pendingCount > 0 ? `(${pendingCount} Perlu ACC)` : ''}
+                ${uiIcon('shieldCheck', 16)} <span>Buka Antrean ACC Kepala Sekolah ${pendingCount > 0 ? `(${pendingCount} Perlu ACC)` : ''}</span>
               </button>
               <div class="kepsek-lock-sub-links">
-                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="outgoing">📤 Surat Keluar</button>
-                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="access">🔐 Setelan &amp; Akses</button>
-                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="school">🏛️ Profil Sekolah</button>
-                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="settings">🔗 Gudang API</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="outgoing">${uiIcon('sendOut', 14)} <span>Surat Keluar</span></button>
+                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="access">${uiIcon('shield', 14)} <span>Setelan &amp; Akses</span></button>
+                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="school">${uiIcon('institution', 14)} <span>Profil Sekolah</span></button>
+                <button type="button" class="btn btn-sm btn-secondary" data-jump-tab="settings">${uiIcon('key', 14)} <span>Gudang API</span></button>
               </div>
             </div>
           </div>
@@ -434,7 +717,9 @@ async function initApp() {
       }
     });
     updateBottomNavActiveState(tabName);
-    if (activeTabBtn && typeof activeTabBtn.scrollIntoView === 'function') {
+    syncHeaderDocTitleFromStore();
+    layoutDesktopModuleNav();
+    if (activeTabBtn && typeof activeTabBtn.scrollIntoView === 'function' && window.innerWidth <= 860) {
       try {
         activeTabBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
       } catch {}
@@ -513,9 +798,7 @@ async function initApp() {
     const pendingList = getPendingAccLetters(state.outgoingLetters || []);
 
     if (brandSubtitleEl) {
-      brandSubtitleEl.textContent = user
-        ? `Yayasan Al-Irsyad • ${getUnitDisplayName(activeUnit)}`
-        : 'Yayasan Al-Irsyad • Al-Hawari';
+      brandSubtitleEl.textContent = 'AI Document Editor';
     }
 
     document.body.classList.toggle('role-kepsek', Boolean(isKepsek));
@@ -572,9 +855,19 @@ async function initApp() {
       }
     }
 
+    if (headerNotifBadgeEl) {
+      if (user && pendingList.length > 0) {
+        headerNotifBadgeEl.textContent = String(pendingList.length);
+        headerNotifBadgeEl.classList.remove('hidden');
+      } else {
+        headerNotifBadgeEl.classList.add('hidden');
+      }
+    }
+
     if (!user) {
       unitWrapEl?.classList.add('hidden');
       userPillBtn?.classList.add('hidden');
+      headerNotifBtn?.classList.add('hidden');
       mobileNotifBtn?.classList.add('hidden');
       mobileUserChipEl?.classList.add('hidden');
       logoutBtn?.classList.add('hidden');
@@ -587,16 +880,22 @@ async function initApp() {
       unitSelectEl?.classList.add('hidden');
       if (unitBadgeEl) {
         unitBadgeEl.classList.remove('hidden');
-        unitBadgeEl.textContent = 'SMP & SMK IT Al-Hawari';
+        if (unitBadgeTextEl) unitBadgeTextEl.textContent = 'SMP & SMK IT Al-Hawari';
         unitBadgeEl.title = 'Ruang Kerja Terpadu SMP & SMK IT Al-Hawari';
       }
     }
 
     if (userRoleBadge) {
-      userRoleBadge.textContent = `${getRoleLabel(user.role)} (${user.username})`;
+      userRoleBadge.textContent = `${getRoleLabel(user.role)}`;
+    }
+    if (userMenuNameEl) {
+      userMenuNameEl.textContent = `${user.displayName || user.username}`;
+    }
+    if (userMenuSubEl) {
+      userMenuSubEl.textContent = `${getRoleLabel(user.role)} (${user.username})`;
     }
     if (userPillBtn) {
-      userPillBtn.title = `${getRoleLabel(user.role)} (${user.username}) • Ruang Kerja Terpadu SMP & SMK — Klik untuk Kelola Akses & Drive`;
+      userPillBtn.title = `${getRoleLabel(user.role)} (${user.username}) • Klik untuk membuka menu akun`;
     }
     if (mobileUserChipLabelEl) {
       mobileUserChipLabelEl.textContent = `SMP/SMK • ${user.username}`;
@@ -605,15 +904,19 @@ async function initApp() {
       if (state.cloudSyncState === 'syncing' || state.privateSyncState === 'saving') {
         syncDotEl.textContent = 'Sync';
         syncDotEl.title = 'Menyinkronkan ruang kerja...';
+        if (autosaveTextEl) autosaveTextEl.textContent = 'Menyimpan...';
       } else if (state.cloudSyncState === 'error') {
         syncDotEl.textContent = 'Offline';
         syncDotEl.title = 'Sinkron cloud tertunda (tersimpan lokal)';
+        if (autosaveTextEl) autosaveTextEl.textContent = 'Tersimpan lokal';
       } else if (state.driveStatus?.configured) {
         syncDotEl.textContent = 'Drive';
         syncDotEl.title = 'Ruang kerja privat tersimpan & Drive terhubung';
+        if (autosaveTextEl) autosaveTextEl.textContent = 'Tersimpan otomatis';
       } else {
         syncDotEl.textContent = 'Cloud';
         syncDotEl.title = 'Ruang kerja privat tersimpan di Cloud';
+        if (autosaveTextEl) autosaveTextEl.textContent = 'Tersimpan otomatis';
       }
     }
     if (mobileSyncDotEl) {
@@ -625,10 +928,13 @@ async function initApp() {
     }
     unitWrapEl?.classList.remove('hidden');
     userPillBtn?.classList.remove('hidden');
+    headerNotifBtn?.classList.remove('hidden');
     mobileNotifBtn?.classList.remove('hidden');
     mobileUserChipEl?.classList.remove('hidden');
     logoutBtn?.classList.remove('hidden');
     saveCachedUserSummary(user);
+    syncHeaderDocTitleFromStore();
+    layoutDesktopModuleNav();
     renderLiveAccTray({ onNavigateToAccQueue: () => activateNavTab('acc-queue') });
   }
 
@@ -669,9 +975,15 @@ async function initApp() {
     });
   }
 
-  userPillBtn?.addEventListener('click', () => {
+  userPillBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
     setMobileMenuOpen(false);
-    activateNavTab('access');
+    if (userMenuEl) {
+      const isHidden = userMenuEl.classList.toggle('hidden');
+      userPillBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+    } else {
+      activateNavTab('access');
+    }
   });
 
   const requireLoginPrompt = (msg = '') => {
@@ -745,6 +1057,7 @@ async function initApp() {
   });
 
   window.addEventListener('resize', () => {
+    layoutDesktopModuleNav();
     const user = store.getState().authUser;
     const lockedNow = isCanvasLockedForUser(user);
     if (lockedNow !== lastMobileLockState) {

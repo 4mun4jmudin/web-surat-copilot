@@ -47,6 +47,7 @@ import {
   fetchSimdikStudents,
   fetchSimdikTeachers,
   getSimdikConfigSafe,
+  probeSimdikRaw,
   saveSimdikStatusUpdate,
   testAndSummarySimdikConnection
 } from './_lib/simdikBridge.mjs';
@@ -2427,11 +2428,14 @@ export async function handleWorkspaceRequest(req, options = {}) {
       getDriveConfigSafe(wsStore, env),
       getSimdikConfigSafe(wsStore, env)
     ]);
+    const wantProbe = url.searchParams.get('probe') === 'simdik';
+    const simdikProbe = wantProbe ? await probeSimdikRaw(wsStore, env, fetchImpl) : undefined;
     return jsonResponse({
       ok: true,
       service: 'workspace',
       driveConfigured: publicStatus.configured,
-      simdikConfigured: simdikPublic.configured
+      simdikConfigured: simdikPublic.configured,
+      ...(simdikProbe ? { simdikProbe } : {})
     }, 200);
   }
 

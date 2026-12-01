@@ -18,6 +18,7 @@
 import { store, computeDefaultDesktopZoom } from '../state.js';
 import { showToast } from './notification.js';
 import {
+  uiIcon,
   ICON_GALLERY, ICON_EYE, ICON_EYE_OFF, ICON_UPLOAD,
   ICON_SAVE, ICON_SEND_OUT, ICON_SPARKLE, ICON_WAND,
   ICON_CONVERT, ICON_SETTINGS, ICON_RULER, ICON_SHADING,
@@ -29,8 +30,29 @@ import {
   ICON_BRIEFCASE, ICON_USERS, ICON_CALENDAR, ICON_TARGET,
   ICON_PLUS, ICON_BOT_SPARK, ICON_OPEN_BOOK, ICON_PENCIL_NOTE,
   ICON_CLIPBOARD_CHECK, ICON_PAGE_ADD, ICON_COPY_DOC, ICON_DOC_UPLOAD,
-  ICON_REFRESH
+  ICON_REFRESH, ICON_SCISSORS, ICON_PASTE, ICON_PAINTBRUSH,
+  ICON_IMAGE, ICON_SHAPES, ICON_LINK, ICON_MINUS, ICON_PAGE_BREAK,
+  ICON_COLUMNS, ICON_BORDERS, ICON_LINE_SPACING, ICON_CALLOUT,
+  ICON_PDF, ICON_SPREADSHEET, ICON_GRADUATION, ICON_QR,
+  ICON_HEADER_FOOTER, ICON_HASH, ICON_PALETTE, ICON_SPELLCHECK,
+  ICON_FOCUS, ICON_FIT_WIDTH, ICON_FIT_PAGE, ICON_PANEL_LEFT,
+  ICON_PANEL_RIGHT, ICON_CHEVRON_UP, ICON_CHEVRON_DOWN, ICON_TRASH,
+  ICON_SEARCH, ICON_HISTORY, ICON_PRINTER, ICON_DOWNLOAD, ICON_DOC
 } from './icons.js';
+import {
+  getPersistedPanelPrefs,
+  saveNavCollapsed,
+  saveRibbonCollapsed,
+  attachPanelResizer,
+  renderHorizontalCmRuler,
+  renderVerticalCmRuler,
+  syncZoomedPaperBox,
+  extractDocumentOutline,
+  attachFloatingSelectionToolbar,
+  dispatchHeaderDocMeta,
+  toggleAppFullscreen,
+  STORAGE_KEYS
+} from './workspaceShellHelper.js';
 import { parseDocxForEditing, convertDocxToDocumentModel } from '../docx/patch.js';
 import { DEFAULT_KOP_DATA_URL } from '../letters/defaultKop.js';
 import { generateLetterNumber, formatSmartNomorSurat, detectLetterTypeCode, LETTER_TYPE_CODES } from '../letters/numbering.js';
@@ -2055,9 +2077,17 @@ export function renderSmartWordCanvas(container) {
   const showKop = opts.showKop !== false;
   syncGlobalPrintPageStyle(opts);
 
+  const panelPrefs = getPersistedPanelPrefs();
   const initialZoomPct = state.zoomUserAdjusted ? (state.zoomLevel || 100) : computeDefaultDesktopZoom();
   let currentZoom = Number((initialZoomPct / 100).toFixed(2));
-  let copilotVisible = typeof window !== 'undefined' ? window.innerWidth >= 1120 : true;
+  let navVisible = typeof window !== 'undefined' ? (window.innerWidth >= 1024 && !panelPrefs.navCollapsed) : true;
+  let copilotVisible = typeof window !== 'undefined' ? (window.innerWidth >= 1120 || panelPrefs.copilotPinned) : true;
+  let ribbonCollapsed = Boolean(panelPrefs.ribbonCollapsed);
+  let activeRibbonTab = 'home';
+  let activeNavTab = 'pages';
+  let navSearchQuery = '';
+  let spellcheckEnabled = true;
+  let focusModeActive = false;
   let showFormattingMarks = false;
   let activePageIndex = 0;
   let lastSavedRange = null;
@@ -2083,273 +2113,348 @@ export function renderSmartWordCanvas(container) {
   `;
 
   container.innerHTML = `
-    <div class="word-workspace smart-word-workspace">
-      <!-- RIBBON CARD-GROUPED (GAYA MS WORD ASLI + SMART FITUR) -->
-      <div class="word-ribbon no-print">
-        <!-- Group 1: Halaman -->
-        <div class="ribbon-group">
-          <div class="ribbon-rows-wrapper">
-            <div class="ribbon-row">
-              <select class="ribbon-select" id="smart-paper-select" title="Ukuran Kertas">
-                <option value="a4" ${paperSize === 'a4' ? 'selected' : ''}>A4</option>
-                <option value="f4" ${paperSize === 'f4' ? 'selected' : ''}>F4</option>
-                <option value="letter" ${paperSize === 'letter' ? 'selected' : ''}>Letter</option>
-                <option value="legal" ${paperSize === 'legal' ? 'selected' : ''}>Legal</option>
-              </select>
-              <div class="ribbon-select-icon-wrap" title="Orientasi Kertas">
-                ${ICON_PORTRAIT}
-                <select class="ribbon-select" id="smart-orientation-select">
-                  <option value="portrait" ${orientation === 'portrait' ? 'selected' : ''}>Potret</option>
-                  <option value="landscape" ${orientation === 'landscape' ? 'selected' : ''}>Lanskap</option>
-                </select>
-              </div>
-            </div>
-            <div class="ribbon-row">
-              <div class="smart-popover-wrap">
-                <button class="ribbon-btn ribbon-btn-compact" id="smart-btn-margin-menu" title="Pilih Margin Cepat">
-                  ${ICON_RULER} <span>Margin</span>
-                </button>
-                <div class="smart-popover-menu hidden" id="smart-margin-popover">
-                  <button class="smart-popover-item" data-margin="2,2,2,2.5">Standar Dinas <span>2 / 2,5 cm</span></button>
-                  <button class="smart-popover-item" data-margin="2.54,2.54,2.54,2.54">Normal Word <span>2,54 cm</span></button>
-                  <button class="smart-popover-item" data-margin="1.27,1.27,1.27,1.27">Sempit (Narrow) <span>1,27 cm</span></button>
-                  <button class="smart-popover-item" data-margin="3,3,3,3">Lebar (Wide) <span>3,0 cm</span></button>
-                </div>
-              </div>
-              <button class="ribbon-btn ribbon-btn-compact" id="smart-btn-format-modal" title="Pengaturan Kertas, Margin, Spasi & Nomor Halaman">
-                ${ICON_SETTINGS} <span>Format</span>
-              </button>
-            </div>
+    <div class="word-workspace smart-word-workspace" id="smart-workspace-root">
+      <!-- 1. CONTEXTUAL RIBBON TOOLBAR (COLLAPSIBLE & ENTERPRISE GROUPED) -->
+      <div class="ws-ribbon-shell ${ribbonCollapsed ? 'is-collapsed' : ''} no-print" id="smart-ribbon-shell">
+        <div class="ws-ribbon-tabbar">
+          <div class="ws-ribbon-tabs" role="tablist" aria-label="Tab Ribbon Editor">
+            <button type="button" role="tab" aria-selected="true" class="ws-ribbon-tab is-active" data-ribbon-tab="home">${uiIcon('doc', 14)}<span>Beranda</span></button>
+            <button type="button" role="tab" aria-selected="false" class="ws-ribbon-tab" data-ribbon-tab="insert">${uiIcon('plus', 14)}<span>Sisipkan</span></button>
+            <button type="button" role="tab" aria-selected="false" class="ws-ribbon-tab" data-ribbon-tab="layout">${uiIcon('ruler', 14)}<span>Tata Letak</span></button>
+            <button type="button" role="tab" aria-selected="false" class="ws-ribbon-tab" data-ribbon-tab="document">${uiIcon('archive', 14)}<span>Dokumen</span></button>
           </div>
-          <div class="ribbon-label">Halaman</div>
+
+          <div class="ws-ribbon-right-tools">
+            <div class="ws-unit-toggle" role="group" title="Pilih Sekolah / Kop / Kepala Sekolah untuk dokumen ini">
+              <button type="button" class="doc-unit-switch-btn ${((smartDoc?.targetUnitId || school?.unitId) === 'smp') ? '' : 'is-active'}" data-smart-switch-unit="smk">SMK</button>
+              <button type="button" class="doc-unit-switch-btn ${((smartDoc?.targetUnitId || school?.unitId) === 'smp') ? 'is-active' : ''}" data-smart-switch-unit="smp">SMP</button>
+            </div>
+            <button type="button" class="ws-ribbon-chip-btn is-primary-action" id="smart-btn-record-outgoing" title="Sahkan Dokumen dengan QR &amp; catat ke Surat Keluar">
+              ${ICON_SEND_OUT} <span>Sahkan Dokumen</span>
+            </button>
+            <button type="button" class="ws-ribbon-chip-btn ${navVisible ? 'is-active' : ''}" id="smart-btn-toggle-nav" title="Tampilkan / Sembunyikan Panel Navigasi Halaman" aria-label="Toggle Panel Navigasi">
+              ${ICON_PANEL_LEFT} <span>Navigasi</span>
+            </button>
+            <button type="button" class="ws-ribbon-chip-btn ${copilotVisible ? 'is-active' : ''}" id="smart-btn-toggle-copilot" title="Tampilkan / Sembunyikan Panel AI Copilot" aria-label="Toggle AI Copilot">
+              ${ICON_SPARKLE} <span>AI Copilot</span>
+            </button>
+            <button type="button" class="ws-icon-btn-sm" id="smart-btn-collapse-ribbon" title="${ribbonCollapsed ? 'Perluas Ribbon Toolbar' : 'Sembunyikan Ribbon Toolbar'}" aria-label="Collapse Ribbon">
+              ${ribbonCollapsed ? ICON_CHEVRON_DOWN : ICON_CHEVRON_UP}
+            </button>
+          </div>
         </div>
 
-        <!-- Group 2: Font & Teks -->
-        <div class="ribbon-group">
-          <div class="ribbon-rows-wrapper">
-            <div class="ribbon-row">
-              <select class="ribbon-select" id="smart-block-style" title="Gaya Paragraf / Judul" style="max-width: 96px;">
+        <div class="word-ribbon ws-ribbon-body no-print">
+          <!-- TAB 1: BERANDA (CLIPBOARD | FONT | PARAGRAF | GAYA | SISIPKAN CEPAT) -->
+          <div class="ws-ribbon-panel is-active" data-ribbon-panel="home">
+            <!-- Clipboard -->
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" id="smart-btn-paste" title="Tempel dari Clipboard (Ctrl+V)" aria-label="Tempel">
+                  ${ICON_PASTE}
+                  <span>Tempel</span>
+                </button>
+                <div class="ribbon-rows-wrapper">
+                  <div class="ribbon-row">
+                    <button type="button" class="ribbon-btn-icon" id="smart-btn-cut" data-cmd="cut" title="Potong (Ctrl+X)" aria-label="Potong">${ICON_SCISSORS}</button>
+                    <button type="button" class="ribbon-btn-icon" id="smart-btn-copy" data-cmd="copy" title="Salin (Ctrl+C)" aria-label="Salin">${ICON_COPY_DOC}</button>
+                  </div>
+                  <div class="ribbon-row">
+                    <button type="button" class="ribbon-btn-icon" id="smart-btn-format-painter" title="Format Painter: salin format teks terpilih ke teks tujuan" aria-label="Format Painter">${ICON_PAINTBRUSH}</button>
+                    <button type="button" class="ribbon-btn-icon" id="smart-btn-clear-fmt" title="Bersihkan Pemformatan Teks" aria-label="Bersihkan Format">${ICON_ERASER}</button>
+                  </div>
+                </div>
+              </div>
+              <div class="ribbon-label">Clipboard</div>
+            </div>
+
+            <!-- Font -->
+            <div class="ribbon-group">
+              <div class="ribbon-rows-wrapper">
+                <div class="ribbon-row">
+                  <select class="ribbon-select" id="smart-font-family" title="Jenis Huruf Dokumen" aria-label="Jenis Huruf" style="width: 132px;">
+                    ${SUPPORTED_FONT_FAMILIES.map(f =>
+                      `<option value="${f}" ${fontFamily === f ? 'selected' : ''}>${f}</option>`
+                    ).join('')}
+                  </select>
+                  <select class="ribbon-select" id="smart-font-size" title="Ukuran Huruf (pt)" aria-label="Ukuran Huruf" style="width: 52px;">
+                    ${['8', '9', '10', '11', '12', '13', '14', '16', '18', '20', '22', '24', '28'].map(sz =>
+                      `<option value="${sz}" ${String(fontSize) === sz ? 'selected' : ''}>${sz}</option>`
+                    ).join('')}
+                  </select>
+                  <button type="button" class="ribbon-btn-icon" id="smart-btn-font-up" title="Perbesar Huruf" aria-label="Perbesar Huruf"><strong>A<sup>+</sup></strong></button>
+                  <button type="button" class="ribbon-btn-icon" id="smart-btn-font-down" title="Perkecil Huruf" aria-label="Perkecil Huruf"><strong>A<sup>−</sup></strong></button>
+                  <button type="button" class="ribbon-btn-icon" id="smart-btn-change-case" title="Ubah Kapitalisasi (UPPER / lower / Title)" aria-label="Ubah Kapitalisasi">${ICON_CASE}</button>
+                </div>
+                <div class="ribbon-row">
+                  <button type="button" class="ribbon-btn-icon" data-cmd="bold" title="Tebal (Ctrl+B)" aria-label="Tebal"><b>B</b></button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="italic" title="Miring (Ctrl+I)" aria-label="Miring"><i>I</i></button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="underline" title="Garis Bawah (Ctrl+U)" aria-label="Garis Bawah"><u>U</u></button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="strikeThrough" title="Coret Teks (Strikethrough)" aria-label="Coret"><s>S</s></button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="subscript" title="Subskrip (x₂)" aria-label="Subskrip">x<sub>2</sub></button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="superscript" title="Superskrip (x²)" aria-label="Superskrip">x<sup>2</sup></button>
+                  <div class="ribbon-divider"></div>
+                  <label class="ribbon-btn-icon ribbon-btn-color-wrap" title="Warna Sorotan Stabilo" aria-label="Warna Sorotan">
+                    <span style="background:#fef08a; padding: 0 4px; border-radius:3px; font-weight:700; font-size:11px;">ab</span>
+                    <input type="color" id="smart-highlight-color" class="ribbon-color-picker-input" value="#fef08a">
+                  </label>
+                  <label class="ribbon-btn-icon ribbon-btn-color-wrap" title="Warna Teks" aria-label="Warna Teks">
+                    <span style="border-bottom: 2.5px solid #dc2626; font-weight:700; font-size:12px;">A</span>
+                    <input type="color" id="smart-text-color" class="ribbon-color-picker-input" value="#dc2626">
+                  </label>
+                </div>
+              </div>
+              <div class="ribbon-label">Font</div>
+            </div>
+
+            <!-- Paragraf -->
+            <div class="ribbon-group">
+              <div class="ribbon-rows-wrapper">
+                <div class="ribbon-row">
+                  <button type="button" class="ribbon-btn-icon" data-cmd="insertUnorderedList" title="Daftar Poin (Bullet)" aria-label="Bullet List">${ICON_LIST_BULLET}</button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="insertOrderedList" title="Daftar Bernomor (1, 2, 3)" aria-label="Numbered List">${ICON_LIST_NUMBER}</button>
+                  <select class="ribbon-select" id="smart-list-style-select" title="Jenis Penomoran Daftar" aria-label="Jenis Penomoran" style="width: 72px;">
+                    <option value="">Nomor...</option>
+                    <option value="decimal">1, 2, 3</option>
+                    <option value="lower-alpha">a, b, c</option>
+                    <option value="upper-alpha">A, B, C</option>
+                    <option value="lower-roman">i, ii, iii</option>
+                    <option value="upper-roman">I, II, III</option>
+                    <option value="bullet">Bullet</option>
+                  </select>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="outdent" title="Kurangi Indentasi" aria-label="Decrease Indent">${ICON_OUTDENT}</button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="indent" title="Tambah Indentasi" aria-label="Increase Indent">${ICON_INDENT}</button>
+                  <select class="ribbon-select" id="smart-line-spacing" title="Spasi Baris" aria-label="Spasi Baris" style="width: 54px;">
+                    <option value="1.0" ${String(lineSpacing) === '1.0' ? 'selected' : ''}>1,0</option>
+                    <option value="1.15" ${String(lineSpacing) === '1.15' ? 'selected' : ''}>1,15</option>
+                    <option value="1.5" ${String(lineSpacing) === '1.5' ? 'selected' : ''}>1,5</option>
+                    <option value="2.0" ${String(lineSpacing) === '2.0' ? 'selected' : ''}>2,0</option>
+                  </select>
+                </div>
+                <div class="ribbon-row">
+                  <button type="button" class="ribbon-btn-icon" data-cmd="justifyLeft" title="Rata Kiri (Ctrl+L)" aria-label="Rata Kiri">${ICON_ALIGN_LEFT}</button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="justifyCenter" title="Rata Tengah (Ctrl+E)" aria-label="Rata Tengah">${ICON_ALIGN_CENTER}</button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="justifyRight" title="Rata Kanan (Ctrl+R)" aria-label="Rata Kanan">${ICON_ALIGN_RIGHT}</button>
+                  <button type="button" class="ribbon-btn-icon" data-cmd="justifyFull" title="Rata Kiri-Kanan (Ctrl+J)" aria-label="Rata Kiri-Kanan">${ICON_ALIGN_JUSTIFY}</button>
+                  <div class="ribbon-divider"></div>
+                  <div class="smart-popover-wrap">
+                    <button type="button" class="ribbon-btn-icon" id="smart-btn-para-format" title="Inden &amp; Spasi Paragraf" aria-label="Spasi Paragraf">${ICON_LINE_SPACING}</button>
+                    <div class="smart-popover-menu hidden" id="smart-para-format-popover" style="min-width: 245px;">
+                      <div style="font-size:11px;font-weight:700;color:#1e293b;padding:2px 6px;">Inden Baris Pertama (Paragraf Aktif)</div>
+                      <button class="smart-popover-item" data-first-indent="0">Tanpa Inden (Rata) <span>0 cm</span></button>
+                      <button class="smart-popover-item" data-first-indent="1">Inden Baris Pertama <span>1,0 cm</span></button>
+                      <button class="smart-popover-item" data-first-indent="1.25">Inden Standar Word <span>1,25 cm</span></button>
+                      <hr style="border:none;border-top:1px solid #e2e8f0;margin:4px 0;">
+                      <div style="font-size:11px;font-weight:700;color:#1e293b;padding:2px 6px;">Inden Kiri Paragraf Aktif</div>
+                      <button class="smart-popover-item" data-left-indent="0">Reset Inden Kiri <span>0 cm</span></button>
+                      <button class="smart-popover-item" data-left-indent="0.75">Geser Masuk Kiri <span>0,75 cm</span></button>
+                      <button class="smart-popover-item" data-left-indent="1.5">Geser Masuk Kiri <span>1,5 cm</span></button>
+                      <hr style="border:none;border-top:1px solid #e2e8f0;margin:4px 0;">
+                      <div style="font-size:11px;font-weight:700;color:#1e293b;padding:2px 6px;">Jarak Antar Paragraf (Global)</div>
+                      <button class="smart-popover-item" data-para-spacing="0">Rapat (Tanpa Jarak) <span>0 pt</span></button>
+                      <button class="smart-popover-item" data-para-spacing="6">Standar Word <span>6 pt</span></button>
+                      <button class="smart-popover-item" data-para-spacing="10">Lega (After 10 pt) <span>10 pt</span></button>
+                    </div>
+                  </div>
+                  <button type="button" class="ribbon-btn-icon" id="smart-btn-para-borders" title="Bingkai / Garis Tepi Paragraf" aria-label="Bingkai Paragraf">${ICON_BORDERS}</button>
+                  <button type="button" class="ribbon-btn-icon" id="smart-btn-shading" title="Latar Paragraf Lembut" aria-label="Latar Paragraf">${ICON_SHADING}</button>
+                  <button type="button" class="ribbon-btn-icon" id="smart-btn-pilcrow" title="Tampilkan / Sembunyikan Tanda Paragraf" aria-label="Tanda Paragraf">${ICON_PILCROW}</button>
+                </div>
+              </div>
+              <div class="ribbon-label">Paragraf</div>
+            </div>
+
+            <!-- Gaya (Styles Gallery — persis referensi) -->
+            <div class="ribbon-group">
+              <div class="ws-style-gallery" role="group" aria-label="Gaya Paragraf">
+                <button type="button" class="ws-style-card is-active" data-style-val="p" title="Paragraf Normal">
+                  <span class="ws-style-sample">AaBbCc</span>
+                  <span class="ws-style-name">Normal</span>
+                </button>
+                <button type="button" class="ws-style-card" data-style-val="h1" title="Judul Utama (Heading 1)">
+                  <span class="ws-style-sample">AaBbCc</span>
+                  <span class="ws-style-name">Judul 1</span>
+                </button>
+                <button type="button" class="ws-style-card" data-style-val="h2" title="Subjudul (Heading 2)">
+                  <span class="ws-style-sample">AaBbCc</span>
+                  <span class="ws-style-name">Judul 2</span>
+                </button>
+                <button type="button" class="ws-style-card" data-style-val="h3" title="Sub-bagian (Heading 3)">
+                  <span class="ws-style-sample">AaBbCc</span>
+                  <span class="ws-style-name">Subjudul</span>
+                </button>
+              </div>
+              <select class="hidden" id="smart-block-style" aria-hidden="true" tabindex="-1">
                 <option value="p">Normal</option>
-                <option value="h1">Judul Besar (H1)</option>
-                <option value="h2">Subjudul (H2)</option>
-                <option value="h3">Sub-bagian (H3)</option>
+                <option value="h1">Judul 1</option>
+                <option value="h2">Judul 2</option>
+                <option value="h3">Subjudul</option>
               </select>
-              <select class="ribbon-select" id="smart-font-family" title="Jenis Huruf">
-                ${SUPPORTED_FONT_FAMILIES.map(f =>
-                  `<option value="${f}" ${fontFamily === f ? 'selected' : ''}>${f}</option>`
-                ).join('')}
-              </select>
-              <select class="ribbon-select" id="smart-font-size" title="Ukuran Huruf" style="width: 52px;">
-                ${['8', '9', '10', '11', '12', '13', '14', '16', '18', '20', '22', '24', '28'].map(sz =>
-                  `<option value="${sz}" ${String(fontSize) === sz ? 'selected' : ''}>${sz}</option>`
-                ).join('')}
-              </select>
-              <button class="ribbon-btn-icon" id="smart-btn-font-up" title="Perbesar Huruf">A<sup>+</sup></button>
-              <button class="ribbon-btn-icon" id="smart-btn-font-down" title="Perkecil Huruf">A<sup>-</sup></button>
-              <button class="ribbon-btn-icon" id="smart-btn-change-case" title="Ubah Kapitalisasi (UPPER / lower / Title)">${ICON_CASE}</button>
-              <button class="ribbon-btn-icon" id="smart-btn-format-painter" title="Format Painter (Sapu Format): salin gaya teks terpilih lalu sapukan ke teks tujuan">🖌️</button>
-              <button class="ribbon-btn-icon" id="smart-btn-clear-fmt" title="Bersihkan Pemformatan">${ICON_ERASER}</button>
+              <div class="ribbon-label">Gaya</div>
             </div>
-            <div class="ribbon-row">
-              <button class="ribbon-btn-icon" data-cmd="bold" title="Tebal (Ctrl+B)"><b>B</b></button>
-              <button class="ribbon-btn-icon" data-cmd="italic" title="Miring (Ctrl+I)"><i>I</i></button>
-              <button class="ribbon-btn-icon" data-cmd="underline" title="Garis Bawah (Ctrl+U)"><u>U</u></button>
-              <button class="ribbon-btn-icon" data-cmd="strikeThrough" title="Coret"><s>S</s></button>
-              <button class="ribbon-btn-icon" data-cmd="subscript" title="Subskrip">x<sub>2</sub></button>
-              <button class="ribbon-btn-icon" data-cmd="superscript" title="Superskrip">x<sup>2</sup></button>
-              <div class="ribbon-divider"></div>
-              <label class="ribbon-btn-icon ribbon-btn-color-wrap" title="Warna Sorotan Stabilo">
-                <span style="background:#fef08a; padding: 0 4px; border-radius:3px; font-weight:700; font-size:11px;">ab</span>
-                <input type="color" id="smart-highlight-color" class="ribbon-color-picker-input" value="#fef08a">
-              </label>
-              <label class="ribbon-btn-icon ribbon-btn-color-wrap" title="Warna Teks">
-                <span style="border-bottom: 2.5px solid #dc2626; font-weight:700; font-size:12px;">A</span>
-                <input type="color" id="smart-text-color" class="ribbon-color-picker-input" value="#dc2626">
-              </label>
-            </div>
-          </div>
-          <div class="ribbon-label">Font &amp; Teks</div>
-        </div>
 
-        <!-- Group 3: Paragraf -->
-        <div class="ribbon-group">
-          <div class="ribbon-rows-wrapper">
-            <div class="ribbon-row">
-              <button class="ribbon-btn-icon" data-cmd="justifyLeft" title="Rata Kiri">${ICON_ALIGN_LEFT}</button>
-              <button class="ribbon-btn-icon" data-cmd="justifyCenter" title="Rata Tengah">${ICON_ALIGN_CENTER}</button>
-              <button class="ribbon-btn-icon" data-cmd="justifyRight" title="Rata Kanan">${ICON_ALIGN_RIGHT}</button>
-              <button class="ribbon-btn-icon" data-cmd="justifyFull" title="Rata Kiri-Kanan">${ICON_ALIGN_JUSTIFY}</button>
-              <div class="ribbon-divider"></div>
-              <button class="ribbon-btn-icon" id="smart-btn-pilcrow" title="Tampilkan / Sembunyikan Tanda Paragraf">${ICON_PILCROW}</button>
-              <button class="ribbon-btn-icon" id="smart-btn-shading" title="Latar Paragraf Lembut">${ICON_SHADING}</button>
-            </div>
-            <div class="ribbon-row">
-              <button class="ribbon-btn-icon" data-cmd="insertUnorderedList" title="Daftar Poin (Bullet)">${ICON_LIST_BULLET}</button>
-              <button class="ribbon-btn-icon" data-cmd="insertOrderedList" title="Daftar Bernomor (1, 2, 3)">${ICON_LIST_NUMBER}</button>
-              <select class="ribbon-select" id="smart-list-style-select" title="Jenis Penomoran Daftar (1,2,3 / a,b,c / A,B,C / i,ii / I,II / Bullet)" style="max-width: 72px;">
-                <option value="">Nomor...</option>
-                <option value="decimal">1, 2, 3</option>
-                <option value="lower-alpha">a, b, c</option>
-                <option value="upper-alpha">A, B, C</option>
-                <option value="lower-roman">i, ii, iii</option>
-                <option value="upper-roman">I, II, III</option>
-                <option value="bullet">• Bullet</option>
-              </select>
-              <button class="ribbon-btn-icon" data-cmd="outdent" title="Kurangi Indentasi">${ICON_OUTDENT}</button>
-              <button class="ribbon-btn-icon" data-cmd="indent" title="Tambah Indentasi">${ICON_INDENT}</button>
-              <select class="ribbon-select" id="smart-line-spacing" title="Spasi Baris">
-                <option value="1.0" ${String(lineSpacing) === '1.0' ? 'selected' : ''}>1,0</option>
-                <option value="1.15" ${String(lineSpacing) === '1.15' ? 'selected' : ''}>1,15</option>
-                <option value="1.5" ${String(lineSpacing) === '1.5' ? 'selected' : ''}>1,5</option>
-                <option value="2.0" ${String(lineSpacing) === '2.0' ? 'selected' : ''}>2,0</option>
-              </select>
-              <div class="smart-popover-wrap">
-                <button class="ribbon-btn ribbon-btn-compact" id="smart-btn-para-format" title="Inden Paragraf (First-Line, Left Indent) &amp; Jarak Paragraf">
-                  <span>Inden</span>
-                </button>
-                <div class="smart-popover-menu hidden" id="smart-para-format-popover" style="min-width: 245px;">
-                  <div style="font-size:11px;font-weight:700;color:#1e293b;padding:2px 6px;">Inden Baris Pertama (Paragraf Aktif)</div>
-                  <button class="smart-popover-item" data-first-indent="0">Tanpa Inden (Rata) <span>0 cm</span></button>
-                  <button class="smart-popover-item" data-first-indent="1">Inden Baris Pertama <span>1,0 cm</span></button>
-                  <button class="smart-popover-item" data-first-indent="1.25">Inden Standar Word <span>1,25 cm</span></button>
-                  <hr style="border:none;border-top:1px solid #e2e8f0;margin:4px 0;">
-                  <div style="font-size:11px;font-weight:700;color:#1e293b;padding:2px 6px;">Inden Kiri Paragraf Aktif</div>
-                  <button class="smart-popover-item" data-left-indent="0">Reset Inden Kiri <span>0 cm</span></button>
-                  <button class="smart-popover-item" data-left-indent="0.75">Geser Masuk Kiri <span>0,75 cm</span></button>
-                  <button class="smart-popover-item" data-left-indent="1.5">Geser Masuk Kiri <span>1,5 cm</span></button>
-                  <hr style="border:none;border-top:1px solid #e2e8f0;margin:4px 0;">
-                  <div style="font-size:11px;font-weight:700;color:#1e293b;padding:2px 6px;">Jarak Antar Paragraf (Global)</div>
-                  <button class="smart-popover-item" data-para-spacing="0">Rapat (Tanpa Jarak) <span>0 pt</span></button>
-                  <button class="smart-popover-item" data-para-spacing="6">Standar Word <span>6 pt</span></button>
-                  <button class="smart-popover-item" data-para-spacing="10">Lega (After 10 pt) <span>10 pt</span></button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="ribbon-label">Paragraf</div>
-        </div>
-
-        <!-- Group 4: Sisipkan (Irit Ruang 2 Baris + Hero ST+SPPD) -->
-        <div class="ribbon-group">
-          <div class="ribbon-hybrid-row">
-            <div class="ribbon-rows-wrapper ribbon-compact-rows">
-              <div class="ribbon-row">
-                <button class="ribbon-tile is-compact-row" id="smart-btn-add-page" title="Tambah Halaman Baru (Ctrl+Enter)">
-                  ${ICON_PAGE_ADD}
-                  <span>+ Hal</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-image" title="Sisipkan Gambar / Foto / Screenshot (atau tekan Ctrl+V di halaman)">
-                  🖼️
-                  <span>Gambar</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-table" title="Sisipkan Tabel Grid / SPPD / Data">
+            <!-- Sisipkan Cepat (Quick Insert persis sisi kanan Beranda di referensi) -->
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" data-proxy-click="#smart-btn-insert-table" title="Sisipkan Tabel Grid / SPPD / Data">
                   ${ICON_TABLE}
                   <span>Tabel</span>
                 </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-2col" title="Sisipkan Tata Letak 2 Kolom Berdampingan Tanpa Garis (Catatan + TTD)">
-                  ${ICON_TABLE}
-                  <span>2 Kolom</span>
+                <button type="button" class="ribbon-tile" data-proxy-click="#smart-btn-insert-image" title="Sisipkan Gambar / Foto / Screenshot">
+                  ${ICON_IMAGE}
+                  <span>Gambar</span>
                 </button>
-              </div>
-              <div class="ribbon-row">
-                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-sig" title="Sisipkan Blok Tanda Tangan">
-                  ${ICON_PENCIL_NOTE}
-                  <span>TTD</span>
+                <button type="button" class="ribbon-tile" data-proxy-click="#smart-btn-insert-callout" title="Sisipkan Kotak Bentuk / Catatan">
+                  ${ICON_SHAPES}
+                  <span>Bentuk</span>
                 </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-divider" title="Sisipkan Garis Pembatas Surat Horizontal">
-                  ➖
-                  <span>Garis</span>
+                <button type="button" class="ribbon-tile" data-proxy-click="#smart-btn-insert-link" title="Sisipkan Tautan Hyperlink">
+                  ${ICON_LINK}
+                  <span>Tautan</span>
                 </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-insert-callout" title="Sisipkan Kotak Catatan / Pengumuman Penting">
-                  📌
-                  <span>Kotak</span>
-                </button>
-                <button class="ribbon-tile is-compact-row hidden" id="smart-btn-toggle-qr-canvas" title="Tampilkan atau Sembunyikan Barcode QR di Kanvas (saat disembunyikan tetap tercetak &amp; muncul di Surat Keluar)">
-                  ${ICON_CLIPBOARD_CHECK}
-                  <span data-qr-btn-label="1">QR</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-kop-gallery" title="Pilih / Kelola Kop Surat">
-                  ${ICON_GALLERY}
-                  <span>Kop</span>
-                </button>
-                <button class="ribbon-tile is-compact-row ${showKop ? 'active' : ''}" id="smart-btn-toggle-kop" title="Tampilkan / Sembunyikan Kop Surat">
-                  ${showKop ? ICON_EYE : ICON_EYE_OFF}
-                  <span>Tampil Kop</span>
-                </button>
-              </div>
-            </div>
-            <button class="ribbon-tile is-hero smart-ribbon-highlight" id="smart-btn-template-sppd" title="Terapkan Template Resmi 3 Halaman: Surat Tugas + SPPD + Keterangan (1:1 MS Word)">
-              ${ICON_TARGET}
-              <span>ST + SPPD</span>
-            </button>
-          </div>
-          <div class="ribbon-label">Sisipkan</div>
-        </div>
-
-        <!-- Group 5: Dokumen (Irit Ruang 2 Baris + Hero Copilot AI agar 1 Baris Penuh Layar) -->
-        <div class="ribbon-group">
-          <div class="ribbon-hybrid-row">
-            <div class="ribbon-rows-wrapper ribbon-compact-rows">
-              <div class="ribbon-row">
-                <button class="ribbon-tile is-compact-row" id="smart-btn-save-vault" title="Simpan perubahan ke dokumen aktif di Gudang Surat (Ctrl+S)">
+                <button type="button" class="ribbon-tile" data-proxy-click="#smart-btn-save-vault" title="Simpan ke Gudang Surat (Ctrl+S)">
                   ${ICON_SAVE}
                   <span>Simpan</span>
                 </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-save-as-vault" title="Save As / Duplikat sebagai dokumen baru di Gudang Surat (Ctrl+Shift+S / F12)">
-                  ${ICON_COPY_DOC}
-                  <span>Save As</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-version-history" title="Riwayat Versi Dokumen Gudang &amp; Pulihkan Versi Sebelumnya">
-                  ${SMART_ICON_HISTORY}
-                  <span>Riwayat</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-find-replace" title="Cari &amp; Ganti Teks Lintas Halaman (Ctrl+F / Ctrl+H)">
-                  ${SMART_ICON_SEARCH}
-                  <span>Cari</span>
-                </button>
               </div>
-              <div class="ribbon-row">
-                <button class="ribbon-btn-icon-sq" id="smart-btn-undo" title="Urungkan Perubahan (Ctrl+Z)">
-                  ${ICON_UNDO}
-                </button>
-                <button class="ribbon-btn-icon-sq" id="smart-btn-redo" title="Ulangi Perubahan (Ctrl+Y)">
-                  ${ICON_REDO}
-                </button>
-                <button class="ribbon-btn-icon-sq" id="smart-btn-refresh" title="Reset / Kosongkan Kertas ke Lembar Baru">
-                  ${ICON_REFRESH}
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-pull-canvas1" title="Salin Isi Surat dari Lembar Kerja Lama ke Mode Word Pro">
-                  ${ICON_COPY_DOC}
-                  <span>Salin 1</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-import-docx" title="Impor Berkas .docx ke Kanvas Word Pro">
-                  ${ICON_DOC_UPLOAD}
-                  <span>Impor</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-export-pdf" title="Unduh langsung dokumen Word Pro menjadi berkas PDF">
-                  📑
-                  <span>Unduh PDF</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-to-mail-merge" title="Gunakan dokumen Word Pro ini sebagai template Mail Merge massal">
-                  📊
-                  <span>Merge</span>
-                </button>
-                <button class="ribbon-tile is-compact-row" id="smart-btn-simdik-picker" title="Cari &amp; isi otomatis data live Siswa / Guru dari database SIMDIK Sekolah">
-                  🎓
-                  <span>SIMDIK</span>
-                </button>
-              </div>
+              <div class="ribbon-label">Sisipkan</div>
             </div>
-            <button class="ribbon-tile is-hero ${copilotVisible ? 'active' : ''}" id="smart-btn-toggle-copilot" title="Tampilkan / Sembunyikan AI Copilot">
-              ${ICON_BOT_SPARK}
-              <span>Copilot AI</span>
-            </button>
           </div>
-          <div class="ribbon-label">Dokumen</div>
+
+          <!-- TAB 2: SISIPKAN (LENGKAP) -->
+          <div class="ws-ribbon-panel" data-ribbon-panel="insert">
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-table" title="Sisipkan Tabel Grid / SPPD / Data">${ICON_TABLE}<span>Tabel</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-2col" title="Sisipkan Tata Letak 2 Kolom Tanpa Garis">${ICON_COLUMNS}<span>2 Kolom</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-image" title="Sisipkan Gambar / Foto (atau Ctrl+V)">${ICON_IMAGE}<span>Gambar</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-callout" title="Sisipkan Kotak Catatan / Bentuk">${ICON_SHAPES}<span>Bentuk</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-link" title="Sisipkan Tautan Hyperlink">${ICON_LINK}<span>Tautan</span></button>
+              </div>
+              <div class="ribbon-label">Ilustrasi &amp; Tabel</div>
+            </div>
+
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-divider" title="Sisipkan Garis Pembatas Horizontal">${ICON_MINUS}<span>Garis</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-add-page" title="Sisipkan Pindah Halaman (Ctrl+Enter)">${ICON_PAGE_BREAK}<span>Page Break</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-header-footer" title="Atur Header, Footer &amp; Nomor Halaman">${ICON_HEADER_FOOTER}<span>Header/Footer</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-pagenum" title="Atur Penomoran Halaman Otomatis">${ICON_HASH}<span>No. Halaman</span></button>
+              </div>
+              <div class="ribbon-label">Halaman</div>
+            </div>
+
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" id="smart-btn-kop-gallery" title="Pilih / Kelola Kop Surat Resmi">${ICON_GALLERY}<span>Kop Surat</span></button>
+                <button type="button" class="ribbon-tile ${showKop ? 'active' : ''}" id="smart-btn-toggle-kop" title="Tampilkan / Sembunyikan Kop Surat">${showKop ? ICON_EYE : ICON_EYE_OFF}<span>Tampil Kop</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-insert-sig" title="Sisipkan Blok Tanda Tangan Resmi">${ICON_PENCIL_NOTE}<span>Blok TTD</span></button>
+                <button type="button" class="ribbon-tile hidden" id="smart-btn-toggle-qr-canvas" title="Tampilkan / Sembunyikan Barcode QR di Kanvas">${ICON_QR}<span data-qr-btn-label="1">QR Code</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-template-sppd" title="Terapkan Template Resmi 3 Halaman: Surat Tugas + SPPD + Keterangan">${ICON_TARGET}<span>ST + SPPD</span></button>
+              </div>
+              <div class="ribbon-label">Persuratan Dinas</div>
+            </div>
+          </div>
+
+          <!-- TAB 3: TATA LETAK (PAGE LAYOUT) -->
+          <div class="ws-ribbon-panel" data-ribbon-panel="layout">
+            <div class="ribbon-group">
+              <div class="ribbon-rows-wrapper">
+                <div class="ribbon-row">
+                  <select class="ribbon-select" id="smart-paper-select" title="Ukuran Kertas" aria-label="Ukuran Kertas">
+                    <option value="a4" ${paperSize === 'a4' ? 'selected' : ''}>A4 (21 x 29,7 cm)</option>
+                    <option value="f4" ${paperSize === 'f4' ? 'selected' : ''}>F4 / Folio (21,5 x 33 cm)</option>
+                    <option value="letter" ${paperSize === 'letter' ? 'selected' : ''}>Letter</option>
+                    <option value="legal" ${paperSize === 'legal' ? 'selected' : ''}>Legal</option>
+                  </select>
+                  <div class="ribbon-select-icon-wrap" title="Orientasi Kertas">
+                    ${ICON_PORTRAIT}
+                    <select class="ribbon-select" id="smart-orientation-select" aria-label="Orientasi Kertas">
+                      <option value="portrait" ${orientation === 'portrait' ? 'selected' : ''}>Potret</option>
+                      <option value="landscape" ${orientation === 'landscape' ? 'selected' : ''}>Lanskap</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="ribbon-row">
+                  <div class="smart-popover-wrap">
+                    <button type="button" class="ribbon-btn-compact" id="smart-btn-margin-menu" title="Pilih Preset Margin Kertas">
+                      ${ICON_RULER} <span>Margin</span>
+                    </button>
+                    <div class="smart-popover-menu hidden" id="smart-margin-popover">
+                      <button class="smart-popover-item" data-margin="2,2,2,2.5">Standar Dinas <span>2 / 2,5 cm</span></button>
+                      <button class="smart-popover-item" data-margin="2.54,2.54,2.54,2.54">Normal Word <span>2,54 cm</span></button>
+                      <button class="smart-popover-item" data-margin="1.27,1.27,1.27,1.27">Sempit (Narrow) <span>1,27 cm</span></button>
+                      <button class="smart-popover-item" data-margin="3,3,3,3">Lebar (Wide) <span>3,0 cm</span></button>
+                    </div>
+                  </div>
+                  <button type="button" class="ribbon-btn-compact" id="smart-btn-format-modal" title="Pengaturan Lengkap Kertas, Margin, Tipografi &amp; Nomor Halaman">
+                    ${ICON_SETTINGS} <span>Page Setup</span>
+                  </button>
+                </div>
+              </div>
+              <div class="ribbon-label">Penataan Halaman</div>
+            </div>
+
+            <div class="ribbon-group">
+              <div class="ribbon-rows-wrapper">
+                <div class="ribbon-row">
+                  <span style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#475569;">${ICON_PALETTE} Latar Pratinjau:</span>
+                  <select class="ribbon-select" id="smart-page-bg-select" title="Warna latar pratinjau layar (hasil cetak tetap putih bersih)">
+                    <option value="#FFFFFF">Putih Bersih</option>
+                    <option value="#FFFDF7">Krem Nyaman Baca</option>
+                    <option value="#F8FAFC">Abu Sangat Lembut</option>
+                  </select>
+                </div>
+              </div>
+              <div class="ribbon-label">Latar Halaman</div>
+            </div>
+          </div>
+
+          <!-- TAB 4: DOKUMEN (SIMPAN | EKSPOR | INTEGRASI) -->
+          <div class="ws-ribbon-panel" data-ribbon-panel="document">
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile is-primary-tile" id="smart-btn-save-vault" title="Simpan perubahan ke Gudang Surat (Ctrl+S)">${ICON_SAVE}<span>Simpan</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-save-as-vault" title="Save As dokumen baru di Gudang Surat (Ctrl+Shift+S)">${ICON_COPY_DOC}<span>Save As</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-version-history" title="Riwayat Versi Dokumen">${ICON_HISTORY}<span>Riwayat</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-find-replace" title="Cari &amp; Ganti Teks (Ctrl+F / Ctrl+H)">${ICON_SEARCH}<span>Cari</span></button>
+                <div class="ribbon-rows-wrapper">
+                  <div class="ribbon-row">
+                    <button type="button" class="ribbon-btn-icon-sq" id="smart-btn-undo" title="Urungkan (Ctrl+Z)" aria-label="Urungkan">${ICON_UNDO}</button>
+                    <button type="button" class="ribbon-btn-icon-sq" id="smart-btn-redo" title="Ulangi (Ctrl+Y)" aria-label="Ulangi">${ICON_REDO}</button>
+                    <button type="button" class="ribbon-btn-icon-sq" id="smart-btn-refresh" title="Reset Kertas ke Lembar Baru" aria-label="Reset Kertas">${ICON_REFRESH}</button>
+                  </div>
+                  <div class="ribbon-row">
+                    <button type="button" class="ribbon-btn-compact" id="smart-btn-pull-canvas1" title="Salin Isi Surat dari Lembar Kerja ke Word Pro">${ICON_COPY_DOC}<span>Dari Lembar Kerja</span></button>
+                  </div>
+                </div>
+              </div>
+              <div class="ribbon-label">Berkas &amp; Riwayat</div>
+            </div>
+
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" id="smart-btn-import-docx" title="Impor Berkas Word (.docx)">${ICON_DOC_UPLOAD}<span>Impor</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-export-docx" title="Ekspor / Unduh Berkas Word (.docx)">${ICON_DOWNLOAD}<span>DOCX</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-export-pdf" title="Ekspor / Unduh Berkas PDF">${ICON_PDF}<span>PDF</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-print-doc" title="Cetak Dokumen (Ctrl+P)">${ICON_PRINTER}<span>Cetak</span></button>
+              </div>
+              <div class="ribbon-label">Impor &amp; Ekspor</div>
+            </div>
+
+            <div class="ribbon-group">
+              <div class="ribbon-hybrid-row">
+                <button type="button" class="ribbon-tile" id="smart-btn-to-mail-merge" title="Gunakan dokumen ini sebagai template Mail Merge massal">${ICON_SPREADSHEET}<span>Mail Merge</span></button>
+                <button type="button" class="ribbon-tile" id="smart-btn-simdik-picker" title="Cari &amp; isi otomatis data live Siswa / Guru dari database SIMDIK">${ICON_GRADUATION}<span>SIMDIK</span></button>
+              </div>
+              <div class="ribbon-label">Integrasi</div>
+            </div>
+          </div>
+
+          <input type="file" id="smart-docx-upload-input" accept=".docx" style="display:none" />
+          <input type="file" id="smart-kop-upload-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none" />
+          <input type="file" id="smart-body-img-input" accept="image/*" multiple style="display:none" />
         </div>
-        <input type="file" id="smart-docx-upload-input" accept=".docx" style="display:none" />
-        <input type="file" id="smart-kop-upload-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none" />
-        <input type="file" id="smart-body-img-input" accept="image/*" multiple style="display:none" />
       </div>
 
       <!-- CONTEXT BAR ALAT TABEL WORD (MUNCUL OTOMATIS SAAT KURSOR DI DALAM TABEL) -->
@@ -2365,10 +2470,10 @@ export function renderSmartWordCanvas(container) {
           <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" data-tbl-act="col-del" title="Hapus kolom aktif">− Kolom</button>
         </div>
         <div class="smart-tbl-group">
-          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-sel" id="sm-btn-merge-sel" title="Gabung sel yang dipilih dengan Shift+Klik">⧉ Gabung Seleksi</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-right" title="Gabung sel ini dengan sel sebelah kanan (Colspan)">⧉ →</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-down" title="Gabung sel ini dengan sel di bawahnya (Rowspan)">⧉ ↓</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="unmerge" title="Pisah kembali sel yang digabung (Unmerge)">⊟ Pisah Sel</button>
+          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-sel" id="sm-btn-merge-sel" title="Gabung sel yang dipilih dengan Shift+Klik">Gabung Seleksi</button>
+          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-right" title="Gabung ke kanan (Colspan)">Gabung →</button>
+          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-down" title="Gabung ke bawah (Rowspan)">Gabung ↓</button>
+          <button type="button" class="smart-tbl-btn" data-tbl-act="unmerge" title="Pisah sel (Unmerge)">Pisah Sel</button>
         </div>
         <div class="smart-tbl-group">
           <select id="sm-ctx-border" class="ribbon-select ribbon-select-xs" title="Model Garis Tabel">
@@ -2376,66 +2481,66 @@ export function renderSmartWordCanvas(container) {
             <option value="sppd">Garis SPPD (Tanpa Samping)</option>
             <option value="none">Tanpa Garis (2-Kolom)</option>
           </select>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="toggle-header-bg" title="Ubah warna latar Header Abu-abu vs Putih Bersih">Header Abu/Putih</button>
-          <select id="sm-ctx-row-height" class="ribbon-select ribbon-select-xs" title="Tinggi Minimum Baris (untuk Area Tanda Tangan / Stempel)">
+          <button type="button" class="smart-tbl-btn" data-tbl-act="toggle-header-bg" title="Ubah warna latar Header">Header Abu/Putih</button>
+          <select id="sm-ctx-row-height" class="ribbon-select ribbon-select-xs" title="Tinggi Minimum Baris">
             <option value="0">Tinggi Otomatis</option>
-            <option value="2.5">Tinggi Stamp 2.5 cm</option>
-            <option value="4.5">Tinggi Stamp 4.5 cm</option>
-            <option value="5.5">Tinggi Stamp 5.5 cm</option>
+            <option value="2.5">Tinggi 2.5 cm</option>
+            <option value="4.5">Tinggi 4.5 cm</option>
+            <option value="5.5">Tinggi 5.5 cm</option>
           </select>
           <button type="button" class="smart-tbl-btn" data-tbl-act="align-left" title="Rata Kiri Sel">Kiri</button>
           <button type="button" class="smart-tbl-btn" data-tbl-act="align-center" title="Rata Tengah Sel">Tengah</button>
           <button type="button" class="smart-tbl-btn" data-tbl-act="align-right" title="Rata Kanan Sel">Kanan</button>
           <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" data-tbl-act="del-table" title="Hapus seluruh tabel">Hapus Tabel</button>
         </div>
-        <span class="smart-tbl-hint">Tip: Shift+Klik beberapa sel lalu Gabung Seleksi, atau Tab di sel akhir untuk tambah baris.</span>
       </div>
 
-      <!-- STAGE UTAMA: KANVAS KERTAS MULTI-HALAMAN (KIRI) + SIDEBAR COPILOT (KANAN) -->
+      <!-- 2. STAGE UTAMA 3-PANEL: NAVIGASI (KIRI) | KANVAS KERTAS (TENGAH) | AI COPILOT (KANAN) -->
       <div class="word-main-stage">
+        <!-- Reopen Rail saat Navigasi Kiri ditutup -->
+        <div class="ws-nav-reopen-rail ${navVisible ? 'hidden' : ''} no-print" id="smart-nav-reopen-rail">
+          <button type="button" class="ws-icon-btn-sm" id="smart-nav-reopen-btn" title="Buka Panel Navigasi Dokumen" aria-label="Buka Navigasi">
+            ${ICON_PANEL_LEFT}
+          </button>
+        </div>
+
+        <!-- Document Navigation Panel (Kiri, Resizable & Collapsible) -->
+        <aside class="ws-nav-panel ${navVisible ? '' : 'hidden'} no-print" id="smart-nav-panel" style="width:${panelPrefs.navWidth}px; flex-basis:${panelPrefs.navWidth}px;" aria-label="Navigasi Dokumen">
+          <div class="ws-nav-header">
+            <span class="ws-nav-title">${uiIcon('grid', 15)}<span>Navigasi</span></span>
+            <button type="button" class="ws-icon-btn-sm" id="smart-nav-close" title="Sembunyikan Panel Navigasi" aria-label="Tutup Navigasi">
+              ${uiIcon('x', 14)}
+            </button>
+          </div>
+          <div class="ws-nav-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected="true" class="ws-nav-tab is-active" data-nav-tab="pages">${ICON_DOC}<span>Halaman</span></button>
+            <button type="button" role="tab" aria-selected="false" class="ws-nav-tab" data-nav-tab="outline">${uiIcon('list', 14)}<span>Struktur</span></button>
+          </div>
+          <div class="ws-nav-search-wrap">
+            <div class="ws-nav-search-box">
+              ${ICON_SEARCH}
+              <input type="search" id="smart-nav-search-input" class="ws-nav-search-input" placeholder="Cari isi dokumen..." aria-label="Cari di dokumen">
+            </div>
+          </div>
+          <div class="ws-nav-body" id="smart-nav-body"></div>
+          <div class="ws-nav-footer">
+            <button type="button" class="ws-nav-foot-btn" id="smart-nav-add-page" title="Tambah Halaman Baru (Ctrl+Enter)" aria-label="Tambah Halaman">${ICON_PLUS}</button>
+            <button type="button" class="ws-nav-foot-btn" id="smart-nav-dup-page" title="Duplikat Halaman Aktif" aria-label="Duplikat Halaman">${ICON_COPY_DOC}</button>
+            <button type="button" class="ws-nav-foot-btn is-danger" id="smart-nav-del-page" title="Hapus Halaman Aktif" aria-label="Hapus Halaman">${ICON_TRASH}</button>
+          </div>
+        </aside>
+        <div class="ws-resize-handle ${navVisible ? '' : 'hidden'} no-print" id="smart-nav-resizer" title="Seret untuk mengubah lebar panel Navigasi"></div>
+
+        <!-- Kanvas Tengah (Independent Scroll) -->
         <div class="word-main-left">
           <div class="word-desk" id="smart-word-desk">
-            <div class="word-sheet-wrapper" style="width:100%; display:flex; flex-direction:column; align-items:center;">
-
-              <!-- BAR EDIT AI CEPAT -->
-              <div class="quick-ai-edit-bar no-print" style="max-width: 920px; width: 100%; margin-bottom: 14px;">
-                <div class="quick-ai-edit-main">
-                  <div class="quick-ai-badge">
-                    ${ICON_SPARKLE}
-                    <span>AI Edit Word Pro</span>
-                  </div>
-                  <input
-                    type="text"
-                    id="smart-quick-ai-input"
-                    class="quick-ai-input"
-                    placeholder="Ketik instruksi edit cepat (mis: tambah halaman lampiran jadwal kegiatan 2 hari, rapikan ejaan PUEBI)..."
-                  />
-                  <button class="quick-ai-btn" id="smart-btn-quick-ai-apply">
-                    ${ICON_SPARKLE} <span>Terapkan Edit</span>
-                  </button>
-                  <div class="doc-unit-switch-group" role="group" title="Pilih Sekolah / Kop / Kepala Sekolah untuk surat ini">
-                    <button type="button" class="doc-unit-switch-btn ${((smartDoc?.targetUnitId || school?.unitId) === 'smp') ? '' : 'is-active'}" data-smart-switch-unit="smk">SMK</button>
-                    <button type="button" class="doc-unit-switch-btn ${((smartDoc?.targetUnitId || school?.unitId) === 'smp') ? 'is-active' : ''}" data-smart-switch-unit="smp">SMP</button>
-                  </div>
-                  <button class="quick-ai-outgoing-btn" id="smart-btn-record-outgoing" title="Sahkan QR &amp; catat ke Buku Surat Keluar resmi">
-                    ${ICON_SEND_OUT} <span>Sahkan / Catat Keluar</span>
-                  </button>
-                </div>
-                <div class="quick-ai-chips-row">
-                  <span style="font-size: 11px; color: #475569; font-weight: 600;">Contoh Instruksi:</span>
-                  <button class="quick-ai-chip" data-prompt="Tambahkan rincian Hari/Tanggal, Pukul, Tempat, dan Acara pada isi surat">+ Tambah Jadwal &amp; Tempat</button>
-                  <button class="quick-ai-chip" data-prompt="Perbaiki ejaan PUEBI dan tingkatkan kalimat agar lebih resmi kedinasan">+ Perbaiki Kata &amp; PUEBI</button>
-                  <button class="quick-ai-chip" data-prompt="Ubah tujuan surat Kepada Yth menjadi Kepala Dinas Pendidikan Kabupaten Garut">+ Ubah Kepada Yth</button>
-                  <button class="quick-ai-chip" data-prompt="Tambahkan bagian Lampiran daftar peserta rapat pada halaman baru">+ Tambah Halaman Lampiran</button>
-                </div>
-                <div id="smart-quick-ai-status" class="quick-ai-status hidden"></div>
-              </div>
+            <div class="ws-canvas-ruler-stage">
 
               <!-- BANNER FEEDBACK REVISI KEPALA SEKOLAH (AKTIF BILA DIBUKA DARI ANTREAN ACC DITOLAK) -->
-              <div id="smart-kepsek-revision-banner" class="smart-kepsek-rev-banner hidden no-print" style="max-width: 920px; width: 100%; margin-bottom: 12px;"></div>
+              <div id="smart-kepsek-revision-banner" class="smart-kepsek-rev-banner hidden no-print" style="max-width: 820px; width: 100%; margin-bottom: 10px;"></div>
 
               <!-- BAR CARI & GANTI CEPAT (CTRL+F / CTRL+H) -->
-              <div id="smart-find-replace-bar" class="smart-find-replace-bar hidden no-print" style="max-width: 920px; width: 100%; margin-bottom: 12px;">
+              <div id="smart-find-replace-bar" class="smart-find-replace-bar hidden no-print" style="max-width: 820px; width: 100%; margin-bottom: 10px;">
                 <div class="smart-fr-row">
                   <div class="smart-fr-inputs">
                     <input type="text" id="smart-find-input" class="smart-fr-input" placeholder="Cari kata / tanggal / nama..." autocomplete="off" />
@@ -2451,63 +2556,86 @@ export function renderSmartWordCanvas(container) {
                     <button type="button" class="smart-tbl-btn" id="smart-find-next" title="Hasil Berikutnya (Enter)">▼</button>
                     <button type="button" class="smart-tbl-btn" id="smart-replace-one" title="Ganti yang sedang disorot">Ganti</button>
                     <button type="button" class="smart-tbl-btn smart-tbl-btn-primary" id="smart-replace-all" title="Ganti semua kecocokan di semua halaman">Ganti Semua</button>
-                    <button type="button" class="smart-tbl-btn" id="smart-find-close" title="Tutup Cari & Ganti (Esc)">✕</button>
+                    <button type="button" class="smart-tbl-btn" id="smart-find-close" title="Tutup Cari &amp; Ganti (Esc)">✕</button>
                   </div>
                 </div>
               </div>
 
               <!-- PANEL COMPARE / URUNGKAN REVISI AI TERAKHIR -->
-              <div id="smart-ai-compare-bar" class="smart-ai-compare-bar hidden no-print" style="max-width: 920px; width: 100%; margin-bottom: 12px;">
+              <div id="smart-ai-compare-bar" class="smart-ai-compare-bar hidden no-print" style="max-width: 820px; width: 100%; margin-bottom: 10px;">
                 <div class="smart-cmp-info">
-                  <span id="smart-cmp-summary">✨ Revisi AI diterapkan (tata letak &amp; tabel aman).</span>
+                  <span id="smart-cmp-summary">Revisi AI diterapkan (tata letak &amp; tabel aman).</span>
                 </div>
                 <div class="smart-cmp-actions">
-                  <button type="button" class="smart-tbl-btn smart-tbl-btn-primary" id="smart-btn-open-compare">👁️ Bandingkan Perubahan</button>
-                  <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" id="smart-btn-rollback-ai">↶ Urungkan Revisi AI</button>
-                  <button type="button" class="smart-tbl-btn" id="smart-btn-dismiss-compare" title="Tutup bar perbandingan">✓</button>
+                  <button type="button" class="smart-tbl-btn smart-tbl-btn-primary" id="smart-btn-open-compare">Bandingkan Perubahan</button>
+                  <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" id="smart-btn-rollback-ai">Urungkan Revisi AI</button>
+                  <button type="button" class="smart-tbl-btn" id="smart-btn-dismiss-compare" title="Tutup bar perbandingan">Tutup</button>
                 </div>
               </div>
 
-              <!-- PENGARIS HORIZONTAL (RULER CM ASLI MS WORD) -->
-              <div class="word-cm-ruler-wrap no-print" id="smart-word-ruler-wrap">
-                <div class="word-cm-ruler" id="smart-word-ruler" title="Penggaris horizontal dokumen (cm) &amp; batas margin kiri-kanan"></div>
+              <!-- PENGGARIS HORIZONTAL CM -->
+              <div class="ws-hruler-row no-print">
+                <div class="word-cm-ruler-wrap" id="smart-word-ruler-wrap">
+                  <div class="word-cm-ruler" id="smart-word-ruler" title="Penggaris horizontal dokumen (cm) &amp; batas margin kiri-kanan"></div>
+                </div>
               </div>
 
-              <!-- TUMPUKAN HALAMAN KERTAS MS WORD BEBAS & BERKELANJUTAN -->
-              <div class="smart-pages-stack" id="smart-pages-stack" style="${marginStyles} transform: scale(${currentZoom});"></div>
+              <!-- PENGGARIS VERTIKAL CM + TUMPUKAN HALAMAN KERTAS -->
+              <div class="ws-paper-with-vruler">
+                <div class="ws-vruler-col no-print">
+                  <div class="word-cm-vruler" id="smart-word-vruler" title="Penggaris vertikal dokumen (cm) &amp; margin atas-bawah"></div>
+                </div>
+                <div class="ws-paper-zoom-box" id="smart-paper-zoom-box">
+                  <div class="smart-pages-stack" id="smart-pages-stack" style="${marginStyles} transform: scale(${currentZoom});"></div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- SIDEBAR AI COPILOT KANAN (PERCAKAPAN GAYA CHATGPT TERPADU DENGAN AI ASISTEN) -->
-        <aside class="copilot-drawer ${copilotVisible ? '' : 'hidden'} no-print" id="smart-copilot-drawer"></aside>
+        <!-- Resize Handle & Panel AI Copilot Kanan -->
+        <div class="ws-resize-handle ${copilotVisible ? '' : 'hidden'} no-print" id="smart-copilot-resizer" title="Seret untuk mengubah lebar panel AI Copilot"></div>
+        <aside class="copilot-drawer ${copilotVisible ? '' : 'hidden'} no-print" id="smart-copilot-drawer" style="width:${panelPrefs.copilotWidth}px; flex-basis:${panelPrefs.copilotWidth}px;"></aside>
       </div>
 
-      <!-- STATUS BAR BAWAH -->
+      <!-- 3. BOTTOM STATUS BAR COMPACT (28px) -->
       <div class="word-status-bar no-print">
         <div class="status-left">
-          <span class="status-item" id="smart-status-pages">${ICON_PAGE_ADD} Halaman 1 dari 1</span>
+          <button type="button" class="status-item" id="smart-status-pages" title="Klik untuk membuka/tutup Panel Navigasi Halaman">Halaman 1 dari 1</button>
           <span class="status-sep">|</span>
-          <span class="status-item status-word-count" id="smart-status-words">0 kata</span>
+          <span class="status-item status-word-count" id="smart-status-words">Kata: 0 | Karakter: 0</span>
           <span class="status-sep">|</span>
-          <span class="status-item">${ICON_GLOBE} Bahasa Indonesia (PUEBI) &bull; Mode Bebas MS Word</span>
+          <span class="status-item">${ICON_GLOBE} <span>Bahasa: Indonesia</span></span>
           <span class="status-sep">|</span>
-          <span class="status-item status-vault-pill" id="smart-status-vault-badge">📄 Draf Baru</span>
+          <button type="button" class="status-item status-spell-ok" id="smart-btn-spellcheck" title="Klik untuk aktifkan/matikan pemeriksa ejaan browser">
+            ${uiIcon('checkCircle', 13)} <span id="smart-spellcheck-label">Pemeriksa Ejaan: Aktif</span>
+          </button>
           <span class="status-sep">|</span>
-          <span class="status-item" id="smart-status-save-state" title="Status penyimpanan otomatis lokal & sinkronisasi Gudang Surat">✓ Draf lokal siap</span>
+          <span class="status-item status-vault-pill" id="smart-status-vault-badge">Draf Baru</span>
           <span class="status-sep">|</span>
-          <button type="button" id="smart-btn-paste-mode-pill" class="status-item status-paste-pill" title="Klik untuk ganti mode tempel (Bersih Otomatis vs Tempel Teks Polos). Tekan Ctrl+Shift+V kapan saja untuk tempel polos.">🧹 Paste Bersih: Aktif</button>
+          <span class="status-item" id="smart-status-save-state" title="Status penyimpanan otomatis lokal &amp; Gudang Surat">Tersimpan</span>
+          <span class="status-sep">|</span>
+          <button type="button" id="smart-btn-paste-mode-pill" class="status-item status-paste-pill" title="Ganti mode tempel (Paste Bersih vs Teks Polos)">Paste Bersih</button>
         </div>
         <div class="status-right">
-          <div class="zoom-slider-wrap">
-            <button class="zoom-btn" id="smart-zoom-out" title="Perkecil Tampilan">-</button>
-            <input type="range" id="smart-zoom-slider" min="50" max="150" value="${initialZoomPct}" step="5" />
-            <button class="zoom-btn" id="smart-zoom-in" title="Perbesar Tampilan">+</button>
+          <div class="ws-view-modes" role="group" aria-label="Mode Tampilan Dokumen">
+            <button type="button" class="ws-status-icon-btn is-active" id="smart-view-print" title="Tata Letak Cetak (Default)" aria-label="Tata Letak Cetak">${ICON_DOC}</button>
+            <button type="button" class="ws-status-icon-btn" id="smart-btn-focus-mode" title="Mode Fokus (Sembunyikan panel &amp; ribbon)" aria-label="Mode Fokus">${ICON_FOCUS}</button>
+            <button type="button" class="ws-status-icon-btn" id="smart-zoom-fit" title="Sesuaikan Lebar Layar (Fit to Width)" aria-label="Fit to Width">${ICON_FIT_WIDTH}</button>
+            <button type="button" class="ws-status-icon-btn" id="smart-zoom-fit-page" title="Sesuaikan Satu Halaman Penuh (Fit to Page)" aria-label="Fit to Page">${ICON_FIT_PAGE}</button>
           </div>
-          <span class="status-zoom-pill" id="smart-zoom-label">${initialZoomPct}%</span>
-          <button class="status-fit-btn" id="smart-zoom-fit" title="Sesuaikan Lebar Layar">${ICON_MAXIMIZE}</button>
+          <div class="zoom-slider-wrap">
+            <button type="button" class="zoom-btn" id="smart-zoom-out" title="Perkecil Tampilan" aria-label="Perkecil">−</button>
+            <input type="range" id="smart-zoom-slider" min="50" max="150" value="${initialZoomPct}" step="5" aria-label="Skala Zoom Dokumen" />
+            <button type="button" class="zoom-btn" id="smart-zoom-in" title="Perbesar Tampilan" aria-label="Perbesar">+</button>
+          </div>
+          <button type="button" class="status-zoom-pill" id="smart-zoom-label" title="Klik untuk reset zoom ke 100%">${initialZoomPct}%</button>
+          <button type="button" class="ws-status-icon-btn" id="smart-btn-fullscreen" title="Mode Layar Penuh (F11)" aria-label="Layar Penuh">${ICON_MAXIMIZE}</button>
         </div>
       </div>
+
+      <!-- CONTEXT MENU KLIK KANAN TABEL & GAMBAR -->
+      <div id="smart-ctx-menu" class="ws-context-menu hidden no-print" role="menu"></div>
 
       <!-- MODAL AREA (SMART-SCOPED) -->
       <div id="smart-modal-root"></div>
@@ -2539,26 +2667,30 @@ export function renderSmartWordCanvas(container) {
       hasUnsavedVaultChanges = false;
     }
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const docTitle = activeEntry?.name || smartDoc?.meta?.title || 'Dokumen Word Pro';
     if (activeEntry) {
       const verCount = Array.isArray(activeEntry.versionHistory) ? activeEntry.versionHistory.length : 1;
       if (hasUnsavedVaultChanges) {
-        statusSaveStateEl.innerHTML = `<span class="save-dot is-pending"></span> Belum simpan Gudang (Ctrl+S)${lastLocalSavedTime ? ` · Lokal ${lastLocalSavedTime}` : ''}`;
+        statusSaveStateEl.innerHTML = `<span class="save-dot is-pending"></span> Belum simpan Gudang${lastLocalSavedTime ? ` (${lastLocalSavedTime})` : ''}`;
+        dispatchHeaderDocMeta({ title: docTitle, saveStatus: 'Belum disimpan ke Gudang', saveState: 'unsaved', editorKind: 'smart-canvas' });
       } else {
-        statusSaveStateEl.innerHTML = `<span class="save-dot is-synced"></span> Tersinkron Gudang · ${verCount} versi (${lastLocalSavedTime || nowTime})`;
+        statusSaveStateEl.innerHTML = `<span class="save-dot is-synced"></span> Tersimpan · v${verCount}`;
+        dispatchHeaderDocMeta({ title: docTitle, saveStatus: 'Tersimpan otomatis', saveState: 'saved', editorKind: 'smart-canvas' });
       }
     } else {
-      statusSaveStateEl.innerHTML = `<span class="save-dot is-local"></span> Draf lokal tersimpan${lastLocalSavedTime ? ` · ${lastLocalSavedTime}` : ''}`;
+      statusSaveStateEl.innerHTML = `<span class="save-dot is-local"></span> Draf lokal${lastLocalSavedTime ? ` (${lastLocalSavedTime})` : ''}`;
+      dispatchHeaderDocMeta({ title: docTitle, saveStatus: 'Tersimpan otomatis', saveState: 'saved', editorKind: 'smart-canvas' });
     }
   }
 
   pasteModePillEl?.addEventListener('click', () => {
     pastePlainTextMode = !pastePlainTextMode;
-    pasteModePillEl.textContent = pastePlainTextMode ? '📋 Paste Polos: Aktif' : '🧹 Paste Bersih: Aktif';
+    pasteModePillEl.textContent = pastePlainTextMode ? 'Paste Polos' : 'Paste Bersih';
     pasteModePillEl.classList.toggle('is-plain', pastePlainTextMode);
     showToast(
       pastePlainTextMode
-        ? 'Mode Paste Polos aktif: semua teks yang ditempel otomatis bebas format/gaya sumber.'
-        : 'Mode Paste Bersih aktif: tebal/miring/tabel tetap terjaga, gaya liar sumber dibersihkan.',
+        ? 'Mode Paste Polos aktif: teks ditempel tanpa gaya sumber.'
+        : 'Mode Paste Bersih aktif: tebal/miring/tabel terjaga, gaya liar dibersihkan.',
       'info'
     );
   });
@@ -2660,38 +2792,120 @@ export function renderSmartWordCanvas(container) {
 
   function renderSmartRuler() {
     const rulerEl = container.querySelector('#smart-word-ruler');
-    if (!rulerEl) return;
-    const opts = store.getLetterOptions();
-    const pSize = String(opts.paperSize || 'a4').toLowerCase();
-    const orient = String(opts.orientation || 'portrait').toLowerCase();
-    let totalWcm = 21.0;
-    let totalHcm = 29.7;
-    if (pSize === 'f4') { totalWcm = 21.5; totalHcm = 33.0; }
-    else if (pSize === 'letter') { totalWcm = 21.59; totalHcm = 27.94; }
-    else if (pSize === 'legal') { totalWcm = 21.59; totalHcm = 35.56; }
-    const pageWcm = orient === 'landscape' ? totalHcm : totalWcm;
-    const leftM = Number(opts.margins?.left ?? 2.5);
-    const rightM = Number(opts.margins?.right ?? 2.0);
-    const zoomPxPerCm = 37.795 * currentZoom;
-    rulerEl.style.width = `${Math.round(pageWcm * zoomPxPerCm)}px`;
+    const vRulerEl = container.querySelector('#smart-word-vruler');
+    const curOpts = store.getLetterOptions();
+    renderHorizontalCmRuler(rulerEl, {
+      paperSize: curOpts.paperSize || 'a4',
+      orientation: curOpts.orientation || 'portrait',
+      margins: curOpts.margins || { left: 2.5, right: 2.0 },
+      zoom: currentZoom
+    });
+    renderVerticalCmRuler(vRulerEl, {
+      paperSize: curOpts.paperSize || 'a4',
+      orientation: curOpts.orientation || 'portrait',
+      margins: curOpts.margins || { top: 2.0, bottom: 2.0 },
+      zoom: currentZoom
+    });
+    syncZoomedPaperBox({
+      zoomBoxEl: container.querySelector('#smart-paper-zoom-box'),
+      stackEl: pagesStack,
+      paperSize: curOpts.paperSize || 'a4',
+      orientation: curOpts.orientation || 'portrait',
+      zoom: currentZoom
+    });
+  }
 
-    const ticks = [];
-    const totalHalfSteps = Math.floor(pageWcm * 2);
-    for (let s = 0; s <= totalHalfSteps; s++) {
-      const cm = s / 2;
-      const pct = (cm / pageWcm) * 100;
-      const isMajor = s % 2 === 0;
-      ticks.push(`<span class="wcr-tick ${isMajor ? 'is-major' : ''}" style="left:${pct.toFixed(2)}%;">${isMajor && cm > 0 && cm < pageWcm ? `<i>${cm}</i>` : ''}</span>`);
+  let navRenderTimer = null;
+  function scheduleRenderSmartNavPanel() {
+    clearTimeout(navRenderTimer);
+    navRenderTimer = setTimeout(renderSmartNavPanel, 90);
+  }
+
+  function renderSmartNavPanel() {
+    const navBodyEl = container.querySelector('#smart-nav-body');
+    if (!navBodyEl) return;
+    const wrappers = [...pagesStack.querySelectorAll('.smart-page-wrapper')];
+    const query = navSearchQuery.trim().toLowerCase();
+
+    if (activeNavTab === 'pages') {
+      const curShowKop = store.getLetterOptions().showKop !== false;
+      const curSchool = smartDoc?.schoolProfile || store.getSchoolProfile();
+      const thumbKopUrl = curSchool?.kopImage || DEFAULT_KOP_DATA_URL;
+      const filteredWrappers = wrappers.map((w, idx) => {
+        const ed = w.querySelector('.smart-editable-page');
+        const txt = (ed?.innerText || ed?.textContent || '').replace(/\s+/g, ' ').trim();
+        return { w, idx, txt };
+      }).filter(item => !query || item.txt.toLowerCase().includes(query) || String(item.idx + 1).includes(query));
+
+      if (filteredWrappers.length === 0) {
+        navBodyEl.innerHTML = `<div class="ws-outline-empty">Tidak ada halaman yang cocok dengan "${escapeHtmlText(navSearchQuery)}".</div>`;
+        return;
+      }
+
+      navBodyEl.innerHTML = `
+        <div class="ws-thumb-list">
+          ${filteredWrappers.map(({ idx, txt }) => `
+            <button type="button" class="ws-page-thumb-btn ${idx === activePageIndex ? 'is-active' : ''}" data-jump-page="${idx}" title="Buka Halaman ${idx + 1}">
+              <div class="ws-page-thumb-card">
+                ${idx === 0 && curShowKop ? `
+                  <div class="ws-thumb-kop-bar">
+                    <img src="${thumbKopUrl}" alt="" class="ws-thumb-kop-logo" />
+                    <div class="ws-thumb-kop-lines"><span></span><span></span></div>
+                  </div>
+                ` : ''}
+                ${txt
+                  ? `<div class="ws-thumb-snippet">${escapeHtmlText(txt.slice(0, 260))}</div>`
+                  : `<div class="ws-thumb-skeleton"><span style="width:72%"></span><span style="width:94%"></span><span style="width:86%"></span><span style="width:60%"></span></div>`}
+              </div>
+              <span class="ws-page-thumb-num">${idx + 1}</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+
+      navBodyEl.querySelectorAll('[data-jump-page]').forEach(btn => {
+        btn.onclick = () => {
+          const idx = Number(btn.dataset.jumpPage || 0);
+          const targetWrapper = wrappers[idx];
+          if (targetWrapper) {
+            activePageIndex = idx;
+            targetWrapper.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            targetWrapper.querySelector('.smart-editable-page')?.focus({ preventScroll: true });
+            updateStatusCounters();
+          }
+        };
+      });
+    } else {
+      const outlineItems = extractDocumentOutline(pagesStack, { pageSelector: '.smart-editable-page' })
+        .filter(it => !query || it.text.toLowerCase().includes(query));
+
+      if (outlineItems.length === 0) {
+        navBodyEl.innerHTML = `<div class="ws-outline-empty">${query ? `Tidak ada bagian yang cocok dengan "${escapeHtmlText(navSearchQuery)}".` : 'Belum ada heading atau judul bagian terdeteksi. Gunakan Gaya Judul 1/2 di Ribbon.'}</div>`;
+        return;
+      }
+
+      navBodyEl.innerHTML = `
+        <div class="ws-outline-list">
+          ${outlineItems.map((it, idx) => `
+            <button type="button" class="ws-outline-item lvl-${it.level}" data-outline-idx="${idx}" title="${escapeHtmlText(it.text)}">
+              <span style="overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${escapeHtmlText(it.text)}</span>
+              <span class="ws-outline-pg">Hal ${it.pageIdx + 1}</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+
+      navBodyEl.querySelectorAll('[data-outline-idx]').forEach(btn => {
+        btn.onclick = () => {
+          const item = outlineItems[Number(btn.dataset.outlineIdx)];
+          if (item?.el && item.el.isConnected) {
+            activePageIndex = item.pageIdx;
+            item.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            updateStatusCounters();
+          }
+        };
+      });
     }
-    const leftPct = Math.min(45, (leftM / pageWcm) * 100);
-    const rightPct = Math.min(45, (rightM / pageWcm) * 100);
-    rulerEl.innerHTML = `
-      <div class="wcr-margin-shade is-left" style="width:${leftPct.toFixed(2)}%;" title="Margin Kiri: ${leftM} cm"></div>
-      <div class="wcr-margin-shade is-right" style="width:${rightPct.toFixed(2)}%;" title="Margin Kanan: ${rightM} cm"></div>
-      ${ticks.join('')}
-      <span class="wcr-marker is-left" style="left:${leftPct.toFixed(2)}%;" title="Batas Teks Kiri (${leftM} cm)">▼</span>
-      <span class="wcr-marker is-right" style="right:${rightPct.toFixed(2)}%;" title="Batas Teks Kanan (${rightM} cm)">▼</span>
-    `;
   }
 
   function updateStatusCounters() {
@@ -2707,10 +2921,10 @@ export function renderSmartWordCanvas(container) {
     const totalChars = plainCombined.replace(/\s+/g, '').length;
 
     if (statusPagesEl) {
-      statusPagesEl.innerHTML = `${ICON_PAGE_ADD} Halaman ${curIdx + 1} dari ${totalPages}`;
+      statusPagesEl.textContent = `Halaman ${curIdx + 1} dari ${totalPages}`;
     }
     if (statusWordsEl) {
-      statusWordsEl.textContent = `${totalWords} kata • ${totalChars} kar`;
+      statusWordsEl.textContent = `Kata: ${totalWords} | Karakter: ${totalChars}`;
     }
 
     // Sinkronkan pill di atas setiap kertas
@@ -2719,6 +2933,7 @@ export function renderSmartWordCanvas(container) {
       pill.textContent = `Halaman ${idx + 1} dari ${totalPages}`;
     });
     renderSmartRuler();
+    scheduleRenderSmartNavPanel();
   }
 
   function applyZoom({ fromUser = false } = {}) {
@@ -2782,7 +2997,7 @@ export function renderSmartWordCanvas(container) {
     const editable = document.createElement('div');
     editable.className = 'smart-editable-page';
     editable.contentEditable = 'true';
-    editable.spellcheck = false;
+    editable.spellcheck = spellcheckEnabled;
     editable.dataset.pageId = pageData.id || `spage-${Date.now()}-${pageIdx + 1}`;
     editable.dataset.pageIndex = String(pageIdx);
     editable.dataset.manualBreak = pageData.isManualBreak ? 'true' : 'false';
@@ -4540,18 +4755,270 @@ export function renderSmartWordCanvas(container) {
     }
   });
 
-  // Toggle Copilot Drawer
+  // =========================================================================
+  // ENTERPRISE SHELL: RIBBON TABS, COLLAPSE, NAV PANEL, RESIZERS, VIEW MODES
+  // =========================================================================
+  const workspaceRootEl = container.querySelector('#smart-workspace-root');
+  const ribbonShellEl = container.querySelector('#smart-ribbon-shell');
+  const collapseRibbonBtn = container.querySelector('#smart-btn-collapse-ribbon');
+  const navPanelEl = container.querySelector('#smart-nav-panel');
+  const navResizerEl = container.querySelector('#smart-nav-resizer');
+  const navReopenRailEl = container.querySelector('#smart-nav-reopen-rail');
+  const toggleNavBtn = container.querySelector('#smart-btn-toggle-nav');
   const copilotDrawer = container.querySelector('#smart-copilot-drawer');
+  const copilotResizerEl = container.querySelector('#smart-copilot-resizer');
   const toggleCopilotBtn = container.querySelector('#smart-btn-toggle-copilot');
+
+  // Contextual Ribbon Tab Switch
+  container.querySelectorAll('[data-ribbon-tab]').forEach(tabBtn => {
+    tabBtn.addEventListener('click', () => {
+      activeRibbonTab = tabBtn.dataset.ribbonTab || 'home';
+      container.querySelectorAll('[data-ribbon-tab]').forEach(b => {
+        const active = b.dataset.ribbonTab === activeRibbonTab;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      container.querySelectorAll('[data-ribbon-panel]').forEach(p => {
+        p.classList.toggle('is-active', p.dataset.ribbonPanel === activeRibbonTab);
+      });
+      if (ribbonCollapsed) {
+        ribbonCollapsed = false;
+        ribbonShellEl?.classList.remove('is-collapsed');
+        saveRibbonCollapsed(false);
+        if (collapseRibbonBtn) collapseRibbonBtn.innerHTML = ICON_CHEVRON_UP;
+      }
+    });
+  });
+
+  // Quick proxy insert buttons on Beranda tab
+  container.querySelectorAll('[data-proxy-click]').forEach(btn => {
+    btn.addEventListener('mousedown', e => e.preventDefault());
+    btn.addEventListener('click', () => {
+      const target = container.querySelector(btn.dataset.proxyClick);
+      target?.click();
+    });
+  });
+
+  // Collapse / Expand Ribbon
+  collapseRibbonBtn?.addEventListener('click', () => {
+    ribbonCollapsed = !ribbonCollapsed;
+    ribbonShellEl?.classList.toggle('is-collapsed', ribbonCollapsed);
+    saveRibbonCollapsed(ribbonCollapsed);
+    collapseRibbonBtn.innerHTML = ribbonCollapsed ? ICON_CHEVRON_DOWN : ICON_CHEVRON_UP;
+    collapseRibbonBtn.title = ribbonCollapsed ? 'Perluas Ribbon Toolbar' : 'Sembunyikan Ribbon Toolbar';
+  });
+
+  // Clipboard Paste button
+  container.querySelector('#smart-btn-paste')?.addEventListener('mousedown', e => e.preventDefault());
+  container.querySelector('#smart-btn-paste')?.addEventListener('click', async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        execSmartCommand('insertText', text);
+        return;
+      }
+    } catch {}
+    showToast('Gunakan Ctrl+V pada area dokumen untuk menempel isi clipboard.', 'info');
+  });
+
+  // Paragraph Borders toggle
+  container.querySelector('#smart-btn-para-borders')?.addEventListener('mousedown', e => e.preventDefault());
+  container.querySelector('#smart-btn-para-borders')?.addEventListener('click', () => {
+    const pEl = getActiveSmartParagraphEl();
+    if (!pEl) {
+      showToast('Klik dulu paragraf yang ingin diberi atau dihapus garis tepinya.', 'info');
+      return;
+    }
+    pushUndoSnapshot();
+    const hasBorder = Boolean(pEl.style.border && pEl.style.border !== 'none');
+    if (hasBorder) {
+      pEl.style.border = '';
+      pEl.style.padding = '';
+    } else {
+      pEl.style.border = '1px solid #334155';
+      pEl.style.padding = '6px 10px';
+    }
+    scheduleReflowPagination();
+    schedulePersistSmartDoc();
+  });
+
+  // Styles Gallery ("Gaya")
+  container.querySelectorAll('.ws-style-card').forEach(card => {
+    card.addEventListener('mousedown', e => e.preventDefault());
+    card.addEventListener('click', () => {
+      const tagVal = card.dataset.styleVal || 'p';
+      container.querySelectorAll('.ws-style-card').forEach(c => c.classList.toggle('is-active', c === card));
+      const hiddenSel = container.querySelector('#smart-block-style');
+      if (hiddenSel) hiddenSel.value = tagVal;
+      execSmartCommand('formatBlock', `<${tagVal}>`);
+      scheduleRenderSmartNavPanel();
+    });
+  });
+
+  // Insert Link
+  container.querySelector('#smart-btn-insert-link')?.addEventListener('mousedown', e => e.preventDefault());
+  container.querySelector('#smart-btn-insert-link')?.addEventListener('click', () => {
+    const url = prompt('Masukkan alamat tautan (URL), misalnya https://sekolah.sch.id:');
+    if (!url || !url.trim()) return;
+    const safeUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) {
+      execSmartCommand('createLink', safeUrl);
+    } else {
+      execSmartCommand('insertHTML', `<a href="${escapeHtmlText(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtmlText(safeUrl)}</a>`);
+    }
+  });
+
+  // Header/Footer & Page Number quick access
+  container.querySelector('#smart-btn-insert-header-footer')?.addEventListener('click', () => {
+    container.querySelector('#smart-btn-format-modal')?.click();
+  });
+  container.querySelector('#smart-btn-insert-pagenum')?.addEventListener('click', () => {
+    container.querySelector('#smart-btn-format-modal')?.click();
+  });
+
+  // Page Background tint (screen preview only; print stays pure white)
+  container.querySelector('#smart-page-bg-select')?.addEventListener('change', (e) => {
+    const color = e.target.value || '#FFFFFF';
+    pagesStack.querySelectorAll('.smart-paper-sheet').forEach(sh => {
+      sh.style.backgroundColor = color;
+    });
+  });
+
+  // Document tab Export DOCX & Print direct triggers
+  container.querySelector('#smart-btn-export-docx')?.addEventListener('click', () => {
+    triggerSmartCanvasDownloadWithChoice();
+  });
+  container.querySelector('#smart-btn-print-doc')?.addEventListener('click', () => {
+    triggerSmartCanvasPrintWithChoice();
+  });
+
+  // Left Document Navigation Panel show/hide & resize
+  function setNavVisible(show) {
+    navVisible = Boolean(show);
+    navPanelEl?.classList.toggle('hidden', !navVisible);
+    navResizerEl?.classList.toggle('hidden', !navVisible);
+    navReopenRailEl?.classList.toggle('hidden', navVisible);
+    toggleNavBtn?.classList.toggle('is-active', navVisible);
+    saveNavCollapsed(!navVisible);
+    if (navVisible) scheduleRenderSmartNavPanel();
+  }
+
+  toggleNavBtn?.addEventListener('click', () => setNavVisible(!navVisible));
+  container.querySelector('#smart-nav-close')?.addEventListener('click', () => setNavVisible(false));
+  container.querySelector('#smart-nav-reopen-btn')?.addEventListener('click', () => setNavVisible(true));
+  statusPagesEl?.addEventListener('click', () => setNavVisible(!navVisible));
+
+  container.querySelectorAll('[data-nav-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeNavTab = btn.dataset.navTab || 'pages';
+      container.querySelectorAll('[data-nav-tab]').forEach(b => {
+        const active = b.dataset.navTab === activeNavTab;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      renderSmartNavPanel();
+    });
+  });
+
+  let navSearchTimer = null;
+  container.querySelector('#smart-nav-search-input')?.addEventListener('input', (e) => {
+    navSearchQuery = e.target.value || '';
+    clearTimeout(navSearchTimer);
+    navSearchTimer = setTimeout(renderSmartNavPanel, 120);
+  });
+
+  // Nav Footer: Add, Duplicate, Delete Page
+  container.querySelector('#smart-nav-add-page')?.addEventListener('click', () => {
+    insertManualPageBreakAtSelection();
+    scheduleRenderSmartNavPanel();
+  });
+  container.querySelector('#smart-nav-dup-page')?.addEventListener('click', () => {
+    const live = collectLivePagesData();
+    if (live.length === 0) return;
+    const idx = Math.min(Math.max(activePageIndex, 0), live.length - 1);
+    pushUndoSnapshot();
+    const cloned = {
+      id: `spage-${Date.now()}-dup`,
+      html: live[idx].html || '<p><br></p>',
+      isManualBreak: true
+    };
+    live.splice(idx + 1, 0, cloned);
+    activePageIndex = idx + 1;
+    renderAllSmartPages(live);
+    schedulePersistSmartDoc();
+    showToast(`Halaman ${idx + 1} diduplikasi menjadi Halaman ${idx + 2}.`, 'success');
+  });
+  container.querySelector('#smart-nav-del-page')?.addEventListener('click', () => {
+    const wrappers = [...pagesStack.querySelectorAll('.smart-page-wrapper')];
+    if (wrappers.length <= 1) {
+      showToast('Dokumen harus memiliki minimal 1 halaman.', 'info');
+      return;
+    }
+    const idx = Math.min(Math.max(activePageIndex, 0), wrappers.length - 1);
+    if (!confirm(`Hapus Halaman ${idx + 1} dari dokumen ini?`)) return;
+    pushUndoSnapshot();
+    const live = collectLivePagesData();
+    live.splice(idx, 1);
+    activePageIndex = Math.max(0, idx - 1);
+    renderAllSmartPages(live);
+    schedulePersistSmartDoc();
+    showToast(`Halaman ${idx + 1} dihapus.`, 'info');
+  });
+
+  // Attach Drag-to-Resize Handles (Left Nav & Right Copilot)
+  attachPanelResizer({
+    handleEl: navResizerEl,
+    panelEl: navPanelEl,
+    side: 'left',
+    minWidth: 168,
+    maxWidth: 300,
+    storageKey: STORAGE_KEYS.navWidth
+  });
+
+  attachPanelResizer({
+    handleEl: copilotResizerEl,
+    panelEl: copilotDrawer,
+    side: 'right',
+    minWidth: 310,
+    maxWidth: 540,
+    storageKey: STORAGE_KEYS.copilotWidth
+  });
+
+  // Toggle Copilot Drawer
   function setCopilotVisible(show) {
-    copilotVisible = show;
-    copilotDrawer.classList.toggle('hidden', !show);
-    toggleCopilotBtn.classList.toggle('active', show);
+    copilotVisible = Boolean(show);
+    copilotDrawer?.classList.toggle('hidden', !copilotVisible);
+    copilotResizerEl?.classList.toggle('hidden', !copilotVisible);
+    toggleCopilotBtn?.classList.toggle('is-active', copilotVisible);
   }
   toggleCopilotBtn?.addEventListener('click', () => setCopilotVisible(!copilotVisible));
-  container.querySelector('#smart-copilot-close')?.addEventListener('click', () => setCopilotVisible(false));
-  container.querySelector('#smart-btn-open-vault-nav')?.addEventListener('click', () => {
-    document.querySelector('.nav-tab[data-tab="vault"]')?.click();
+
+  // Status bar: Spellcheck toggle, Focus Mode, Fit Width, Fit Page, Fullscreen
+  container.querySelector('#smart-btn-spellcheck')?.addEventListener('click', () => {
+    spellcheckEnabled = !spellcheckEnabled;
+    pagesStack.querySelectorAll('.smart-editable-page').forEach(ed => {
+      ed.spellcheck = spellcheckEnabled;
+    });
+    const lbl = container.querySelector('#smart-spellcheck-label');
+    if (lbl) lbl.textContent = spellcheckEnabled ? 'Pemeriksa Ejaan: Aktif' : 'Pemeriksa Ejaan: Nonaktif';
+    container.querySelector('#smart-btn-spellcheck')?.classList.toggle('status-spell-ok', spellcheckEnabled);
+  });
+
+  const viewPrintBtn = container.querySelector('#smart-view-print');
+  const focusModeBtn = container.querySelector('#smart-btn-focus-mode');
+  function setFocusMode(active) {
+    focusModeActive = Boolean(active);
+    workspaceRootEl?.classList.toggle('is-focus-mode', focusModeActive);
+    focusModeBtn?.classList.toggle('is-active', focusModeActive);
+    viewPrintBtn?.classList.toggle('is-active', !focusModeActive);
+  }
+  viewPrintBtn?.addEventListener('click', () => setFocusMode(false));
+  focusModeBtn?.addEventListener('click', () => setFocusMode(!focusModeActive));
+
+  container.querySelector('#smart-btn-fullscreen')?.addEventListener('click', async () => {
+    const isFs = await toggleAppFullscreen();
+    container.querySelector('#smart-btn-fullscreen')?.classList.toggle('is-active', isFs);
   });
 
   // Zoom controls
@@ -4567,14 +5034,99 @@ export function renderSmartWordCanvas(container) {
     currentZoom = Number(e.target.value) / 100;
     applyZoom({ fromUser: true });
   });
+  container.querySelector('#smart-zoom-label')?.addEventListener('click', () => {
+    currentZoom = 1;
+    applyZoom({ fromUser: true });
+  });
   container.querySelector('#smart-zoom-fit')?.addEventListener('click', () => {
     const desk = container.querySelector('#smart-word-desk');
     const sheet = pagesStack.querySelector('.smart-paper-sheet');
     if (desk && sheet) {
-      const ratio = (desk.clientWidth - 48) / sheet.offsetWidth;
-      currentZoom = Math.max(0.5, Math.min(1.2, Number(ratio.toFixed(2))));
+      const ratio = (desk.clientWidth - 68) / sheet.offsetWidth;
+      currentZoom = Math.max(0.5, Math.min(1.3, Number(ratio.toFixed(2))));
       applyZoom({ fromUser: true });
     }
+  });
+  container.querySelector('#smart-zoom-fit-page')?.addEventListener('click', () => {
+    const desk = container.querySelector('#smart-word-desk');
+    const sheet = pagesStack.querySelector('.smart-paper-sheet');
+    if (desk && sheet) {
+      const ratioW = (desk.clientWidth - 68) / sheet.offsetWidth;
+      const ratioH = (desk.clientHeight - 76) / sheet.offsetHeight;
+      currentZoom = Math.max(0.5, Math.min(1.2, Number(Math.min(ratioW, ratioH).toFixed(2))));
+      applyZoom({ fromUser: true });
+    }
+  });
+
+  // Right-click Context Menu on Table & Image inside Word Pro
+  const ctxMenuEl = container.querySelector('#smart-ctx-menu');
+  const closeCtxMenu = () => ctxMenuEl?.classList.add('hidden');
+  document.addEventListener('click', closeCtxMenu);
+
+  pagesStack.addEventListener('contextmenu', (e) => {
+    if (!ctxMenuEl) return;
+    const td = e.target.closest('td, th');
+    const imgWrap = e.target.closest('.doc-img-block, img');
+    if (!td && !imgWrap) return;
+    e.preventDefault();
+
+    if (td && td.closest('table') && !td.closest('.smart-sig-table')) {
+      updateTableContextBar(td);
+      ctxMenuEl.innerHTML = `
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="row-above">${ICON_PLUS} Tambah Baris di Atas</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="row-below">${ICON_PLUS} Tambah Baris di Bawah</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="col-right">${ICON_COLUMNS} Tambah Kolom di Kanan</button>
+        <div class="ws-ctx-sep"></div>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="merge-right">Gabung dengan Sel Kanan</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="merge-down">Gabung dengan Sel Bawah</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="unmerge">Pisah Sel (Unmerge)</button>
+        <div class="ws-ctx-sep"></div>
+        <button type="button" class="ws-ctx-item is-danger" data-ctx-tbl="row-del">${ICON_TRASH} Hapus Baris</button>
+        <button type="button" class="ws-ctx-item is-danger" data-ctx-tbl="col-del">${ICON_TRASH} Hapus Kolom</button>
+        <button type="button" class="ws-ctx-item is-danger" data-ctx-tbl="del-table">${ICON_TRASH} Hapus Seluruh Tabel</button>
+      `;
+      ctxMenuEl.querySelectorAll('[data-ctx-tbl]').forEach(btn => {
+        btn.onclick = () => {
+          closeCtxMenu();
+          container.querySelector(`#smart-table-context-bar [data-tbl-act="${btn.dataset.ctxTbl}"]`)?.click();
+        };
+      });
+    } else if (imgWrap) {
+      const targetFigure = imgWrap.closest('.doc-img-block') || imgWrap;
+      ctxMenuEl.innerHTML = `
+        <button type="button" class="ws-ctx-item" data-ctx-img="left">${ICON_ALIGN_LEFT} Rata Kiri</button>
+        <button type="button" class="ws-ctx-item" data-ctx-img="center">${ICON_ALIGN_CENTER} Rata Tengah</button>
+        <button type="button" class="ws-ctx-item" data-ctx-img="right">${ICON_ALIGN_RIGHT} Rata Kanan</button>
+        <div class="ws-ctx-sep"></div>
+        <button type="button" class="ws-ctx-item is-danger" data-ctx-img="remove">${ICON_TRASH} Hapus Gambar</button>
+      `;
+      ctxMenuEl.querySelectorAll('[data-ctx-img]').forEach(btn => {
+        btn.onclick = () => {
+          closeCtxMenu();
+          pushUndoSnapshot();
+          const act = btn.dataset.ctxImg;
+          if (act === 'remove') {
+            targetFigure.remove();
+          } else {
+            targetFigure.style.textAlign = act;
+            targetFigure.style.marginLeft = act === 'left' ? '0' : 'auto';
+            targetFigure.style.marginRight = act === 'right' ? '0' : 'auto';
+          }
+          scheduleReflowPagination();
+          schedulePersistSmartDoc();
+        };
+      });
+    } else {
+      return;
+    }
+
+    ctxMenuEl.classList.remove('hidden');
+    const menuW = 200;
+    const menuH = ctxMenuEl.offsetHeight || 220;
+    const left = Math.min(e.clientX, window.innerWidth - menuW - 10);
+    const top = Math.min(e.clientY, window.innerHeight - menuH - 10);
+    ctxMenuEl.style.left = `${Math.max(8, left)}px`;
+    ctxMenuEl.style.top = `${Math.max(8, top)}px`;
   });
 
   let smartResizeRaf = null;
@@ -4658,7 +5210,7 @@ export function renderSmartWordCanvas(container) {
       <div class="modal-overlay">
         <div class="modal-card" style="max-width: 820px; width: 95%; max-height: 88vh; display: flex; flex-direction: column;">
           <div class="modal-header">
-            <h3>👁️ Perbandingan Revisi AI (Sebelum vs Sesudah)</h3>
+            <h3>Perbandingan Revisi AI (Sebelum vs Sesudah)</h3>
             <button type="button" class="modal-close" id="smart-modal-close">&times;</button>
           </div>
           <div class="modal-body" style="overflow-y: auto;">
@@ -4854,7 +5406,7 @@ export function renderSmartWordCanvas(container) {
   });
 
   container.querySelector('#smart-btn-quick-ai-apply')?.addEventListener('click', () => {
-    const val = container.querySelector('#smart-quick-ai-input').value.trim();
+    const val = container.querySelector('#smart-quick-ai-input')?.value?.trim() || '';
     if (!val) {
       showToast('Ketikkan instruksi perubahan atau klik salah satu contoh instruksi.', 'warning');
       return;
@@ -4872,10 +5424,11 @@ export function renderSmartWordCanvas(container) {
   });
 
   const smartCopilotDrawerEl = container.querySelector('#smart-copilot-drawer');
+  let smartCopilotCtrl = null;
   if (smartCopilotDrawerEl) {
-    mountCompactChatDrawer(smartCopilotDrawerEl, {
+    smartCopilotCtrl = mountCompactChatDrawer(smartCopilotDrawerEl, {
       editorKind: 'smart-canvas',
-      title: 'AI Copilot Word Pro',
+      title: 'AI Copilot',
       getSnapshot: () => {
         const livePages = collectLivePagesData();
         const hasExisting = livePages.some((p) => {
@@ -4886,6 +5439,19 @@ export function renderSmartWordCanvas(container) {
         return buildSurgicalIndexFromSmartPages(livePages, store.getEffectiveSchoolForDocument(smartDoc), {
           letterOptions: normalizePageSetupOptions(store.getLetterOptions())
         }).snapshot;
+      },
+      getActivePageSnapshot: () => {
+        const livePages = collectLivePagesData();
+        const page = livePages[Math.min(Math.max(activePageIndex, 0), Math.max(0, livePages.length - 1))];
+        if (!page) return null;
+        return buildSurgicalIndexFromSmartPages([page], store.getEffectiveSchoolForDocument(smartDoc), {
+          letterOptions: normalizePageSetupOptions(store.getLetterOptions())
+        }).snapshot;
+      },
+      getSelectedText: () => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) return '';
+        return sel.toString().trim();
       },
       onApplyCreateDraft: (draft, unitCtx = {}) => {
         pushUndoSnapshot();
@@ -5053,6 +5619,16 @@ export function renderSmartWordCanvas(container) {
       onOpenVault: () => document.querySelector('.nav-tab[data-tab="vault"]')?.click()
     });
   }
+
+  // Contextual Floating Selection Toolbar saat teks diseleksi di Word Pro
+  attachFloatingSelectionToolbar({
+    scopeEl: pagesStack,
+    onCommand: (cmd, val) => execSmartCommand(cmd, val),
+    onAskAiSelection: (selectedText) => {
+      setCopilotVisible(true);
+      smartCopilotCtrl?.focusWithSelection(selectedText);
+    }
+  });
 
   // =========================================================================
   // MODALS: FORMAT KERTAS, GALERI KOP, SISIPKAN TABEL, SIMPAN GUDANG, SURAT KELUAR

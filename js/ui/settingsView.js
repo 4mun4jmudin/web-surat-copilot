@@ -187,7 +187,7 @@ export function renderSettingsView(container) {
 
                 <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                   <button type="button" class="btn btn-sm btn-secondary btn-test-vault" data-id="${entry.id}" style="padding: 7px 12px; font-weight: 600; border-radius: 8px;">
-                    <span style="color:#156c3b;display:inline-flex;">${SVG_SIGNAL_14}</span>
+                    <span style="color:#2563EB;display:inline-flex;">${SVG_SIGNAL_14}</span>
                     <span>Uji Koneksi</span>
                   </button>
                   ${allowEditVault ? `
@@ -545,7 +545,7 @@ function bindSettingsEvents(container) {
         showToast(`Gagal terhubung ke ${entry.label}: ${err.message}`, 'error');
       } finally {
         btn.disabled = false;
-        btn.innerHTML = `<span style="color:#156c3b;display:inline-flex;">${SVG_SIGNAL_14}</span><span>Uji Koneksi</span>`;
+        btn.innerHTML = `<span style="color:#2563EB;display:inline-flex;">${SVG_SIGNAL_14}</span><span>Uji Koneksi</span>`;
       }
     };
   });

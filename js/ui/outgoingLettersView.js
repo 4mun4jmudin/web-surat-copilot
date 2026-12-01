@@ -557,7 +557,7 @@ function updateOutgoingListInPlace(container) {
                 : (isSah && !isRevoked ? `${uiIcon('qrCode', 12)}<span>QR</span>` : `${uiIcon('shieldCheck', 12)}<span>Sahkan</span>`);
               return `
               <tr class="outgoing-row ${isPendingAcc ? 'is-pending-acc-row' : ''}">
-                <td data-label="Urut" style="font-weight: 800; color: #156c3b; font-variant-numeric: tabular-nums;">
+                <td data-label="Urut" style="font-weight: 700; color: #2563EB; font-variant-numeric: tabular-nums;">
                   <div class="td-value-stack">
                     <span>#${String(item.sequenceNumber || 0).padStart(3, '0')}</span>
                     <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">

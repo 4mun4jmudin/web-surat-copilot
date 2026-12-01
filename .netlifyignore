@@ -6,3 +6,5 @@ dist/
 tests/
 .env
 .env.*
+.local-dev-data/
+akunlogin.txt

@@ -241,7 +241,7 @@ export function renderSchoolProfileView(container) {
             <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:14px;">
               <div>
                 <h3 style="font-size:16px; font-weight:800; color:#0f172a; margin:0 0 4px 0; display:flex; align-items:center; gap:8px;">
-                  <span style="color:#156c3b; display:inline-flex;">${uiIcon('users', 18)}</span>
+                  <span style="color:#2563EB; display:inline-flex;">${uiIcon('users', 18)}</span>
                   <span>Direktori Resmi Data Guru &amp; Kepala Sekolah (${staffList.length} Orang)</span>
                 </h3>
                 <p style="font-size:12.5px; color:#475569; margin:0; line-height:1.5;">
@@ -370,7 +370,7 @@ export function renderSchoolProfileView(container) {
               <!-- KARTU 1: IDENTITAS SEKOLAH -->
               <div class="ui-card school-subtab-card ${isVisibleForTab('profil')}" style="padding: 18px 20px;">
                 <h3 style="font-size: 16px; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: 8px; margin: 0 0 14px 0;">
-                  <span style="color: #156c3b; display: inline-flex;">${SVG_INST_15}</span>
+                  <span style="color: #2563EB; display: inline-flex;">${SVG_INST_15}</span>
                   <span>Identitas Sekolah</span>
                 </h3>
 
@@ -408,7 +408,7 @@ export function renderSchoolProfileView(container) {
               <!-- KARTU 2: ALAMAT & KONTAK SEKOLAH -->
               <div class="ui-card school-subtab-card ${isVisibleForTab('profil kontak')}" style="padding: 18px 20px;">
                 <h3 style="font-size: 16px; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: 8px; margin: 0 0 14px 0;">
-                  <span style="color: #156c3b; display: inline-flex;">${SVG_GLOBE_16}</span>
+                  <span style="color: #2563EB; display: inline-flex;">${SVG_GLOBE_16}</span>
                   <span>Alamat &amp; Kontak Sekolah</span>
                 </h3>
 
@@ -428,7 +428,7 @@ export function renderSchoolProfileView(container) {
               <!-- KARTU 3: INSTANSI PEMBINA & YAYASAN -->
               <div class="ui-card school-subtab-card ${isVisibleForTab('instansi')}" style="padding: 18px 20px;">
                 <h3 style="font-size: 16px; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: 8px; margin: 0 0 14px 0;">
-                  <span style="color: #156c3b; display: inline-flex;">${SVG_INST_15}</span>
+                  <span style="color: #2563EB; display: inline-flex;">${SVG_INST_15}</span>
                   <span>Instansi Pembina &amp; Yayasan Naungan</span>
                 </h3>
 
@@ -443,7 +443,7 @@ export function renderSchoolProfileView(container) {
               <!-- KARTU 4: PEJABAT PENANDATANGAN -->
               <div class="ui-card school-subtab-card ${isVisibleForTab('pejabat')}" style="padding: 18px 20px;">
                 <h3 style="font-size: 16px; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: 8px; margin: 0 0 14px 0;">
-                  <span style="color: #156c3b; display: inline-flex;">${SVG_USER_15}</span>
+                  <span style="color: #2563EB; display: inline-flex;">${SVG_USER_15}</span>
                   <span>Pejabat Penandatangan &amp; Pengesahan (Kepala Sekolah &amp; TU)</span>
                 </h3>
 
@@ -512,7 +512,7 @@ export function renderSchoolProfileView(container) {
               <!-- KARTU 5: POLA PENOMORAN & KODE JENIS SURAT -->
               <div class="ui-card school-subtab-card ${isVisibleForTab('penomoran')}" style="padding: 18px 20px;">
                 <h3 style="font-size: 16px; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: 8px; margin: 0 0 14px 0;">
-                  <span style="color: #156c3b; display: inline-flex;">${SVG_HASH_15}</span>
+                  <span style="color: #2563EB; display: inline-flex;">${SVG_HASH_15}</span>
                   <span>Format Penomoran &amp; Kode Jenis Surat</span>
                 </h3>
 
@@ -521,7 +521,7 @@ export function renderSchoolProfileView(container) {
                   Placeholder tersedia: <code>{urut}</code>, <code>{kode}</code>, <code>{jenis}</code>, <code>{bulanRomawi}</code>, <code>{tahun}</code>
                 </div>
 
-                <div style="margin-top: 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 14px; font-size: 12px; color: #14532d; line-height: 1.65;">
+                <div style="margin-top: 12px; background: #E8F0FF; border: 1px solid #BFDBFE; border-radius: 6px; padding: 12px 14px; font-size: 12px; color: #1E40AF; line-height: 1.65;">
                   <strong>Kode Jenis Surat Otomatis (AI Copilot &amp; Lembar Kerja):</strong><br>
                   • <code>UND</code> (Undangan) &nbsp;|&nbsp;
                   • <code>TU</code> (Tata Usaha) &nbsp;|&nbsp;

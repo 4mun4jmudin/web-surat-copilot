@@ -339,7 +339,7 @@ export function renderIncomingLettersView(container) {
           <!-- PANEL FILE / KAMERA & PREVIEW -->
           <div id="in-upload-dropzone" class="incoming-dropzone">
             <div id="in-dropzone-idle" class="incoming-dropzone-idle">
-              <div style="color:#156c3b; display:inline-flex;" id="in-drop-icon">${uiIcon('gallery', 30)}</div>
+              <div style="color:#2563EB; display:inline-flex;" id="in-drop-icon">${uiIcon('gallery', 30)}</div>
               <div style="font-weight: 700; color: #0f172a; font-size: 13.5px;" id="in-drop-title">Pilih atau tarik berkas Gambar surat ke sini</div>
               <div style="font-size: 11.5px; color: #64748b;" id="in-drop-sub">Format JPG, PNG, WEBP — batas maksimal 10 MB. File &gt; 10 MB otomatis dikompres langsung di perangkat!</div>
               <button type="button" id="btn-in-pick-file" class="btn btn-sm btn-primary" style="margin-top: 6px;">${uiIcon('folder', 13)}<span>Pilih Berkas dari Perangkat</span></button>

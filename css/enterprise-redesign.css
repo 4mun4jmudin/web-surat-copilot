@@ -1,0 +1,3128 @@
+/**
+ * enterprise-redesign.css - Enterprise Document Editor Design System (AI DocBuilder)
+ * Clean, minimal, high-density desktop document workspace.
+ * Palette: Primary Blue #2563EB | White #FFFFFF | Slate #475569
+ * Supporting: App #F3F5F8 | Canvas #E9EDF2 | Text #111827/#64748B | Border #DDE2E8 | Hover #F1F5F9 | Selected #E8F0FF
+ */
+
+/* ============================================================================
+   1. GLOBAL FOUNDATIONS & ZERO-AI-SLOP OVERRIDES
+   ============================================================================ */
+body {
+  background: #F3F5F8 !important;
+  background-image: none !important;
+  color: #111827;
+  font-family: "Segoe UI", "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px;
+}
+
+body.ws-is-resizing,
+body.ws-is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+/* Focus ring yang tegas dan bersih */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 1px;
+}
+
+/* Standar tombol enterprise tanpa gradient/glow */
+.btn {
+  border-radius: 6px;
+  font-weight: 500;
+  font-size: 13px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  box-shadow: none !important;
+}
+
+.btn-primary {
+  background: #2563EB !important;
+  border: 1px solid #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+.btn-primary:hover {
+  background: #1D4ED8 !important;
+  border-color: #1D4ED8 !important;
+}
+
+.btn-secondary {
+  background: #FFFFFF !important;
+  border: 1px solid #DDE2E8 !important;
+  color: #111827 !important;
+}
+
+.btn-secondary:hover {
+  background: #F1F5F9 !important;
+  border-color: #CBD5E1 !important;
+}
+
+.btn-success {
+  background: #16A34A !important;
+  border: 1px solid #16A34A !important;
+  color: #FFFFFF !important;
+}
+
+.btn-success:hover {
+  background: #15803D !important;
+}
+
+.btn-danger {
+  background: #DC2626 !important;
+  border: 1px solid #DC2626 !important;
+  color: #FFFFFF !important;
+}
+
+.btn-danger:hover {
+  background: #B91C1C !important;
+}
+
+.view-atmosphere,
+.view-container {
+  background: #F3F5F8 !important;
+  background-image: none !important;
+}
+
+/* ============================================================================
+   2. COMPACT APPLICATION HEADER (46px) + MODULE NAVIGATION (38px)
+   ============================================================================ */
+@media (min-width: 861px) {
+  header.app-header,
+  .app-header {
+    display: flex !important;
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    background: #FFFFFF !important;
+    background-image: none !important;
+    border-bottom: 1px solid #DDE2E8 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    gap: 0 !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    z-index: 80 !important;
+  }
+
+  header.app-header::before,
+  header.app-header::after,
+  .app-header::before,
+  .app-header::after {
+    display: none !important;
+  }
+
+  .app-header-top {
+    height: 46px;
+    min-height: 46px;
+    max-height: 46px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid #EEF1F5;
+    background: #FFFFFF;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .app-header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  header.app-header .brand-group,
+  .brand-group {
+    order: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    flex-shrink: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    cursor: pointer;
+  }
+
+  header.app-header .brand-logo,
+  .brand-logo {
+    background: transparent !important;
+    padding: 0 !important;
+    border-radius: 6px !important;
+    box-shadow: none !important;
+  }
+
+  .brand-logo-img {
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 6px !important;
+    object-fit: contain !important;
+    display: block !important;
+  }
+
+  .brand-title {
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    color: #111827 !important;
+    letter-spacing: -0.015em;
+    line-height: 1.1 !important;
+  }
+
+  .brand-subtitle {
+    font-size: 10.5px !important;
+    font-weight: 500 !important;
+    color: #64748B !important;
+    line-height: 1.15 !important;
+  }
+
+  .header-vsep {
+    width: 1px;
+    height: 22px;
+    background: #DDE2E8;
+    flex-shrink: 0;
+  }
+
+  /* Nama Dokumen Aktif (Editable) + Status Autosave */
+  .header-doc-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 0 1 340px;
+  }
+
+  .header-doc-title-input {
+    height: 28px;
+    min-width: 110px;
+    width: 100%;
+    max-width: 220px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: #111827;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    text-overflow: ellipsis;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .header-doc-title-input:hover {
+    background: #F1F5F9;
+    border-color: #DDE2E8;
+  }
+
+  .header-doc-title-input:focus {
+    background: #FFFFFF;
+    border-color: #2563EB;
+    outline: none;
+  }
+
+  .header-autosave-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #64748B;
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .header-autosave-pill svg {
+    color: #64748B;
+    flex-shrink: 0;
+  }
+
+  .header-autosave-pill.is-saved svg {
+    color: #16A34A;
+  }
+
+  .header-autosave-pill.is-saving svg {
+    color: #2563EB;
+  }
+
+  .header-autosave-pill.is-unsaved {
+    color: #B45309;
+  }
+
+  .header-autosave-pill.is-offline {
+    color: #DC2626;
+  }
+
+  /* Quick Actions (Icon-Only Buttons) */
+  .header-quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .hdr-icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #475569;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    position: relative;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+    flex-shrink: 0;
+  }
+
+  .hdr-icon-btn:hover {
+    background: #F1F5F9;
+    color: #111827;
+  }
+
+  .hdr-icon-btn.is-active,
+  .hdr-icon-btn:active {
+    background: #E8F0FF;
+    color: #2563EB;
+  }
+
+  .hdr-icon-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .hdr-notif-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: #DC2626;
+    color: #FFFFFF;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+  }
+
+  /* Right Identity Cluster */
+  header.app-header .header-actions,
+  .header-actions {
+    order: 0 !important;
+    margin-left: 0 !important;
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 6px !important;
+    flex-shrink: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border-left: none !important;
+  }
+
+  .header-unit-wrap {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .header-actions .header-unit-badge,
+  .header-unit-badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    height: 30px;
+    padding: 0 10px !important;
+    border-radius: 6px !important;
+    border: 1px solid #DDE2E8 !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0 !important;
+    white-space: nowrap;
+  }
+
+  .header-unit-badge svg {
+    color: #475569;
+    flex-shrink: 0;
+  }
+
+  .header-user-dropdown-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .header-actions #header-user-pill,
+  #header-user-pill {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    height: 30px !important;
+    padding: 0 10px !important;
+    border-radius: 6px !important;
+    border: 1px solid #DDE2E8 !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .header-actions #header-user-pill:hover,
+  #header-user-pill:hover {
+    background: #F1F5F9 !important;
+    border-color: #CBD5E1 !important;
+  }
+
+  .header-actions #header-btn-logout {
+    background: transparent !important;
+    border: none !important;
+    color: #DC2626 !important;
+  }
+
+  .header-actions #header-btn-logout:hover {
+    background: #FEF2F2 !important;
+  }
+
+  .sync-dot-pill {
+    font-size: 10px !important;
+    font-weight: 600 !important;
+    padding: 1px 6px !important;
+    border-radius: 4px !important;
+    background: #E8F0FF !important;
+    color: #2563EB !important;
+    border: none !important;
+  }
+
+  .header-user-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    min-width: 210px;
+    background: #FFFFFF;
+    border: 1px solid #DDE2E8;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    padding: 4px;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .header-user-menu.hidden {
+    display: none !important;
+  }
+
+  .header-user-menu-head {
+    padding: 6px 10px 8px;
+    border-bottom: 1px solid #EEF1F5;
+    margin-bottom: 2px;
+  }
+
+  .header-user-menu-head strong {
+    display: block;
+    font-size: 12.5px;
+    color: #111827;
+  }
+
+  .header-user-menu-head small {
+    font-size: 11px;
+    color: #64748B;
+  }
+
+  .header-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: none;
+    background: transparent;
+    color: #111827;
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: left;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background-color 110ms ease;
+  }
+
+  .header-menu-item:hover {
+    background: #F1F5F9;
+  }
+
+  .header-menu-item svg {
+    color: #475569;
+    flex-shrink: 0;
+  }
+
+  .header-menu-item.is-danger {
+    color: #DC2626;
+  }
+
+  .header-menu-item.is-danger svg {
+    color: #DC2626;
+  }
+
+  .header-menu-item.is-danger:hover {
+    background: #FEF2F2;
+  }
+
+  .header-menu-sep {
+    height: 1px;
+    background: #EEF1F5;
+    margin: 3px 4px;
+  }
+
+  #header-btn-install {
+    height: 30px !important;
+    padding: 0 9px !important;
+    border-radius: 6px !important;
+    border: 1px solid #BFDBFE !important;
+    background: #E8F0FF !important;
+    color: #2563EB !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+  }
+
+  /* Row 2: Module Navigation (38px single row + overflow) */
+  header.app-header .app-nav-header,
+  .app-nav-header {
+    order: 0 !important;
+    flex: 0 0 auto !important;
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 4px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 12px !important;
+    background: #FFFFFF !important;
+    border-top: none !important;
+    border-bottom: none !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    min-width: 0 !important;
+    overflow: visible !important;
+    position: relative;
+  }
+
+  .app-nav-header .nav-tab {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    height: 28px !important;
+    padding: 0 10px !important;
+    border-radius: 6px !important;
+    border: 1px solid transparent !important;
+    background: transparent !important;
+    background-image: none !important;
+    color: #475569 !important;
+    font-size: 12.5px !important;
+    font-weight: 500 !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+    box-shadow: none !important;
+  }
+
+  .app-nav-header .nav-tab svg {
+    width: 15px !important;
+    height: 15px !important;
+    color: #64748B;
+    flex-shrink: 0;
+  }
+
+  .app-nav-header .nav-tab:hover:not(.active) {
+    background: #F1F5F9 !important;
+    color: #111827 !important;
+  }
+
+  .app-nav-header .nav-tab:hover:not(.active) svg {
+    color: #111827;
+  }
+
+  .app-nav-header .nav-tab.active {
+    background: #2563EB !important;
+    background-image: none !important;
+    border-color: #2563EB !important;
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+  }
+
+  .app-nav-header .nav-tab.active svg {
+    color: #FFFFFF !important;
+  }
+
+  .app-nav-header .nav-tab.active::after {
+    display: none !important;
+  }
+
+  .app-nav-header .nav-tab.is-overflow-hidden {
+    display: none !important;
+  }
+
+  .nav-acc-badge {
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #DC2626;
+    color: #FFFFFF;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 17px;
+    text-align: center;
+  }
+
+  .app-nav-header .nav-tab.active .nav-acc-badge {
+    background: #FFFFFF;
+    color: #2563EB;
+  }
+
+  /* Overflow Menu untuk Modul pada Viewport Sempit */
+  .nav-overflow-wrap {
+    position: relative;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .nav-overflow-wrap.hidden {
+    display: none !important;
+  }
+
+  .nav-overflow-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid #DDE2E8;
+    background: #FFFFFF;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .nav-overflow-btn:hover,
+  .nav-overflow-btn.has-active {
+    background: #E8F0FF;
+    border-color: #BFDBFE;
+    color: #2563EB;
+  }
+
+  .nav-overflow-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    min-width: 195px;
+    background: #FFFFFF;
+    border: 1px solid #DDE2E8;
+    border-radius: 8px;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+    padding: 4px;
+    z-index: 250;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .nav-overflow-menu.hidden {
+    display: none !important;
+  }
+
+  .nav-overflow-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: #111827;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .nav-overflow-item-lead {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .nav-overflow-item:hover {
+    background: #F1F5F9;
+  }
+
+  .nav-overflow-item.is-active {
+    background: #E8F0FF;
+    color: #2563EB;
+    font-weight: 600;
+  }
+
+  /* Compact breakpoint untuk 1024px - 1220px agar header tidak pernah memotong tombol */
+  @media (max-width: 1220px) {
+    .brand-subtitle {
+      display: none !important;
+    }
+    .header-autosave-text {
+      display: none;
+    }
+    .header-doc-meta {
+      flex: 0 1 200px;
+    }
+    .header-unit-badge {
+      max-width: 155px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  @media (max-width: 1060px) {
+    .header-unit-wrap {
+      display: none !important;
+    }
+    .header-doc-meta {
+      flex: 0 1 160px;
+    }
+  }
+}
+
+/* ============================================================================
+   3. SMART CONTEXTUAL RIBBON TOOLBAR (CLEAN, DENSE, COLLAPSIBLE)
+   ============================================================================ */
+.ws-ribbon-shell {
+  background: #FFFFFF;
+  border-bottom: 1px solid #DDE2E8;
+  flex-shrink: 0;
+  z-index: 50;
+  width: 100%;
+  min-width: 0;
+}
+
+.ws-ribbon-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  background: #F8FAFC;
+  border-bottom: 1px solid #EEF1F5;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ws-ribbon-tabbar::-webkit-scrollbar {
+  display: none;
+}
+
+.ws-ribbon-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ws-ribbon-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ws-ribbon-tab:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.ws-ribbon-tab.is-active {
+  background: #FFFFFF;
+  border-color: #DDE2E8;
+  color: #2563EB;
+  font-weight: 600;
+}
+
+.ws-ribbon-tab svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-ribbon-right-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ws-ribbon-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid #DDE2E8;
+  background: #FFFFFF;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.ws-ribbon-chip-btn:hover {
+  background: #F1F5F9;
+  border-color: #CBD5E1;
+  color: #111827;
+}
+
+.ws-ribbon-chip-btn.is-active {
+  background: #E8F0FF;
+  border-color: #BFDBFE;
+  color: #2563EB;
+}
+
+.ws-ribbon-chip-btn.is-primary-action {
+  background: #2563EB;
+  border-color: #2563EB;
+  color: #FFFFFF;
+}
+
+.ws-ribbon-chip-btn.is-primary-action:hover {
+  background: #1D4ED8;
+  border-color: #1D4ED8;
+  color: #FFFFFF;
+}
+
+.ws-ribbon-chip-btn svg {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+/* Unit switcher kompak SMK | SMP di ribbon */
+.ws-unit-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: #EEF2F6;
+  border: 1px solid #DDE2E8;
+  border-radius: 5px;
+  padding: 1px;
+  gap: 1px;
+}
+
+.ws-unit-toggle .doc-unit-switch-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ws-unit-toggle .doc-unit-switch-btn.is-active {
+  background: #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+/* Ribbon Body (hanya panel tab aktif yang tampil; seluruh ID tetap di DOM) */
+.word-workspace .word-ribbon.ws-ribbon-body {
+  display: block !important;
+  background: #FFFFFF !important;
+  border-bottom: none !important;
+  padding: 6px 12px 5px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  overflow-x: auto !important;
+  overflow-y: visible !important;
+  scrollbar-width: thin;
+}
+
+.ws-ribbon-shell.is-collapsed .word-ribbon.ws-ribbon-body {
+  display: none !important;
+}
+
+.ws-ribbon-panel {
+  display: none;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.ws-ribbon-panel.is-active {
+  display: flex;
+}
+
+/* Group di dalam Ribbon: Flat tanpa card-in-card, hanya hairline vertical separator */
+.ws-ribbon-body .ribbon-group {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  background: transparent !important;
+  border: none !important;
+  border-right: 1px solid #E5E9EF !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 10px 0 10px !important;
+  gap: 3px !important;
+  flex-shrink: 0 !important;
+}
+
+.ws-ribbon-body .ribbon-group:first-child {
+  padding-left: 0 !important;
+}
+
+.ws-ribbon-body .ribbon-group:last-child {
+  border-right: none !important;
+}
+
+.ws-ribbon-body .ribbon-label {
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
+  color: #64748B !important;
+  text-align: center !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  margin-top: 2px;
+  line-height: 1.1 !important;
+}
+
+.ws-ribbon-body .ribbon-rows-wrapper {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.ws-ribbon-body .ribbon-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+
+.ws-ribbon-body .ribbon-hybrid-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Tombol & Select di Ribbon */
+.ws-ribbon-body .ribbon-select {
+  height: 26px !important;
+  padding: 0 6px !important;
+  border: 1px solid #DDE2E8 !important;
+  border-radius: 5px !important;
+  background: #FFFFFF !important;
+  color: #111827 !important;
+  font-size: 12px !important;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ws-ribbon-body #smart-font-family,
+.ws-ribbon-body #cmd-font-family {
+  width: 132px !important;
+  max-width: 140px !important;
+}
+
+.ws-ribbon-body #smart-font-size,
+.ws-ribbon-body #cmd-font-size {
+  width: 52px !important;
+}
+
+.ws-ribbon-body #smart-line-spacing,
+.ws-ribbon-body #ribbon-line-spacing {
+  width: 56px !important;
+}
+
+.ws-ribbon-body #smart-list-style-select {
+  width: 76px !important;
+  max-width: 82px !important;
+}
+
+.ws-ribbon-body .ribbon-select:hover {
+  border-color: #CBD5E1 !important;
+  background: #F8FAFC !important;
+}
+
+.ws-ribbon-body .ribbon-btn-icon,
+.ws-ribbon-body .ribbon-btn-icon-sq {
+  width: 26px !important;
+  height: 26px !important;
+  border: 1px solid transparent !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: #334155 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 12.5px !important;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.ws-ribbon-body .ribbon-btn-icon:hover,
+.ws-ribbon-body .ribbon-btn-icon-sq:hover {
+  background: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+.ws-ribbon-body .ribbon-btn-icon.active,
+.ws-ribbon-body .ribbon-btn-icon-sq.active {
+  background: #E8F0FF !important;
+  border-color: #BFDBFE !important;
+  color: #2563EB !important;
+}
+
+.ws-ribbon-body .ribbon-btn-icon svg,
+.ws-ribbon-body .ribbon-btn-icon-sq svg {
+  width: 15px !important;
+  height: 15px !important;
+}
+
+.ws-ribbon-body .ribbon-divider {
+  width: 1px;
+  height: 18px;
+  background: #E5E9EF;
+  margin: 0 2px;
+}
+
+/* Vertical Large Ribbon Button (seperti Tempel, Tabel, Gambar, Bentuk, Tautan pada gambar referensi) */
+.ws-ribbon-body .ribbon-tile {
+  display: inline-flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-width: 48px !important;
+  height: 54px !important;
+  padding: 4px 8px !important;
+  gap: 4px !important;
+  border: 1px solid transparent !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: #334155 !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.ws-ribbon-body .ribbon-tile:hover {
+  background: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+.ws-ribbon-body .ribbon-tile.active {
+  background: #E8F0FF !important;
+  border-color: #BFDBFE !important;
+  color: #2563EB !important;
+}
+
+.ws-ribbon-body .ribbon-tile svg {
+  width: 18px !important;
+  height: 18px !important;
+}
+
+.ws-ribbon-body .ribbon-tile.is-compact-row {
+  flex-direction: row !important;
+  height: 26px !important;
+  min-width: auto !important;
+  padding: 0 8px !important;
+  gap: 5px !important;
+  font-size: 11.5px !important;
+  border: 1px solid #DDE2E8 !important;
+  background: #FFFFFF !important;
+}
+
+.ws-ribbon-body .ribbon-tile.is-compact-row:hover {
+  background: #F1F5F9 !important;
+  border-color: #CBD5E1 !important;
+}
+
+.ws-ribbon-body .ribbon-tile.is-compact-row.active {
+  background: #E8F0FF !important;
+  border-color: #BFDBFE !important;
+  color: #2563EB !important;
+}
+
+.ws-ribbon-body .ribbon-tile.is-compact-row svg {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+.ws-ribbon-body .ribbon-tile.is-primary-tile {
+  background: #2563EB !important;
+  border-color: #2563EB !important;
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+}
+
+.ws-ribbon-body .ribbon-tile.is-primary-tile:hover {
+  background: #1D4ED8 !important;
+  color: #FFFFFF !important;
+}
+
+.ws-ribbon-body .ribbon-btn-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px !important;
+  padding: 0 8px !important;
+  border: 1px solid #DDE2E8 !important;
+  border-radius: 5px !important;
+  background: #FFFFFF !important;
+  color: #334155 !important;
+  font-size: 11.5px !important;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ws-ribbon-body .ribbon-btn-compact:hover {
+  background: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+/* Styles Gallery ("Gaya") persis seperti gambar referensi */
+.ws-style-gallery {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  padding: 3px;
+  background: #FFFFFF;
+}
+
+.ws-style-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 62px;
+  height: 46px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: #FFFFFF;
+  color: #111827;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.ws-style-card:hover {
+  background: #F1F5F9;
+}
+
+.ws-style-card.is-active {
+  background: #E8F0FF;
+  border-color: #2563EB;
+}
+
+.ws-style-sample {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #111827;
+}
+
+.ws-style-card.is-active .ws-style-sample {
+  color: #1D4ED8;
+}
+
+.ws-style-card[data-style-val="h1"] .ws-style-sample {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.ws-style-card[data-style-val="h2"] .ws-style-sample {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.ws-style-card[data-style-val="h3"] .ws-style-sample {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748B;
+}
+
+.ws-style-name {
+  font-size: 10.5px;
+  color: #64748B;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.ws-style-card.is-active .ws-style-name {
+  color: #2563EB;
+  font-weight: 600;
+}
+
+/* ============================================================================
+   4. WORKSPACE 3-PANEL SHELL (NAVIGASI KIRI | KANVAS TENGAH | COPILOT KANAN)
+   ============================================================================ */
+.word-workspace {
+  background: #F3F5F8 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+
+.word-main-stage {
+  display: flex !important;
+  flex-direction: row !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  background: #E9EDF2 !important;
+  position: relative;
+}
+
+/* Resize Handles (Smooth 5px drag bar antara panel) */
+.ws-resize-handle {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 25;
+  transition: background-color 120ms ease;
+}
+
+.ws-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: #DDE2E8;
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.ws-resize-handle:hover::after,
+.ws-resize-handle.is-dragging::after {
+  background: #2563EB;
+  width: 2px;
+  left: 1.5px;
+}
+
+.ws-resize-handle.hidden {
+  display: none !important;
+}
+
+/* Left Document Navigation Panel (180-220px default, resizable & collapsible) */
+.ws-nav-panel {
+  width: 204px;
+  min-width: 168px;
+  max-width: 300px;
+  flex-shrink: 0;
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  z-index: 20;
+}
+
+.ws-nav-panel.hidden {
+  display: none !important;
+}
+
+.ws-nav-header {
+  height: 38px;
+  padding: 0 10px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #EEF1F5;
+  flex-shrink: 0;
+}
+
+.ws-nav-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.ws-nav-title svg {
+  color: #475569;
+  width: 15px;
+  height: 15px;
+}
+
+.ws-icon-btn-sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748B;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ws-icon-btn-sm:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.ws-icon-btn-sm.is-active {
+  background: #E8F0FF;
+  color: #2563EB;
+}
+
+.ws-nav-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid #DDE2E8;
+  padding: 0 8px;
+  flex-shrink: 0;
+}
+
+.ws-nav-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #64748B;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.ws-nav-tab:hover {
+  color: #111827;
+}
+
+.ws-nav-tab.is-active {
+  color: #2563EB;
+  border-bottom-color: #2563EB;
+  font-weight: 600;
+}
+
+.ws-nav-tab svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-nav-search-wrap {
+  padding: 8px 10px 4px;
+  flex-shrink: 0;
+}
+
+.ws-nav-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid #DDE2E8;
+  border-radius: 5px;
+  background: #F8FAFC;
+}
+
+.ws-nav-search-box:focus-within {
+  border-color: #2563EB;
+  background: #FFFFFF;
+}
+
+.ws-nav-search-box svg {
+  width: 13px;
+  height: 13px;
+  color: #64748B;
+  flex-shrink: 0;
+}
+
+.ws-nav-search-input {
+  border: none;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  color: #111827;
+  outline: none !important;
+}
+
+.ws-nav-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+/* Page Thumbnails List */
+.ws-thumb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+}
+
+.ws-page-thumb-btn {
+  width: 100%;
+  max-width: 152px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.ws-page-thumb-card {
+  width: 100%;
+  aspect-ratio: 210 / 297;
+  background: #FFFFFF;
+  border: 1.5px solid #DDE2E8;
+  border-radius: 5px;
+  padding: 8px 8px 6px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: relative;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ws-page-thumb-btn:hover .ws-page-thumb-card {
+  border-color: #94A3B8;
+}
+
+.ws-page-thumb-btn.is-active .ws-page-thumb-card {
+  border-color: #2563EB;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.ws-thumb-kop-bar {
+  height: 16px;
+  border-bottom: 1.5px solid #334155;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 3px;
+  margin-bottom: 2px;
+}
+
+.ws-thumb-kop-logo {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.ws-thumb-kop-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-thumb-kop-lines span {
+  display: block;
+  height: 2px;
+  background: #64748B;
+  border-radius: 1px;
+}
+
+.ws-thumb-kop-lines span:first-child {
+  height: 3px;
+  width: 82%;
+  background: #1E293B;
+}
+
+.ws-thumb-snippet {
+  font-size: 6.8px;
+  line-height: 1.45;
+  color: #475569;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 12;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.ws-thumb-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.ws-thumb-skeleton span {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: #E2E8F0;
+}
+
+.ws-page-thumb-num {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #64748B;
+}
+
+.ws-page-thumb-btn.is-active .ws-page-thumb-num {
+  color: #2563EB;
+  font-weight: 700;
+}
+
+/* Outline / Heading List */
+.ws-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-outline-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ws-outline-item:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.ws-outline-item.lvl-1 {
+  font-weight: 600;
+  color: #111827;
+}
+
+.ws-outline-item.lvl-2 {
+  padding-left: 16px;
+  font-weight: 500;
+}
+
+.ws-outline-item.lvl-3 {
+  padding-left: 24px;
+  font-size: 11.5px;
+  color: #64748B;
+}
+
+.ws-outline-pg {
+  font-size: 10.5px;
+  color: #94A3B8;
+  flex-shrink: 0;
+}
+
+.ws-outline-empty {
+  padding: 18px 8px;
+  text-align: center;
+  color: #64748B;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ws-nav-footer {
+  height: 38px;
+  border-top: 1px solid #EEF1F5;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  padding: 0 8px;
+  background: #FFFFFF;
+  flex-shrink: 0;
+}
+
+.ws-nav-foot-btn {
+  width: 30px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ws-nav-foot-btn:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.ws-nav-foot-btn.is-danger:hover {
+  background: #FEF2F2;
+  color: #DC2626;
+}
+
+/* Reopen Edge Tab saat Navigasi Kiri Ditutup */
+.ws-nav-reopen-rail {
+  width: 28px;
+  flex-shrink: 0;
+  background: #FFFFFF;
+  border-right: 1px solid #DDE2E8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+  gap: 6px;
+}
+
+.ws-nav-reopen-rail.hidden {
+  display: none !important;
+}
+
+/* ============================================================================
+   5. MAIN DOCUMENT CANVAS + HORIZONTAL & VERTICAL RULERS
+   ============================================================================ */
+.word-main-left {
+  flex: 1 1 0% !important;
+  display: flex !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  background: #E9EDF2 !important;
+}
+
+.word-desk {
+  background: #E9EDF2 !important;
+  background-image: none !important;
+  padding: 10px 20px 32px 20px !important;
+  flex: 1 1 0% !important;
+  overflow: auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+}
+
+/* Ruler Horizontal + Vertikal Layout */
+.ws-canvas-ruler-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.ws-hruler-row {
+  position: sticky;
+  top: 0;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 0 8px 26px;
+  background: #E9EDF2;
+  width: 100%;
+}
+
+.word-cm-ruler-wrap {
+  margin: 0 !important;
+}
+
+.word-cm-ruler {
+  height: 20px !important;
+  background: #FFFFFF !important;
+  border: 1px solid #DDE2E8 !important;
+  border-radius: 3px !important;
+  box-shadow: none !important;
+}
+
+.wcr-margin-shade {
+  background: #E9EDF2 !important;
+}
+
+.wcr-tick {
+  background: #94A3B8 !important;
+}
+
+.wcr-tick i {
+  color: #64748B !important;
+  font-style: normal;
+  font-size: 9px !important;
+}
+
+.wcr-marker {
+  width: 8px !important;
+  height: 8px !important;
+  background: #2563EB !important;
+  border-radius: 1px !important;
+  top: auto !important;
+  bottom: 0 !important;
+  font-size: 0 !important;
+  transform: translateX(-50%);
+}
+
+.wcr-marker.is-right {
+  transform: translateX(50%);
+}
+
+.ws-paper-with-vruler {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ws-paper-zoom-box {
+  position: relative;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.ws-paper-zoom-box > .smart-pages-stack,
+.ws-paper-zoom-box > .word-sheet-wrapper {
+  transform-origin: top left !important;
+  margin: 0 !important;
+  align-items: flex-start !important;
+}
+
+.ws-vruler-col {
+  width: 20px;
+  flex-shrink: 0;
+  padding-top: 22px;
+}
+
+.word-cm-vruler {
+  position: relative;
+  width: 20px;
+  background: #FFFFFF;
+  border: 1px solid #DDE2E8;
+  border-radius: 3px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.wvr-margin-shade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: #E9EDF2;
+  pointer-events: none;
+}
+
+.wvr-margin-shade.is-top {
+  top: 0;
+}
+
+.wvr-margin-shade.is-bottom {
+  bottom: 0;
+}
+
+.wvr-tick {
+  position: absolute;
+  right: 0;
+  height: 1px;
+  width: 4px;
+  background: #94A3B8;
+}
+
+.wvr-tick.is-major {
+  width: 7px;
+  background: #64748B;
+}
+
+.wvr-tick i {
+  position: absolute;
+  right: 9px;
+  top: -5px;
+  font-size: 8.5px;
+  font-style: normal;
+  color: #64748B;
+  line-height: 1;
+}
+
+/* Kertas Dokumen Putih Bersih dengan Shadow Sangat Halus */
+.smart-paper-sheet,
+.word-paper-sheet {
+  background: #FFFFFF;
+  border: 1px solid #DDE2E8 !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08) !important;
+}
+
+.smart-page-header-bar {
+  margin-bottom: 4px !important;
+}
+
+.smart-page-pill,
+.word-page-pill {
+  background: #FFFFFF !important;
+  border: 1px solid #DDE2E8 !important;
+  color: #64748B !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  border-radius: 4px !important;
+  padding: 2px 8px !important;
+  box-shadow: none !important;
+}
+
+/* Contextual Floating Selection Toolbar */
+.ws-float-sel-bar {
+  position: fixed;
+  z-index: 9500;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  background: #FFFFFF;
+  border: 1px solid #DDE2E8;
+  border-radius: 7px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+}
+
+.ws-float-sel-bar.hidden {
+  display: none !important;
+}
+
+.ws-fsb-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #334155;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.ws-fsb-btn:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.ws-fsb-btn.is-active {
+  background: #E8F0FF;
+  color: #2563EB;
+}
+
+.ws-fsb-hl {
+  background: #FEF08A;
+  color: #111827;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-weight: 700;
+  font-size: 10.5px;
+}
+
+.ws-fsb-sep {
+  width: 1px;
+  height: 16px;
+  background: #DDE2E8;
+  margin: 0 2px;
+}
+
+.ws-fsb-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: #2563EB;
+  color: #FFFFFF;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.ws-fsb-ai-btn:hover {
+  background: #1D4ED8;
+}
+
+/* Contextual Insert Menu bersih untuk Lembar Kerja (menggantikan deretan tombol placeholder) */
+.ws-inline-insert-wrap {
+  position: relative;
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 8px;
+}
+
+.ws-inline-insert-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px dashed #CBD5E1;
+  border-radius: 5px;
+  background: #F8FAFC;
+  color: #64748B;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 120ms ease, border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.ws-inline-insert-trigger:hover {
+  opacity: 1;
+  border-color: #2563EB;
+  color: #2563EB;
+  background: #E8F0FF;
+}
+
+.ws-inline-insert-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 220px;
+  background: #FFFFFF;
+  border: 1px solid #DDE2E8;
+  border-radius: 7px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  padding: 4px;
+  z-index: 60;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+}
+
+.ws-inline-insert-menu.hidden {
+  display: none !important;
+}
+
+.ws-inline-insert-menu .btn-add-canvas-block {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: #111827 !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-inline-insert-menu .btn-add-canvas-block:hover {
+  background: #F1F5F9 !important;
+  color: #2563EB !important;
+}
+
+/* Focus Mode */
+.word-workspace.is-focus-mode .ws-ribbon-shell,
+.word-workspace.is-focus-mode .ws-nav-panel,
+.word-workspace.is-focus-mode .ws-nav-reopen-rail,
+.word-workspace.is-focus-mode .ws-resize-handle,
+.word-workspace.is-focus-mode .copilot-drawer {
+  display: none !important;
+}
+
+/* Table Context Bar bersih */
+.smart-table-context-bar {
+  background: #F8FAFC !important;
+  border-bottom: 1px solid #DDE2E8 !important;
+  padding: 5px 12px !important;
+}
+
+.smart-tbl-badge {
+  background: #E8F0FF !important;
+  color: #2563EB !important;
+  border: 1px solid #BFDBFE !important;
+  border-radius: 4px !important;
+}
+
+.smart-tbl-btn {
+  border-radius: 5px !important;
+  border: 1px solid #DDE2E8 !important;
+  background: #FFFFFF !important;
+  color: #334155 !important;
+}
+
+.smart-tbl-btn:hover {
+  background: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+.smart-tbl-btn-primary {
+  background: #2563EB !important;
+  border-color: #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+.smart-tbl-btn-danger {
+  color: #DC2626 !important;
+}
+
+/* Right-click Context Menu (Tabel & Gambar) */
+.ws-context-menu {
+  position: fixed;
+  z-index: 9800;
+  min-width: 196px;
+  background: #FFFFFF;
+  border: 1px solid #DDE2E8;
+  border-radius: 7px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-context-menu.hidden {
+  display: none !important;
+}
+
+.ws-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #111827;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ws-ctx-item:hover {
+  background: #F1F5F9;
+}
+
+.ws-ctx-item.is-danger {
+  color: #DC2626;
+}
+
+.ws-ctx-item.is-danger:hover {
+  background: #FEF2F2;
+}
+
+.ws-ctx-sep {
+  height: 1px;
+  background: #EEF1F5;
+  margin: 2px 4px;
+}
+
+/* ============================================================================
+   6. AI COPILOT WORKSPACE PANEL (RIGHT, RESIZABLE, 4 MODES, CLEAN CHAT)
+   ============================================================================ */
+.copilot-drawer {
+  width: 368px;
+  min-width: 310px !important;
+  max-width: 560px !important;
+  background: #FFFFFF !important;
+  border-left: none !important;
+  box-shadow: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  flex-shrink: 0 !important;
+}
+
+.copilot-drawer.hidden {
+  display: none !important;
+}
+
+.copilot-drawer.is-drawer-wide {
+  width: clamp(540px, 46vw, 720px) !important;
+  max-width: 58vw !important;
+}
+
+/* Copilot Header bersih persis referensi */
+.cp-header {
+  height: 42px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid #EEF1F5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #FFFFFF;
+  flex-shrink: 0;
+}
+
+.cp-header-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cp-brand-icon {
+  color: #2563EB;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cp-header-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #111827;
+  white-space: nowrap;
+}
+
+.cp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #F0FDF4;
+  border: 1px solid #BBF7D0;
+  color: #15803D;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cp-status-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #16A34A;
+  display: inline-block;
+}
+
+.cp-status-pill.is-busy {
+  background: #E8F0FF;
+  border-color: #BFDBFE;
+  color: #2563EB;
+}
+
+.cp-status-pill.is-busy i {
+  background: #2563EB;
+}
+
+.cp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* 4 Mode Tabs (Buat Dokumen | Edit & Rapikan | Analisis | Template) */
+.cp-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #EEF1F5;
+  background: #FFFFFF;
+  flex-shrink: 0;
+}
+
+.cp-mode-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 4px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: #FFFFFF;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: center;
+  line-height: 1.15;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.cp-mode-tab:hover:not(.is-active) {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.cp-mode-tab.is-active {
+  background: #2563EB;
+  border-color: #2563EB;
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.cp-mode-tab svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Bar Model + Konteks Dokumen */
+.cp-controls-bar {
+  padding: 6px 10px;
+  border-bottom: 1px solid #EEF1F5;
+  background: #F8FAFC;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.cp-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cp-select {
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid #DDE2E8;
+  border-radius: 5px;
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 11.5px;
+  font-weight: 500;
+  min-width: 0;
+  flex: 1 1 0%;
+  cursor: pointer;
+}
+
+.cp-select:focus {
+  border-color: #2563EB;
+  outline: none;
+}
+
+.cp-context-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #E8F0FF;
+  color: #1E40AF;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.cp-context-banner-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-review-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cp-review-toggle input {
+  accent-color: #2563EB;
+}
+
+/* Chat Body & Clean Minimal Messages (No Bubble/Card Slop) */
+.cp-stage {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+}
+
+.cp-chatcol {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cp-messages-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #FFFFFF;
+}
+
+.cp-empty-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cp-intro-head h4 {
+  font-size: 14px;
+  font-weight: 700;
+  color: #111827;
+  margin: 0 0 3px;
+}
+
+.cp-intro-head p {
+  font-size: 12.5px;
+  color: #64748B;
+  margin: 0;
+  line-height: 1.45;
+}
+
+/* Chip Saran Dokumen (seperti Surat Keterangan, Surat Undangan, dll pada referensi) */
+.cp-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-doc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.cp-doc-chip:hover {
+  background: #E8F0FF;
+  border-color: #BFDBFE;
+  color: #2563EB;
+}
+
+.cp-doc-chip svg {
+  width: 13px;
+  height: 13px;
+  color: #64748B;
+}
+
+.cp-doc-chip:hover svg {
+  color: #2563EB;
+}
+
+/* Aksi Cepat 4-Tile Grid (persis bagian bawah referensi) */
+.cp-quick-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #111827;
+  margin: 2px 0 6px;
+}
+
+.cp-quick-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.cp-quick-tiles.is-2col {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.cp-quick-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 9px 6px;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.cp-quick-tile:hover {
+  background: #F1F5F9;
+  border-color: #2563EB;
+  color: #2563EB;
+}
+
+.cp-quick-tile svg {
+  width: 17px;
+  height: 17px;
+  color: #2563EB;
+}
+
+.cp-action-list-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.cp-action-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #111827;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.cp-action-row-btn:hover {
+  background: #E8F0FF;
+  border-color: #BFDBFE;
+  color: #2563EB;
+}
+
+.cp-action-row-btn svg {
+  width: 14px;
+  height: 14px;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.cp-action-row-btn:hover svg {
+  color: #2563EB;
+}
+
+/* Message Thread Sederhana (Tanpa Bubble Berlebihan) */
+.cp-msg {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border-bottom: 1px solid #F1F5F9;
+}
+
+.cp-msg.is-user {
+  background: #F3F5F8;
+  border: 1px solid #E5E9EF;
+  color: #111827;
+}
+
+.cp-msg.is-assistant {
+  background: #FFFFFF;
+  border: none;
+  border-bottom: 1px solid #EEF1F5;
+  padding: 6px 2px 10px;
+  color: #111827;
+}
+
+.cp-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: #64748B;
+}
+
+.cp-msg-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.cp-msg-role svg {
+  width: 13px;
+  height: 13px;
+  color: #2563EB;
+}
+
+.cp-msg-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.cp-msg-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #64748B;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.cp-msg-tool-btn:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.cp-msg-body {
+  color: #111827;
+  word-break: break-word;
+}
+
+.cp-msg-body code {
+  background: #F1F5F9;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 11.5px;
+}
+
+/* AI Review & Apply Box */
+.cp-review-box {
+  margin-top: 8px;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  background: #F8FAFC;
+  overflow: hidden;
+}
+
+.cp-review-head {
+  padding: 6px 10px;
+  background: #F1F5F9;
+  border-bottom: 1px solid #DDE2E8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.cp-review-diff-list {
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.cp-diff-item {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed #E2E8F0;
+}
+
+.cp-diff-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.cp-diff-label {
+  font-weight: 600;
+  color: #334155;
+  display: block;
+}
+
+.cp-diff-old {
+  display: inline-block;
+  background: #FEE2E2;
+  color: #991B1B;
+  text-decoration: line-through;
+  padding: 0 4px;
+  border-radius: 3px;
+  margin-right: 4px;
+}
+
+.cp-diff-new {
+  display: inline-block;
+  background: #DCFCE7;
+  color: #166534;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.cp-review-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 10px;
+  background: #FFFFFF;
+  border-top: 1px solid #EEF1F5;
+}
+
+.cp-btn-apply {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid #2563EB;
+  border-radius: 5px;
+  background: #2563EB;
+  color: #FFFFFF;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cp-btn-apply:hover {
+  background: #1D4ED8;
+}
+
+.cp-btn-sec {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid #DDE2E8;
+  border-radius: 5px;
+  background: #FFFFFF;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cp-btn-sec:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.cp-btn-reject:hover {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #DC2626;
+}
+
+.cp-applied-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #15803D;
+  background: #F0FDF4;
+  border: 1px solid #BBF7D0;
+  border-radius: 4px;
+  padding: 2px 7px;
+}
+
+.cp-rejected-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748B;
+  background: #F1F5F9;
+  border: 1px solid #DDE2E8;
+  border-radius: 4px;
+  padding: 2px 7px;
+}
+
+/* Composer Area (Docked Bottom) */
+.cp-composer-dock {
+  padding: 8px 10px 10px;
+  border-top: 1px solid #DDE2E8;
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cp-composer-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #DDE2E8;
+  border-radius: 7px;
+  background: #FFFFFF;
+  transition: border-color 120ms ease;
+}
+
+.cp-composer-box:focus-within {
+  border-color: #2563EB;
+}
+
+.cp-composer-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  border: none !important;
+  background: transparent !important;
+  resize: none;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #111827;
+  max-height: 92px;
+  min-height: 24px;
+  padding: 2px 0;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.cp-send-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 6px;
+  background: #2563EB;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease;
+}
+
+.cp-send-btn:hover {
+  background: #1D4ED8;
+}
+
+.cp-send-btn:disabled {
+  background: #94A3B8;
+  cursor: not-allowed;
+}
+
+.cp-stop-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid #FECACA;
+  border-radius: 6px;
+  background: #FEF2F2;
+  color: #DC2626;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cp-stop-btn:hover {
+  background: #FEE2E2;
+}
+
+/* ============================================================================
+   7. BOTTOM STATUS BAR (28px, ENTERPRISE MINIMAL)
+   ============================================================================ */
+.word-status-bar {
+  height: 28px !important;
+  min-height: 28px !important;
+  max-height: 28px !important;
+  padding: 0 12px !important;
+  background: #FFFFFF !important;
+  border-top: 1px solid #DDE2E8 !important;
+  color: #475569 !important;
+  font-size: 11.5px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  flex-shrink: 0 !important;
+  z-index: 40;
+}
+
+.word-status-bar .status-left,
+.word-status-bar .status-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.word-status-bar .status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #475569 !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  white-space: nowrap;
+  background: transparent !important;
+  border: none !important;
+  padding: 2px 4px !important;
+  border-radius: 4px;
+}
+
+.word-status-bar button.status-item {
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.word-status-bar button.status-item:hover {
+  background: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+.word-status-bar .status-sep {
+  color: #DDE2E8 !important;
+  user-select: none;
+}
+
+.word-status-bar .status-item svg {
+  width: 13.5px;
+  height: 13.5px;
+  color: #64748B;
+}
+
+.word-status-bar .status-spell-ok svg {
+  color: #16A34A;
+}
+
+.ws-view-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  border-right: 1px solid #DDE2E8;
+}
+
+.ws-status-icon-btn {
+  width: 24px;
+  height: 22px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ws-status-icon-btn:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.ws-status-icon-btn.is-active {
+  background: #E8F0FF;
+  border-color: #BFDBFE;
+  color: #2563EB;
+}
+
+.ws-status-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.word-status-bar .zoom-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.word-status-bar input[type="range"] {
+  width: 84px;
+  accent-color: #2563EB;
+  cursor: pointer;
+}
+
+.word-status-bar .zoom-btn {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #475569;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.word-status-bar .zoom-btn:hover {
+  background: #F1F5F9;
+  color: #111827;
+}
+
+.word-status-bar .status-zoom-pill {
+  min-width: 38px;
+  text-align: right;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  color: #111827 !important;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 2px !important;
+  cursor: pointer;
+}
+
+/* ============================================================================
+   8. COHESIVE ENTERPRISE STYLING FOR SECONDARY MODULES & FULL AI CHAT
+   ============================================================================ */
+.aichat-page-shell {
+  background: #F3F5F8 !important;
+}
+
+.aichat-hero-strip {
+  background: #FFFFFF !important;
+  border-bottom: 1px solid #DDE2E8 !important;
+  box-shadow: none !important;
+}
+
+.aichat-hero-badge,
+.aichat-new-btn,
+.aichat-send-btn,
+.aichat-btn-primary {
+  background: #2563EB !important;
+  background-image: none !important;
+  border-color: #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+.aichat-new-btn:hover,
+.aichat-send-btn:hover,
+.aichat-btn-primary:hover {
+  background: #1D4ED8 !important;
+}
+
+.aichat-bubble.is-user {
+  background: #E8F0FF !important;
+  color: #111827 !important;
+  border: 1px solid #BFDBFE !important;
+}
+
+.aichat-avatar.is-user {
+  background: #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+.aichat-avatar.is-bot {
+  background: #E8F0FF !important;
+  color: #2563EB !important;
+}
+
+.aichat-folder-btn.is-active,
+.aichat-session-item.is-active {
+  background: #E8F0FF !important;
+  color: #2563EB !important;
+}
+
+/* Modal bersih */
+.modal-card,
+.modal-box {
+  border-radius: 8px !important;
+  border: 1px solid #DDE2E8 !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16) !important;
+}
+
+/* Login screen selaras enterprise tanpa green gradient slop */
+.auth-login-shell,
+.login-overlay {
+  background: #F3F5F8 !important;
+  background-image: none !important;
+}
+
+.auth-login-card,
+.login-card {
+  border: 1px solid #DDE2E8 !important;
+  border-radius: 8px !important;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08) !important;
+}
+
+.mm-unit-pill.is-active {
+  background: #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+.pill-tab {
+  border-radius: 6px !important;
+  border: 1px solid #DDE2E8 !important;
+  background: #FFFFFF !important;
+  color: #475569 !important;
+  box-shadow: none !important;
+}
+
+.pill-tab:hover:not(.active) {
+  background: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+.pill-tab.active {
+  background: #2563EB !important;
+  background-image: none !important;
+  border-color: #2563EB !important;
+  color: #FFFFFF !important;
+  box-shadow: none !important;
+}
+
+.verify-school-banner {
+  background: #1E3A8A !important;
+  background-image: none !important;
+}
+
+.dfit-role-pill {
+  background: #2563EB !important;
+}
+
+.sig-el-selected {
+  outline-color: #2563EB !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16) !important;
+  background: rgba(232, 240, 255, 0.4) !important;
+}
+
+/* Mobile Header alignment */
+@media (max-width: 860px) {
+  header.app-header,
+  .app-header {
+    background: #FFFFFF !important;
+    background-image: none !important;
+    border-bottom: 1px solid #DDE2E8 !important;
+  }
+
+  .app-header-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .header-doc-meta,
+  .header-quick-actions,
+  .header-vsep,
+  .nav-overflow-wrap,
+  .ws-nav-panel,
+  .ws-nav-reopen-rail,
+  .ws-resize-handle,
+  .ws-vruler-col {
+    display: none !important;
+  }
+
+  .brand-title {
+    color: #111827 !important;
+  }
+
+  .brand-subtitle {
+    color: #64748B !important;
+  }
+
+  .mobile-bottom-item.active {
+    color: #2563EB !important;
+  }
+}
+
+/* ============================================================================
+   9. PRINT SAFETY (JANGAN MENGUBAH OUTPUT CETAK DOKUMEN)
+   ============================================================================ */
+@media print {
+  .ws-ribbon-shell,
+  .ws-nav-panel,
+  .ws-nav-reopen-rail,
+  .ws-resize-handle,
+  .ws-hruler-row,
+  .ws-vruler-col,
+  .ws-float-sel-bar,
+  .ws-context-menu,
+  .ws-inline-insert-wrap,
+  .copilot-drawer,
+  .word-status-bar {
+    display: none !important;
+  }
+
+  .ws-paper-with-vruler,
+  .ws-paper-zoom-box,
+  .ws-canvas-ruler-stage {
+    display: block !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .ws-paper-zoom-box > .smart-pages-stack,
+  .ws-paper-zoom-box > .word-sheet-wrapper {
+    width: 100% !important;
+    transform: none !important;
+  }
+
+  .smart-paper-sheet,
+  .word-paper-sheet {
+    border: none !important;
+    box-shadow: none !important;
+  }
+}

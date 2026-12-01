@@ -334,7 +334,7 @@ export function renderVaultView(container) {
           </div>
 
           <div class="view-header-actions">
-            <button type="button" id="btn-vault-normalize-all" class="btn btn-secondary" style="padding: 8px 14px; font-weight: 600; border-radius: 8px; font-size: 13px; border-color: #bbf7d0; color: #156c3b; background: #f0fdf4;" title="Rapikan penamaan file arsip gudang secara otomatis mengikuti isi dokumen">
+            <button type="button" id="btn-vault-normalize-all" class="btn btn-secondary" style="padding: 8px 14px; font-weight: 600; border-radius: 6px; font-size: 13px; border-color: #BFDBFE; color: #2563EB; background: #E8F0FF;" title="Rapikan penamaan file arsip gudang secara otomatis mengikuti isi dokumen">
               ${uiIcon('sparkle', 14)}
               <span>Rapikan Nama Arsip</span>
             </button>
@@ -879,7 +879,7 @@ function bindVaultEvents(container) {
   if (dropzone) {
     dropzone.ondragover = (e) => {
       e.preventDefault();
-      dropzone.style.outline = '2px dashed #156c3b';
+      dropzone.style.outline = '2px dashed #2563EB';
       dropzone.style.outlineOffset = '-8px';
     };
     dropzone.ondragleave = () => {

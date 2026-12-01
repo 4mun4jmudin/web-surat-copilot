@@ -135,6 +135,8 @@ async function requestSimdikEndpoint(wsStore, env, path, {
       method,
       headers: {
         'x-api-key': apiKey,
+        'Accept': 'application/json',
+        'User-Agent': 'AlHawari-DocBuilder-Server/1.0',
         ...(body ? { 'Content-Type': 'application/json' } : {})
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -145,8 +147,32 @@ async function requestSimdikEndpoint(wsStore, env, path, {
     try { json = text ? JSON.parse(text) : null; } catch { json = null; }
 
     if (!res.ok || json?.ok === false) {
-      const errMsg = json?.error || json?.message || `SIMDIK Core API merespons HTTP ${res.status}.`;
-      return { ok: false, status: res.status, error: errMsg, data: json };
+      const server = res.headers?.get?.('server') || '';
+      const cfRay = res.headers?.get?.('cf-ray') || '';
+      const cfMitigated = res.headers?.get?.('cf-mitigated') || '';
+      const contentType = res.headers?.get?.('content-type') || '';
+      const titleMatch = !json ? String(text || '').match(/<title[^>]*>([\s\S]{1,120}?)<\/title>/i) : null;
+      const htmlTitle = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : '';
+      const codeMatch = !json ? String(text || '').match(/\bError\s+(\d{3,4})\b/i) : null;
+      const cfErrorCode = codeMatch ? codeMatch[1] : '';
+      const diagnostics = {
+        ...(server ? { server } : {}),
+        ...(cfRay ? { cfRay } : {}),
+        ...(cfMitigated ? { cfMitigated } : {}),
+        ...(contentType ? { contentType } : {}),
+        ...(htmlTitle ? { htmlTitle } : {}),
+        ...(cfErrorCode ? { cfErrorCode } : {})
+      };
+      const diagParts = [
+        server ? `Server: ${server}` : '',
+        cfMitigated ? `cf-mitigated: ${cfMitigated}` : '',
+        cfErrorCode ? `Kode: ${cfErrorCode}` : '',
+        htmlTitle ? `Halaman: ${htmlTitle}` : '',
+        cfRay ? `Ray: ${cfRay}` : ''
+      ].filter(Boolean);
+      const errMsg = json?.error || json?.message
+        || `SIMDIK Core API merespons HTTP ${res.status}${diagParts.length ? ` (${diagParts.join(' | ')})` : '.'}`;
+      return { ok: false, status: res.status, error: errMsg, data: json, diagnostics };
     }
 
     return { ok: true, status: res.status, data: json || {} };
@@ -336,7 +362,10 @@ export async function fetchSimdikStudents(wsStore, env, query = {}, fetchImpl = 
   const rombelId = String(query.rombelId || '').trim();
   const schoolLevel = String(query.schoolLevel || '').trim().toUpperCase();
   const activeOnly = String(query.activeOnly ?? 'true').toLowerCase() !== 'false';
-  const allPages = String(query.allPages ?? '').toLowerCase() === 'true' || (!q && !nis && !nisn && !rombelId && Number(query.limit) > 500);
+  const explicitAllPages = String(query.allPages ?? '').toLowerCase() === 'true';
+  const hasNarrowFilter = Boolean(q || nis || nisn || rombelId);
+  const allPages = explicitAllPages
+    || (!hasNarrowFilter && (activeOnly || schoolLevel === 'SMP' || schoolLevel === 'SMK' || Number(query.limit) > 500));
 
   const buildPath = (page, limit) => {
     const sp = new URLSearchParams();
@@ -379,6 +408,10 @@ export async function fetchSimdikStudents(wsStore, env, query = {}, fetchImpl = 
   }
   if (schoolLevel === 'SMP' || schoolLevel === 'SMK') {
     normalized = normalized.filter(s => s.schoolLevel === schoolLevel);
+  }
+  const requestedLimit = Number(query.limit) || 0;
+  if (!explicitAllPages && requestedLimit > 0 && normalized.length > requestedLimit) {
+    normalized = normalized.slice(0, requestedLimit);
   }
 
   return {
@@ -574,6 +607,50 @@ export async function authenticateViaSimdikSso(wsStore, env, { identifier = '', 
       simdikRole: effectiveSimdikRole,
       mappedRole,
       mappedUnitId
+    }
+  };
+}
+
+/**
+ * Probe diagnostik ringan non-PII untuk memastikan apakah endpoint GET dan POST
+ * SIMDIK Core dapat ditembus langsung dari server runtime Netlify (atau terhalang WAF/Cloudflare).
+ */
+export async function probeSimdikRaw(wsStore, env, fetchImpl = globalThis.fetch) {
+  const { publicStatus } = await getSimdikConfigSafe(wsStore, env);
+  if (!publicStatus.configured) {
+    return { configured: false, baseUrl: publicStatus.baseUrl };
+  }
+  const [romRes, authProbe] = await Promise.all([
+    requestSimdikEndpoint(wsStore, env, '/api/external/rombels', { fetchImpl, timeoutMs: 10000 }),
+    requestSimdikEndpoint(wsStore, env, '/api/external/auth/login', {
+      method: 'POST',
+      body: { identifier: '', password: '' },
+      fetchImpl,
+      timeoutMs: 10000
+    })
+  ]);
+  const authReachedBackend = Boolean(
+    authProbe.status === 400
+    && authProbe.data
+    && authProbe.data.ok === false
+    && typeof authProbe.data.error === 'string'
+  );
+  return {
+    configured: true,
+    baseUrl: publicStatus.baseUrl,
+    rombels: {
+      ok: Boolean(romRes.ok),
+      status: romRes.status,
+      total: romRes.data?.total ?? null,
+      error: romRes.ok ? '' : romRes.error,
+      diagnostics: romRes.diagnostics || null
+    },
+    authLogin: {
+      ok: authReachedBackend,
+      status: authProbe.status,
+      reachedBackend: authReachedBackend,
+      error: authReachedBackend ? '' : authProbe.error,
+      diagnostics: authProbe.diagnostics || null
     }
   };
 }

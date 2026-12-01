@@ -333,8 +333,8 @@ export function renderAccessControlView(container) {
           </div>
 
           <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; font-size:12.5px; display:grid; gap:6px; margin-bottom:14px;">
-            <div><strong>Folder Root Drive:</strong> <a href="${escapeHtml(drive.rootFolderUrl || `https://drive.google.com/drive/folders/${drive.rootFolderId}`)}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:4px;color:#156c3b;font-weight:600;text-decoration:none;"><span>Persuratan Yayasan Al-Hawari — ${escapeHtml(activeUnitName)} (${escapeHtml(drive.rootFolderId)})</span>${uiIcon('externalLink', 12)}</a></div>
-            ${drive.sheetUrl ? `<div><strong>Google Sheet Master:</strong> <a href="${escapeHtml(drive.sheetUrl)}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:4px;color:#156c3b;font-weight:600;text-decoration:none;"><span>Buka DB_Persuratan_AlHawari</span>${uiIcon('externalLink', 12)}</a></div>` : ''}
+            <div><strong>Folder Root Drive:</strong> <a href="${escapeHtml(drive.rootFolderUrl || `https://drive.google.com/drive/folders/${drive.rootFolderId}`)}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:4px;color:#2563EB;font-weight:600;text-decoration:none;"><span>Persuratan Yayasan Al-Hawari — ${escapeHtml(activeUnitName)} (${escapeHtml(drive.rootFolderId)})</span>${uiIcon('externalLink', 12)}</a></div>
+            ${drive.sheetUrl ? `<div><strong>Google Sheet Master:</strong> <a href="${escapeHtml(drive.sheetUrl)}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:4px;color:#2563EB;font-weight:600;text-decoration:none;"><span>Buka DB_Persuratan_AlHawari</span>${uiIcon('externalLink', 12)}</a></div>` : ''}
             <div><strong>Sinkron Terakhir:</strong> ${drive.lastSyncAt ? new Date(drive.lastSyncAt).toLocaleString('id-ID') : 'Belum pernah'}</div>
             ${drive.lastError ? `<div style="color:#b91c1c;"><strong>Catatan Terakhir:</strong> ${escapeHtml(drive.lastError)}</div>` : ''}
           </div>

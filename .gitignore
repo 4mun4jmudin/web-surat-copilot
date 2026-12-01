@@ -6,3 +6,4 @@ akunlogin.txt
 apps-script/.clasp.json
 .env
 .env.*
+.local-dev-data/
