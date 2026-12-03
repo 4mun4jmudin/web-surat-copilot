@@ -101,6 +101,7 @@ export function buildPictureDrawingXml({
   wrapMode = 'in_line',
   offsetXCm = 0,
   offsetYCm = 0,
+  align = 'left',
   borderXml = ''
 } = {}) {
   const cx = Math.max(180000, Math.round(Number(widthCm || 3.0) * 360000));
@@ -149,13 +150,17 @@ export function buildPictureDrawingXml({
   const behindAttr = normWrap === 'behind' ? '1' : '0';
   const relHeight = normWrap === 'behind' ? '251658240' : '251660288';
   const wrapTag = normWrap === 'top_bottom' ? '<wp:wrapTopAndBottom/>' : '<wp:wrapNone/>';
+  const useCenteredAlign = posX === 0 && (align === 'center' || align === 'right');
+  const posHInner = useCenteredAlign
+    ? `<wp:align>${escapeXml(align)}</wp:align>`
+    : `<wp:posOffset>${posX}</wp:posOffset>`;
 
   return `
     <w:drawing>
       <wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${relHeight}" behindDoc="${behindAttr}" locked="0" layoutInCell="1" allowOverlap="1">
         <wp:simplePos x="0" y="0"/>
         <wp:positionH relativeFrom="column">
-          <wp:posOffset>${posX}</wp:posOffset>
+          ${posHInner}
         </wp:positionH>
         <wp:positionV relativeFrom="paragraph">
           <wp:posOffset>${posY}</wp:posOffset>
@@ -392,31 +397,31 @@ export function buildLetterMetaRecipientXml(block = {}) {
           <w:trPr><w:cantSplit/></w:trPr>
           <w:tc>
             <w:tcPr>
-              <w:tcW w:w="1300" w:type="dxa"/>
+              <w:tcW w:w="1450" w:type="dxa"/>
               <w:tcMar><w:top w:w="20" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tcMar>
             </w:tcPr>
             <w:p>
-              <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+              <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
               <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(lbl)}</w:t></w:r>
             </w:p>
           </w:tc>
           <w:tc>
             <w:tcPr>
-              <w:tcW w:w="220" w:type="dxa"/>
+              <w:tcW w:w="240" w:type="dxa"/>
               <w:tcMar><w:top w:w="20" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:left w:w="20" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tcMar>
             </w:tcPr>
             <w:p>
-              <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+              <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
               <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>:</w:t></w:r>
             </w:p>
           </w:tc>
           <w:tc>
             <w:tcPr>
-              <w:tcW w:w="7500" w:type="dxa"/>
+              <w:tcW w:w="7710" w:type="dxa"/>
               <w:tcMar><w:top w:w="20" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:left w:w="20" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tcMar>
             </w:tcPr>
             <w:p>
-              <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+              <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
               <w:r>
                 <w:rPr>
                   <w:sz w:val="24"/>
@@ -433,12 +438,14 @@ export function buildLetterMetaRecipientXml(block = {}) {
     parts.push(`
       <w:tbl>
         <w:tblPr>
-          <w:tblW w:w="0" w:type="auto"/>
+          <w:tblW w:w="9400" w:type="dxa"/>
+          <w:tblLayout w:type="fixed"/>
           <w:tblInd w:w="0" w:type="dxa"/>
           <w:tblBorders>
             <w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
           </w:tblBorders>
         </w:tblPr>
+        <w:tblGrid><w:gridCol w:w="1450"/><w:gridCol w:w="240"/><w:gridCol w:w="7710"/></w:tblGrid>
         ${rowsXml}
       </w:tbl>
     `);
@@ -479,10 +486,11 @@ export function buildLetterMetaRecipientXml(block = {}) {
  * Menghasilkan OOXML untuk Tabel Identitas Siswa/Pegawai (tanpa border, indent rapi)
  */
 export function buildIdentityTableXml(rows = [], colWidthsPct = null) {
+  const tableTotalW = 8800;
   const hasCustomW = Array.isArray(colWidthsPct) && colWidthsPct.length >= 2;
   const p0 = hasCustomW ? Math.max(10, Math.min(80, Number(colWidthsPct[0]) || 28)) : 28;
-  const w0 = hasCustomW ? Math.round(9400 * (p0 / 100)) : 2600;
-  const w1 = hasCustomW ? Math.max(1200, 9400 - w0) : 6800;
+  const w0 = hasCustomW ? Math.round(tableTotalW * (p0 / 100)) : 2500;
+  const w1 = hasCustomW ? Math.max(1200, tableTotalW - w0) : (tableTotalW - 2500);
 
   const rowsXml = rows.map(r => `
     <w:tr>
@@ -493,7 +501,7 @@ export function buildIdentityTableXml(rows = [], colWidthsPct = null) {
           <w:tcMar><w:top w:w="40" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tcMar>
         </w:tcPr>
         <w:p>
-          <w:pPr><w:spacing w:after="0" w:line="260" w:lineRule="auto"/></w:pPr>
+          <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="260" w:lineRule="auto"/></w:pPr>
           <w:r><w:rPr><w:sz w:val="24"/></w:rPr>${buildTextElement(r.label)}</w:r>
         </w:p>
       </w:tc>
@@ -503,7 +511,7 @@ export function buildIdentityTableXml(rows = [], colWidthsPct = null) {
           <w:tcMar><w:top w:w="40" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar>
         </w:tcPr>
         <w:p>
-          <w:pPr><w:spacing w:after="0" w:line="260" w:lineRule="auto"/></w:pPr>
+          <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="260" w:lineRule="auto"/></w:pPr>
           <w:r><w:rPr><w:sz w:val="24"/><w:b/></w:rPr>${buildTextElement(r.value)}</w:r>
         </w:p>
       </w:tc>
@@ -513,7 +521,8 @@ export function buildIdentityTableXml(rows = [], colWidthsPct = null) {
   return `
     <w:tbl>
       <w:tblPr>
-        <w:tblW w:w="0" w:type="auto"/>
+        <w:tblW w:w="${tableTotalW}" w:type="dxa"/>
+        <w:tblLayout w:type="fixed"/>
         <w:tblInd w:w="567" w:type="dxa"/>
         <w:tblBorders>
           <w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
@@ -527,10 +536,13 @@ export function buildIdentityTableXml(rows = [], colWidthsPct = null) {
 }
 
 /**
-/**
  * Menghasilkan OOXML drawing untuk Barcode QR Pengesahan Surat Keluar
  */
 export function buildQrDrawingXml(relId = 'rIdQr', widthCm = 2.4, heightCm = 2.4, opts = {}) {
+  const wrapMode = String(opts?.wrapMode || 'in_line').toLowerCase();
+  const align = opts?.align || 'left';
+  const isFloatingOverlay = wrapMode === 'front' || wrapMode === 'behind';
+  const reserveAfterTwips = isFloatingOverlay ? Math.max(240, Math.round((Number(heightCm) || 2.4) * 567) - 120) : 40;
   const drawing = buildPictureDrawingXml({
     relId,
     widthCm,
@@ -538,13 +550,14 @@ export function buildQrDrawingXml(relId = 'rIdQr', widthCm = 2.4, heightCm = 2.4
     docPrId: 99,
     name: 'QR Pengesahan Surat',
     fileName: 'qr.png',
-    wrapMode: opts?.wrapMode || 'in_line',
+    wrapMode,
     offsetXCm: opts?.offsetXCm || 0,
-    offsetYCm: opts?.offsetYCm || 0
+    offsetYCm: opts?.offsetYCm || 0,
+    align
   });
   return `
     <w:p>
-      <w:pPr><w:spacing w:before="80" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr>
+      <w:pPr><w:jc w:val="${escapeXml(align)}"/><w:spacing w:before="80" w:after="${reserveAfterTwips}" w:line="240" w:lineRule="auto"/></w:pPr>
       <w:r>${drawing}</w:r>
     </w:p>
   `.trim();
@@ -562,7 +575,10 @@ export function buildSignatureImageDrawingXml(
   align = 'center',
   opts = {}
 ) {
-  const jcXml = align === 'left' ? '' : `<w:jc w:val="${escapeXml(align)}"/>`;
+  const wrapMode = String(opts?.wrapMode || 'in_line').toLowerCase();
+  const isFloatingOverlay = wrapMode === 'front' || wrapMode === 'behind';
+  const reserveAfterTwips = isFloatingOverlay ? Math.max(240, Math.round((Number(heightCm) || 1.45) * 567) - 120) : 40;
+  const jcXml = `<w:jc w:val="${escapeXml(align || 'left')}"/>`;
   const drawing = buildPictureDrawingXml({
     relId,
     widthCm: widthCm || 3.1,
@@ -570,13 +586,14 @@ export function buildSignatureImageDrawingXml(
     docPrId,
     name: fileName,
     fileName,
-    wrapMode: opts?.wrapMode || 'in_line',
+    wrapMode,
     offsetXCm: opts?.offsetXCm || 0,
-    offsetYCm: opts?.offsetYCm || 0
+    offsetYCm: opts?.offsetYCm || 0,
+    align
   });
   return `
     <w:p>
-      <w:pPr>${jcXml}<w:spacing w:before="40" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr>
+      <w:pPr>${jcXml}<w:spacing w:before="40" w:after="${reserveAfterTwips}" w:line="240" w:lineRule="auto"/></w:pPr>
       <w:r>${drawing}</w:r>
     </w:p>
   `.trim();
@@ -621,19 +638,20 @@ export function buildLetterSignatureXml(sig, options = {}) {
           ${buildQrDrawingXml(resolvedQrRelId, qrCm, qrCm, {
             wrapMode: sig.qrWrapMode || 'in_line',
             offsetXCm: sig.qrOffsetXCm || 0,
-            offsetYCm: sig.qrOffsetYCm || 0
+            offsetYCm: sig.qrOffsetYCm || 0,
+            align: 'left'
           })}
           <w:p>
-            <w:pPr><w:spacing w:before="0" w:after="${qrSubCaption ? '10' : '40'}" w:line="200" w:lineRule="auto"/></w:pPr>
+            <w:pPr><w:jc w:val="left"/><w:spacing w:before="0" w:after="${qrSubCaption ? '10' : '40'}" w:line="200" w:lineRule="auto"/></w:pPr>
             <w:r><w:rPr><w:sz w:val="16"/><w:i/><w:color w:val="166534"/></w:rPr><w:t>${escapeXml(qrCaption)}</w:t></w:r>
           </w:p>
           ${qrSubCaption ? `
           <w:p>
-            <w:pPr><w:spacing w:before="0" w:after="40" w:line="200" w:lineRule="auto"/></w:pPr>
+            <w:pPr><w:jc w:val="left"/><w:spacing w:before="0" w:after="40" w:line="200" w:lineRule="auto"/></w:pPr>
             <w:r><w:rPr><w:sz w:val="17"/><w:b/><w:color w:val="166534"/></w:rPr><w:t>${escapeXml(qrSubCaption)}</w:t></w:r>
           </w:p>` : ''}
           <w:p>
-            <w:pPr><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+            <w:pPr><w:jc w:val="left"/><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
             <w:r>
               <w:rPr><w:sz w:val="24"/><w:b/><w:u w:val="single"/></w:rPr>
               <w:t>${escapeXml(name)}</w:t>
@@ -648,7 +666,7 @@ export function buildLetterSignatureXml(sig, options = {}) {
             offsetYCm: sig.kepsekOffsetYCm || 0
           })}
           <w:p>
-            <w:pPr><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+            <w:pPr><w:jc w:val="left"/><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
             <w:r>
               <w:rPr><w:sz w:val="24"/><w:b/><w:u w:val="single"/></w:rPr>
               <w:t>${escapeXml(name)}</w:t>
@@ -657,7 +675,7 @@ export function buildLetterSignatureXml(sig, options = {}) {
       `
       : `
           <w:p>
-            <w:pPr><w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+            <w:pPr><w:jc w:val="left"/><w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
             <w:r>
               <w:rPr><w:sz w:val="24"/><w:b/><w:u w:val="single"/></w:rPr>
               <w:t>${escapeXml(name)}</w:t>
@@ -697,47 +715,49 @@ export function buildLetterSignatureXml(sig, options = {}) {
         </w:r>
       </w:p>
     `
-    : `<w:p><w:r><w:t></w:t></w:r></w:p>`;
+    : `<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t></w:t></w:r></w:p>`;
 
   const rightCellInnerXml = showRight
     ? `
       <w:p>
-        <w:pPr><w:spacing w:before="180" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:pPr><w:jc w:val="left"/><w:spacing w:before="180" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
         <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(city)}, ${escapeXml(date)}</w:t></w:r>
       </w:p>
       <w:p>
-        <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+        <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
         <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(title)},</w:t></w:r>
       </w:p>
       ${signatureBodyXml}
       ${nip ? `
       <w:p>
-        <w:pPr><w:spacing w:after="0" w:line="220" w:lineRule="auto"/></w:pPr>
+        <w:pPr><w:jc w:val="left"/><w:spacing w:after="0" w:line="220" w:lineRule="auto"/></w:pPr>
         <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>${escapeXml(nip)}</w:t></w:r>
       </w:p>` : ''}
     `
-    : `<w:p><w:r><w:t></w:t></w:r></w:p>`;
+    : `<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t></w:t></w:r></w:p>`;
 
-  const totalTwips = 9800;
+  const totalTwips = Math.max(7500, Math.round(Number(options?.printableTwips) || 9400));
   const gapPctRaw = Number(sig.sigGapPct);
   const hasExplicitLayout = Number.isFinite(gapPctRaw) || Number.isFinite(Number(sig.leftColPct));
 
   if (showLeft && showRight) {
-    const leftPct = Math.max(26, Math.min(50, Number(sig.leftColPct) || 38));
-    const gapPct = Math.max(4, Math.min(32, Number.isFinite(gapPctRaw) ? gapPctRaw : 18));
-    const rightPct = Math.max(28, 100 - leftPct - gapPct);
+    const leftPct = Math.max(28, Math.min(48, Number(sig.leftColPct) || 38));
+    const gapPct = Math.max(6, Math.min(28, Number.isFinite(gapPctRaw) ? gapPctRaw : 18));
     const leftColW = Math.round((totalTwips * leftPct) / 100);
     const gapColW = Math.round((totalTwips * gapPct) / 100);
-    const rightColW = Math.max(2600, totalTwips - leftColW - gapColW);
+    const rightColW = Math.max(3000, totalTwips - leftColW - gapColW);
 
     return `
       <w:tbl>
         <w:tblPr>
-          <w:tblW w:w="0" w:type="auto"/>
+          <w:tblW w:w="${leftColW + gapColW + rightColW}" w:type="dxa"/>
+          <w:tblLayout w:type="fixed"/>
+          <w:jc w:val="center"/>
           <w:tblBorders>
             <w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
           </w:tblBorders>
         </w:tblPr>
+        <w:tblGrid><w:gridCol w:w="${leftColW}"/><w:gridCol w:w="${gapColW}"/><w:gridCol w:w="${rightColW}"/></w:tblGrid>
         <w:tr>
           <w:trPr><w:cantSplit/></w:trPr>
           <w:tc>
@@ -746,7 +766,7 @@ export function buildLetterSignatureXml(sig, options = {}) {
           </w:tc>
           <w:tc>
             <w:tcPr><w:tcW w:w="${gapColW}" w:type="dxa"/></w:tcPr>
-            <w:p><w:r><w:t></w:t></w:r></w:p>
+            <w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t></w:t></w:r></w:p>
           </w:tc>
           <w:tc>
             <w:tcPr><w:tcW w:w="${rightColW}" w:type="dxa"/></w:tcPr>
@@ -758,19 +778,22 @@ export function buildLetterSignatureXml(sig, options = {}) {
   }
 
   const singleGapPct = hasExplicitLayout
-    ? Math.max(40, Math.min(68, 42 + (Number.isFinite(gapPctRaw) ? gapPctRaw : 16)))
+    ? Math.max(40, Math.min(64, 42 + (Number.isFinite(gapPctRaw) ? gapPctRaw : 16)))
     : 56;
   const leftColW = Math.round((totalTwips * singleGapPct) / 100);
-  const rightColW = totalTwips - leftColW;
+  const rightColW = Math.max(3000, totalTwips - leftColW);
 
   return `
     <w:tbl>
       <w:tblPr>
-        <w:tblW w:w="0" w:type="auto"/>
+        <w:tblW w:w="${leftColW + rightColW}" w:type="dxa"/>
+        <w:tblLayout w:type="fixed"/>
+        <w:jc w:val="center"/>
         <w:tblBorders>
           <w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>
         </w:tblBorders>
       </w:tblPr>
+      <w:tblGrid><w:gridCol w:w="${leftColW}"/><w:gridCol w:w="${rightColW}"/></w:tblGrid>
       <w:tr>
         <w:trPr><w:cantSplit/></w:trPr>
         <w:tc>

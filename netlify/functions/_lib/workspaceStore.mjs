@@ -202,6 +202,119 @@ export function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('hex');
 }
 
+/**
+ * Menghasilkan sidik jari dokumen deterministik + segel kriptografi HMAC-SHA256
+ * untuk catatan verifikasi QR agar isi surat resmi tidak dapat dipalsukan/dimanipulasi.
+ */
+export function buildCanonicalVerificationString(record = {}) {
+  return [
+    String(record.verificationId || '').trim(),
+    String(record.unitId || 'smk').trim().toLowerCase(),
+    String(record.nomorSurat || '-').trim(),
+    String(record.title || '').trim(),
+    String(record.perihal || '').trim(),
+    String(record.recipientName || '-').trim(),
+    String(record.tanggalSurat || '-').trim(),
+    String(record.schoolName || '').trim(),
+    String(record.signerRole || '').trim(),
+    String(record.signerName || '').trim(),
+    String(record.issuedAt || '').trim()
+  ].join('|');
+}
+
+export function computeVerificationSeal(record = {}, secret = '') {
+  const canonical = buildCanonicalVerificationString(record);
+  const hashHex = sha256Hex(canonical).toUpperCase();
+  const docFingerprint = `${hashHex.slice(0, 4)}-${hashHex.slice(4, 8)}-${hashHex.slice(8, 12)}-${hashHex.slice(12, 16)}`;
+  if (!secret) {
+    return { docFingerprint, signatureMac: '' };
+  }
+  const signatureMac = crypto
+    .createHmac('sha256', String(secret))
+    .update(canonical)
+    .digest('hex');
+  return { docFingerprint, signatureMac };
+}
+
+export function verifyVerificationSeal(record = {}, secret = '') {
+  if (!record || typeof record !== 'object') {
+    return { cryptoVerified: false, integrityStatus: 'invalid', docFingerprint: '' };
+  }
+  const { docFingerprint, signatureMac } = computeVerificationSeal(record, secret);
+  if (!record.signatureMac) {
+    return {
+      cryptoVerified: false,
+      integrityStatus: 'legacy',
+      docFingerprint: record.docFingerprint || docFingerprint
+    };
+  }
+  if (!secret) {
+    return {
+      cryptoVerified: false,
+      integrityStatus: 'unverifiable',
+      docFingerprint: record.docFingerprint || docFingerprint
+    };
+  }
+  try {
+    const incomingBuf = Buffer.from(String(record.signatureMac), 'hex');
+    const expectedBuf = Buffer.from(signatureMac, 'hex');
+    const match = incomingBuf.length === expectedBuf.length && crypto.timingSafeEqual(incomingBuf, expectedBuf);
+    return {
+      cryptoVerified: match,
+      integrityStatus: match ? 'verified' : 'tampered',
+      docFingerprint: record.docFingerprint || docFingerprint
+    };
+  } catch {
+    return { cryptoVerified: false, integrityStatus: 'tampered', docFingerprint };
+  }
+}
+
+// =========================================================================
+// RATE LIMITER LOGIN (ANTI BRUTE-FORCE RINGAN DI MEMORI + OPSIONAL BLOB)
+// =========================================================================
+const LOGIN_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 menit
+const LOGIN_MAX_FAILURES = 8;
+const loginAttemptsMap = new Map();
+
+export function checkLoginRateLimit(key, nowMs = Date.now()) {
+  const k = String(key || '').toLowerCase().trim();
+  if (!k) return { allowed: true, remaining: LOGIN_MAX_FAILURES, retryAfterSec: 0 };
+  const entry = loginAttemptsMap.get(k);
+  if (!entry) return { allowed: true, remaining: LOGIN_MAX_FAILURES, retryAfterSec: 0 };
+  if (nowMs - entry.firstFailAt > LOGIN_RATE_WINDOW_MS) {
+    loginAttemptsMap.delete(k);
+    return { allowed: true, remaining: LOGIN_MAX_FAILURES, retryAfterSec: 0 };
+  }
+  if (entry.count >= LOGIN_MAX_FAILURES) {
+    const retryAfterSec = Math.max(1, Math.ceil((LOGIN_RATE_WINDOW_MS - (nowMs - entry.firstFailAt)) / 1000));
+    return { allowed: false, remaining: 0, retryAfterSec };
+  }
+  return { allowed: true, remaining: Math.max(0, LOGIN_MAX_FAILURES - entry.count), retryAfterSec: 0 };
+}
+
+export function recordLoginFailure(key, nowMs = Date.now()) {
+  const k = String(key || '').toLowerCase().trim();
+  if (!k) return;
+  const entry = loginAttemptsMap.get(k);
+  if (!entry || (nowMs - entry.firstFailAt > LOGIN_RATE_WINDOW_MS)) {
+    loginAttemptsMap.set(k, { count: 1, firstFailAt: nowMs });
+  } else {
+    entry.count += 1;
+    loginAttemptsMap.set(k, entry);
+  }
+  // Cegah pertumbuhan memori tak terbatas
+  if (loginAttemptsMap.size > 500) {
+    for (const [ek, ev] of loginAttemptsMap.entries()) {
+      if (nowMs - ev.firstFailAt > LOGIN_RATE_WINDOW_MS) loginAttemptsMap.delete(ek);
+    }
+  }
+}
+
+export function clearLoginFailures(key) {
+  const k = String(key || '').toLowerCase().trim();
+  if (k) loginAttemptsMap.delete(k);
+}
+
 function base64UrlEncode(input) {
   return Buffer.from(input).toString('base64url');
 }

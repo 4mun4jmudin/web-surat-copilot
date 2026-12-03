@@ -223,6 +223,25 @@
     flex-shrink: 0;
   }
 
+  .mm-btn-preview-toggle {
+    background: #ECFDF5;
+    border-color: #10B981;
+    color: #047857;
+    font-weight: 600;
+  }
+
+  .mm-btn-preview-toggle:hover {
+    background: #D1FAE5;
+    border-color: #059669;
+    color: #065F46;
+  }
+
+  .mm-btn-preview-toggle.is-active {
+    background: #EFF6FF;
+    border-color: #2563EB;
+    color: #1D4ED8;
+  }
+
   .mm-btn {
     display: inline-flex;
     align-items: center;

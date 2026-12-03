@@ -588,6 +588,17 @@ export function applySignatureModeToDocModel(docModel, options = {}) {
   return cloned;
 }
 
+function buildCloudVerifyHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const token = localStorage.getItem('ai_docbuilder_auth_token') || '';
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {}
+  }
+  return headers;
+}
+
 /**
  * Register a newly authorized SAH outgoing letter on Netlify Functions + Blobs (/api/verify).
  */
@@ -598,7 +609,7 @@ export async function registerVerificationInCloud(payload) {
   try {
     const res = await fetch('/verify-letter', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildCloudVerifyHeaders(),
       body: JSON.stringify(payload),
       signal: controller?.signal
     });
@@ -657,7 +668,7 @@ export async function registerBatchVerificationsInCloud(payloads = [], { chunkSi
     try {
       const res = await fetch('/verify-letter', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildCloudVerifyHeaders(),
         body: JSON.stringify({ batch: true, items: chunk }),
         signal: controller?.signal
       });
@@ -707,7 +718,7 @@ export async function updateCloudVerificationStatus({ verificationId, manageToke
   try {
     const res = await fetch('/verify-letter', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildCloudVerifyHeaders(),
       body: JSON.stringify({ verificationId, manageToken, status, reason }),
       signal: controller?.signal
     });

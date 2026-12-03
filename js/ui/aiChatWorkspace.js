@@ -302,12 +302,22 @@ function applyActionToStoreWorkspace(action, explicitWorkspace = '') {
           kopGallery: state.kopGallery || []
         });
       }
+      if (patchResult.appliedCount === 0 && !patchResult.pageSetupUpdates) {
+        return {
+          targetWorkspace: 'canvas',
+          appliedCount: 0,
+          changes: [],
+          warnings: patchResult.warnings || [],
+          undoBackup: null
+        };
+      }
       store.clearActiveUploadedDocx();
       store.setState({ document: patchedDoc, docxViewMode: 'canvas' }, true);
       return {
         targetWorkspace: 'canvas',
-        appliedCount: patchResult.appliedCount || 1,
+        appliedCount: patchResult.appliedCount ?? 0,
         changes: patchResult.changes || [],
+        warnings: patchResult.warnings || [],
         undoBackup: { workspace: 'canvas', prevDocument: baseDoc, prevOpts }
       };
     }
@@ -369,11 +379,22 @@ function applyActionToStoreWorkspace(action, explicitWorkspace = '') {
       };
     }
 
+    if (patchResult.mode !== 'restructure_needed' && patchResult.appliedCount === 0 && !patchResult.pageSetupUpdates) {
+      return {
+        targetWorkspace: 'smart-canvas',
+        appliedCount: 0,
+        changes: [],
+        warnings: patchResult.warnings || [],
+        undoBackup: null
+      };
+    }
+
     store.setState({ smartDocument: nextSmart }, false);
     return {
       targetWorkspace: 'smart-canvas',
-      appliedCount: patchResult.appliedCount || 1,
+      appliedCount: patchResult.mode === 'restructure_needed' ? 1 : (patchResult.appliedCount ?? 0),
       changes: patchResult.changes || [],
+      warnings: patchResult.warnings || [],
       undoBackup: { workspace: 'smart-canvas', prevSmartDocument: prevSmartBackup, prevOpts }
     };
   }
@@ -416,6 +437,7 @@ const sharedUndoMap = new Map(); // msgId -> undoBackup (berbagi lintas remount 
 const drawerWideStateMap = new Map(); // editorKey -> boolean (pertahankan Mode Fokus saat re-render kanvas)
 const drawerModeTabMap = new Map(); // editorKey -> 'create' | 'edit' | 'analyze' | 'template'
 const drawerContextMap = new Map(); // editorKey -> 'whole' | 'page' | 'selection' | 'attached' | 'template' | 'school'
+const drawerReviewBeforeMap = new Map(); // editorKey -> boolean (default false agar sidebar editor langsung terapkan)
 const connectedControllers = new Set();
 
 const COPILOT_CONTEXT_LABELS = {
@@ -476,7 +498,9 @@ function initChatController(rootEl, config = {}) {
   let activeContextScope = drawerContextMap.get(drawerKey) || 'whole'; // 'whole' | 'page' | 'selection' | 'attached' | 'template' | 'school'
   let pinnedSelectionText = '';
   let isPanelPinned = getPersistedPanelPrefs().copilotPinned;
-  let reviewBeforeApply = !store.getChatAutoApply();
+  let reviewBeforeApply = isFull
+    ? !store.getChatAutoApply()
+    : (drawerReviewBeforeMap.has(drawerKey) ? Boolean(drawerReviewBeforeMap.get(drawerKey)) : false);
   let templatesCollapsed = false;
   let isGenerating = false;
   let activeAbortController = null;
@@ -572,10 +596,22 @@ function initChatController(rootEl, config = {}) {
             `).join('');
 
         let footerControls = '';
+        let warningBoxHtml = '';
         if (status === 'applied') {
           footerControls = `
             <span class="cp-applied-badge">${uiIcon('check', 12)} Diterapkan</span>
             ${hasUndo ? `<button type="button" class="cp-btn-sec" data-msg-act="undo" data-msg-id="${esc(m.id)}" title="Kembalikan dokumen sebelum edit AI">${uiIcon('rotateCcw', 13)} Undo AI Edit</button>` : ''}
+          `;
+        } else if (status === 'no_changes') {
+          const warnList = Array.isArray(m.action.warnings) && m.action.warnings.length > 0
+            ? m.action.warnings.slice(0, 3).join('; ')
+            : 'Target blok atau teks yang dikirim AI tidak cocok dengan isi dokumen saat ini.';
+          warningBoxHtml = `<div class="cp-warning-note">Belum ada teks di kanvas yang berubah (${esc(warnList)}).</div>`;
+          footerControls = `
+            <span class="cp-nochanges-badge">Belum Ada Perubahan</span>
+            <button type="button" class="cp-btn-apply" data-msg-act="retry-comprehensive" data-msg-id="${esc(m.id)}" title="Minta AI memindai seluruh halaman dan menerapkan ulang perubahan secara menyeluruh">
+              ${uiIcon('refresh', 13)} <span>Edit Ulang Menyeluruh</span>
+            </button>
           `;
         } else if (status === 'rejected') {
           footerControls = `
@@ -597,9 +633,10 @@ function initChatController(rootEl, config = {}) {
           <div class="cp-review-box">
             <div class="cp-review-head">
               <span>${isCreate ? 'Pratinjau Dokumen AI' : 'Pratinjau Perubahan (Sebelum vs Sesudah)'}</span>
-              <span>${items.length || 1} item</span>
+              <span>${items.length} item</span>
             </div>
             <div class="cp-review-diff-list">${diffRowsHtml}</div>
+            ${warningBoxHtml}
             <div class="cp-review-actions">${footerControls}</div>
           </div>
         `;
@@ -1358,6 +1395,29 @@ function initChatController(rootEl, config = {}) {
       applyMeta = applyActionToStoreWorkspace(msg.action, targetWs);
     }
 
+    const appliedCount = typeof applyMeta?.appliedCount === 'number'
+      ? applyMeta.appliedCount
+      : (Array.isArray(applyMeta?.changes) ? applyMeta.changes.length : (msg.action.type === 'create_letter' ? 1 : 0));
+    const appliedChanges = Array.isArray(applyMeta?.changes) ? applyMeta.changes : [];
+    const appliedWarnings = Array.isArray(applyMeta?.warnings) ? applyMeta.warnings : [];
+
+    if (msg.action.type === 'edit_letter' && appliedCount === 0 && appliedChanges.length === 0) {
+      store.updateChatMessage(session.id, msg.id, {
+        action: {
+          ...msg.action,
+          status: 'no_changes',
+          appliedWorkspace: targetWs,
+          changes: [],
+          warnings: appliedWarnings
+        }
+      });
+      if (!silent) {
+        showToast('Belum ada teks dokumen yang cocok untuk diubah. Tekan "Edit Ulang Menyeluruh" agar AI memindai seluruh halaman.', 'warning');
+      }
+      refreshConnectedChatControllers();
+      return;
+    }
+
     if (applyMeta?.undoBackup) {
       sharedUndoMap.set(msg.id, applyMeta.undoBackup);
     }
@@ -1367,12 +1427,17 @@ function initChatController(rootEl, config = {}) {
         ...msg.action,
         status: 'applied',
         appliedWorkspace: targetWs,
-        ...(Array.isArray(applyMeta?.changes) ? { changes: applyMeta.changes } : {})
+        changes: appliedChanges,
+        warnings: appliedWarnings
       }
     });
 
     if (!silent) {
-      showToast(`Perubahan AI diterapkan ke ${targetWs === 'canvas' ? 'Lembar Kerja' : 'Word Pro'}.`, 'success');
+      const wsLabel = targetWs === 'canvas' ? 'Lembar Kerja' : 'Word Pro';
+      const detailCount = msg.action.type === 'edit_letter' && appliedChanges.length > 0
+        ? ` (${appliedChanges.length} bagian diperbarui)`
+        : '';
+      showToast(`Perubahan AI diterapkan langsung di ${wsLabel}${detailCount}.`, 'success');
     }
     refreshConnectedChatControllers();
   }
@@ -1425,9 +1490,13 @@ function initChatController(rootEl, config = {}) {
     }
 
     const session = store.getActiveChatSession();
-    const defaultMode = activeModeTab === 'analyze'
-      ? 'consult'
-      : (['smart_consult', 'consult', 'direct_apply'].includes(session?.aiInteractionMode) ? session.aiInteractionMode : 'smart_consult');
+    // Di dalam sidebar editor (Lembar Kerja / Word Pro), selalu gunakan mode eksekusi langsung (direct_apply)
+    // kecuali tab Analisis aktif — jangan pernah mewarisi mode diskusi dari tab AI Asisten.
+    const defaultMode = !isFull
+      ? (activeModeTab === 'analyze' ? 'consult' : 'direct_apply')
+      : (activeModeTab === 'analyze'
+          ? 'consult'
+          : (['smart_consult', 'consult', 'direct_apply'].includes(session?.aiInteractionMode) ? session.aiInteractionMode : 'smart_consult'));
     const effectiveMode = forceExecutionMode || defaultMode;
     const attachmentsToSend = [...pendingAttachments];
     const attMeta = attachmentsToSend.map(({ id, name, mimeType, sizeKb }) => ({ id, name, mimeType, sizeKb }));
@@ -1453,7 +1522,7 @@ function initChatController(rootEl, config = {}) {
       if (targetWs !== 'none') {
         if (!isFull && activeContextScope === 'page' && typeof config.getActivePageSnapshot === 'function') {
           docSnap = config.getActivePageSnapshot();
-        } else if (activeContextScope !== 'attached' || attachmentsToSend.length === 0) {
+        } else {
           docSnap = typeof config.getSnapshot === 'function'
             ? config.getSnapshot()
             : buildActiveSnapshotFromStore(targetWs).snapshot;
@@ -1465,7 +1534,10 @@ function initChatController(rootEl, config = {}) {
       const priorMsgs = (latestSession.messages || []).filter(m => m.id !== userMsg.id);
 
       const preferredUnitPref = rootEl.querySelector('[data-chat-select="unit"]')?.value || latestSession.targetUnitPreference || 'auto';
-      const activeDocEffectiveSchool = store.getEffectiveSchoolForDocument();
+      const activeDocForSchool = config.editorKind === 'smart-canvas'
+        ? store.getState().smartDocument
+        : (config.editorKind === 'canvas' ? store.getState().document : null);
+      const activeDocEffectiveSchool = store.getEffectiveSchoolForDocument(activeDocForSchool);
 
       // Perkaya pesan dengan ruang lingkup konteks dokumen yang dipilih pengguna
       let contextualMessage = userMsg.text;
@@ -1477,6 +1549,8 @@ function initChatController(rootEl, config = {}) {
           }
         } else if (activeContextScope === 'page') {
           contextualMessage = `[KONTEKS: HALAMAN AKTIF]\n${userMsg.text}`;
+        } else if (activeContextScope === 'attached' && attachmentsToSend.length > 0) {
+          contextualMessage = `[KONTEKS: PRIORITASKAN DATA DARI DOKUMEN TERLAMPIR (${attMeta.map(a => a.name).join(', ')}) UNTUK MENYESUAIKAN SELURUH HALAMAN DOKUMEN AKTIF]\n${userMsg.text}`;
         } else if (activeContextScope === 'school') {
           contextualMessage = `[KONTEKS: DATA INSTANSI AKTIF — ${activeDocEffectiveSchool?.schoolName || 'Sekolah'}, Kepsek: ${activeDocEffectiveSchool?.principalName || '-'}]\n${userMsg.text}`;
         } else if (activeContextScope === 'template') {
@@ -1540,11 +1614,12 @@ function initChatController(rootEl, config = {}) {
       activeAbortController = null;
       renderAll();
 
-      // Jangan menimpa dokumen tanpa kontrol pengguna saat Tinjau Dulu aktif
-      const shouldAutoApply = actionObj && !reviewBeforeApply && (
-        effectiveMode === 'direct_apply'
-        || (effectiveMode === 'smart_consult' && store.getChatAutoApply())
-      );
+      // Di sidebar editor (!isFull), terapkan langsung di tempat (in-place) kecuali pengguna mencentang "Tinjau Dulu".
+      const shouldAutoApply = Boolean(actionObj && !reviewBeforeApply && (
+        !isFull
+          ? (effectiveMode === 'direct_apply')
+          : (effectiveMode === 'direct_apply' || (effectiveMode === 'smart_consult' && store.getChatAutoApply()))
+      ));
       if (shouldAutoApply) {
         await applyMessageAction(savedBotMsg.id, config.editorKind || actionObj.targetWorkspace);
       }
@@ -1619,7 +1694,11 @@ function initChatController(rootEl, config = {}) {
 
     rootEl.querySelector('[data-chat-toggle="review-before"]')?.addEventListener('change', (e) => {
       reviewBeforeApply = Boolean(e.target.checked);
-      store.setChatAutoApply(!reviewBeforeApply);
+      if (!isFull) {
+        drawerReviewBeforeMap.set(drawerKey, reviewBeforeApply);
+      } else {
+        store.setChatAutoApply(!reviewBeforeApply);
+      }
     });
 
     rootEl.querySelector('[data-chat-act="open-sidebar"]')?.addEventListener('click', () => {
@@ -1771,7 +1850,7 @@ function initChatController(rootEl, config = {}) {
     rootEl.querySelectorAll('[data-outline-draft]').forEach(btn => {
       btn.onclick = () => sendUserPrompt(
         'Silakan buatkan draf surat lengkap sesuai kerangka rencana yang sudah disepakati di atas.',
-        { forceExecutionMode: 'smart_consult' }
+        { forceExecutionMode: isFull ? 'smart_consult' : 'direct_apply' }
       );
     });
 
@@ -1845,6 +1924,17 @@ function initChatController(rootEl, config = {}) {
     rootEl.querySelectorAll('[data-msg-act="apply"]').forEach(btn => {
       btn.onclick = () => applyMessageAction(btn.dataset.msgId, btn.dataset.ws || '');
     });
+    rootEl.querySelectorAll('[data-msg-act="retry-comprehensive"]').forEach(btn => {
+      btn.onclick = () => {
+        const sess = store.getActiveChatSession();
+        const msg = (sess?.messages || []).find(m => m.id === btn.dataset.msgId);
+        const origInstr = msg?.action?.userInstruction || '';
+        const retryPrompt = origInstr
+          ? `Ulangi dan terapkan secara MENYELURUH di SEMUA halaman dokumen (termasuk seluruh paragraf, Tiba di, tabel SPPD Poin 1-8, footer SPPD, dan tabel Keterangan Halaman 2-4) menggunakan operasi "replaceAll" dan "setTableCell" yang tepat untuk instruksi berikut: ${origInstr}`
+          : 'Pindai ulang SEMUA halaman dokumen secara menyeluruh dan terapkan perubahan yang diminta sebelumnya menggunakan replaceAll dan setTableCell di semua halaman yang relevan.';
+        sendUserPrompt(retryPrompt, { forceExecutionMode: 'direct_apply' });
+      };
+    });
     rootEl.querySelectorAll('[data-msg-act="reject"]').forEach(btn => {
       btn.onclick = () => rejectMessageAction(btn.dataset.msgId);
     });
@@ -1874,6 +1964,7 @@ function initChatController(rootEl, config = {}) {
     });
     rootEl.querySelectorAll('[data-msg-act="open-editor"]').forEach(btn => {
       btn.onclick = () => {
+        if (!isFull) return;
         const ws = btn.dataset.ws || 'smart-canvas';
         if (typeof config.onOpenEditorTab === 'function') config.onOpenEditorTab(ws);
         else document.querySelector(`.nav-tab[data-tab="${ws}"]`)?.click();

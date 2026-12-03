@@ -191,7 +191,7 @@ const server = http.createServer(async (req, res) => {
 
       const webRes = await handleVerifyRequest(
         webReq,
-        { params: verifyMatch[1] ? { id: decodeURIComponent(verifyMatch[1]) } : {}, wsStoreFactory },
+        { params: verifyMatch[1] ? { id: decodeURIComponent(verifyMatch[1]) } : {}, wsStoreFactory, env: localEnv, requireAuth: true },
         verifyStoreFactory
       );
       await sendWebResponse(res, webRes);

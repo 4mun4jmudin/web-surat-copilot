@@ -840,14 +840,20 @@ test('AI Petakan Placeholder Cepat & Pintar: Masking Base64/TTD agar payload rin
     assert.equal(capturedReqBody.includes('AAAA'), false, 'Request ke server AI tidak boleh mengirim string Base64 gambar');
     assert.ok(aiRes.html.includes('{{NAMA_SISWA}}'));
     assert.ok(aiRes.html.includes('{{KELAS_JURUSAN}}'));
-    assert.ok(aiRes.html.includes('[[TABEL_MAIL_MERGE]]'), 'Tabel statis diganti ke [[TABEL_MAIL_MERGE]] agar adaptif terhadap Excel');
+    // Wajib menimpa tabel yang SUDAH ADA secara in-place (TIDAK membuat tabel baru / mengganti dengan [[TABEL_MAIL_MERGE]])
+    assert.equal((aiRes.html.match(/<table\b/gi) || []).length, 2, 'Jumlah <table> wajib tetap 2 (1 tabel rincian asli + 1 tabel TTD), dilarang membuat tabel baru');
+    assert.equal(aiRes.html.includes('[[TABEL_MAIL_MERGE]]'), false, 'Tabel contoh yang sudah ada wajib ditimpa in-place, bukan diganti marker baru');
+    assert.ok(aiRes.html.includes('{{rupiah:SPP_X}}'), 'Baris SPP pada tabel asli wajib tertimpa {{rupiah:SPP_X}}');
+    assert.ok(aiRes.html.includes('{{rupiah:SERAGAM}}'), 'Kolom Excel tambahan wajib disisipkan di DALAM tabel yang sama');
+    assert.ok(aiRes.html.includes('{{rupiah:PKL}}'), 'Kolom PKL wajib disisipkan di DALAM tabel yang sama');
+    assert.ok(aiRes.html.includes('{{rupiah:JUMLAH}}'), 'Baris JUMLAH TOTAL wajib tertimpa {{rupiah:JUMLAH}}');
     assert.ok(aiRes.html.includes('Catatan :'), 'Catatan kaki wajib utuh');
     assert.ok(aiRes.html.includes('data-smart-role="signature"'), 'Blok TTD asli wajib dipulihkan utuh');
     assert.ok(aiRes.html.includes(hugeFakeBase64), 'Gambar Base64 Kop/TTD wajib dipulihkan utuh');
     assert.equal(aiRes.tableConfig.breakdownItems.length, 3);
     assert.equal(aiRes.tableConfig.totalField, 'JUMLAH');
 
-    // 3. Fallback heuristik lokal bila jaringan error -> tetap sukses cepat & memetakan Excel
+    // 3. Fallback heuristik lokal bila jaringan error -> tetap sukses cepat & menimpa tabel asli in-place
     globalThis.fetch = async () => { throw new Error('Network down'); };
     const fallbackRes = await mapPlaceholdersToCanvasTemplateWithAi({
       masterHtml: sampleCanvasHtml,
@@ -855,16 +861,70 @@ test('AI Petakan Placeholder Cepat & Pintar: Masking Base64/TTD agar payload rin
       sampleRows
     });
     assert.ok(fallbackRes.html.includes('{{NAMA_SISWA}}'));
-    assert.ok(fallbackRes.html.includes('[[TABEL_MAIL_MERGE]]'));
+    assert.equal((fallbackRes.html.match(/<table\b/gi) || []).length, 2, 'Fallback lokal wajib menjaga jumlah tabel tetap sama');
+    assert.ok(fallbackRes.html.includes('{{rupiah:SPP_X}}'));
+    assert.ok(fallbackRes.html.includes('{{rupiah:SERAGAM}}'));
+    assert.ok(fallbackRes.html.includes('{{rupiah:JUMLAH}}'));
     assert.ok(fallbackRes.tableConfig.breakdownItems.some(i => i.field === 'SERAGAM'));
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  // Direct heuristic verification
+  // Direct heuristic verification (termasuk skenario 2 tabel: Identitas KV + Rincian + TTD + Kunci QR sebelum SAH)
   const localDirect = heuristicMapCanvasWithExcel({ masterHtml: sampleCanvasHtml, headers, sampleRows });
   assert.equal(localDirect.recipientField, 'NAMA_SISWA');
   assert.equal(localDirect.tableConfig.colLabelHeader, 'Jenis Tagihan / Rincian');
+
+  const multiTableHtml = `
+    <table class="smart-identity-table"><tbody>
+      <tr><td>Nama Siswa</td><td>:</td><td>Contoh Nama</td></tr>
+      <tr><td>Kelas</td><td>:</td><td>X RPL</td></tr>
+    </tbody></table>
+    <table class="smart-word-table" data-border-style="grid">
+      <thead><tr><th>No</th><th>Uraian</th><th>Nominal</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>SPP</td><td>Rp 50.000</td></tr>
+        <tr><td colspan="2">Total</td><td>Rp 50.000</td></tr>
+      </tbody>
+    </table>
+    <table class="smart-sig-table" data-smart-role="signature"><tbody><tr><td class="smart-sig-cell"><div class="smart-sig-qr-wrap"><img class="smart-sig-qr-img" src="data:image/png;base64,OLDQR" alt="Barcode QR Pengesahan Surat" /></div></td></tr></tbody></table>
+  `;
+  const multiMapped = heuristicMapCanvasWithExcel({ masterHtml: multiTableHtml, headers, sampleRows });
+  assert.equal((multiMapped.html.match(/<table\b/gi) || []).length, 3, 'Wajib menimpa kedua tabel in-place tanpa menambah tabel baru');
+  assert.ok(multiMapped.html.includes('<td>{{NAMA_SISWA}}</td>'), 'Tabel Identitas KV wajib terpetakan in-place');
+  assert.ok(multiMapped.html.includes('<td>{{KELAS_JURUSAN}}</td>'), 'Tabel Identitas Kelas wajib terpetakan in-place');
+  assert.ok(multiMapped.html.includes('{{rupiah:SPP_X}}'), 'Tabel rincian wajib terpetakan in-place');
+
+  // Kunci QR sebelum SAH: syncSignatureInCanvasPages tanpa previewQrDataUrl wajib menghapus QR lama
+  const { syncSignatureInCanvasPages, renderHtmlTemplateForRecipient } = await import('../js/letters/mailMerge.js');
+  const { renderSignatureTableHtml } = await import('../js/ui/smartWordCanvas.js');
+  const lockedPages = syncSignatureInCanvasPages(
+    [{ id: 'p1', html: multiMapped.html }],
+    { signatureConfig: { showLeftAdminSig: false, showRightKepsekSig: true, rightQrMode: 'qr' } },
+    { schoolName: 'SMK IT Al-Hawari', principalName: 'Ahmad Fauzi' },
+    { renderSignatureTableHtmlFn: renderSignatureTableHtml, previewQrDataUrl: '' }
+  );
+  assert.equal(lockedPages[0].html.includes('smart-sig-qr-img'), false, 'QR Code DILARANG tampil di kanvas sebelum disahkan');
+  assert.equal(lockedPages[0].html.includes('OLDQR'), false, 'QR lama pada template wajib dibersihkan sebelum disahkan');
+
+  const unauthRender = renderHtmlTemplateForRecipient(
+    {
+      masterMode: 'canvas_html',
+      masterPages: [{ id: 'p1', html: multiMapped.html }],
+      recipientField: 'NAMA_SISWA',
+      signatureConfig: { showLeftAdminSig: false, showRightKepsekSig: true, rightQrMode: 'qr' }
+    },
+    { key: 'AHMAD FAHRI', primaryRow: sampleRows[0], rows: [sampleRows[0]] },
+    0,
+    {
+      schoolProfile: { schoolName: 'SMK IT Al-Hawari', principalName: 'Ahmad Fauzi' },
+      renderSignatureTableHtmlFn: renderSignatureTableHtml,
+      requireExplicitVerification: true,
+      verificationEntry: null
+    }
+  );
+  assert.equal(unauthRender.pages[0].html.includes('smart-sig-qr-img'), false, 'Pratinjau sebelum SAH dilarang menampilkan QR Code');
+  assert.equal(unauthRender.pages[0].html.includes('OLDQR'), false, 'QR lama tidak boleh bocor saat pratinjau belum SAH');
 });
 
 test('Ukuran TTD Administrasi Keuangan independen vs TTD Kepsek & tata letak full-width Mail Merge', async () => {

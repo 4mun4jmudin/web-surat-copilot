@@ -8,7 +8,8 @@
 import { store } from '../state.js';
 import { renderDocx } from '../docx/render.js';
 import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
-import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
+import { exportPaperSheetsToPdf, exportDocModelToVectorPdf } from '../utils/pdfExport.js';
+import { sanitizeDocumentHtml, sanitizeSafeUrl } from '../utils/htmlSanitizer.js';
 import { hydrateCombinedMailMergeMedia } from '../letters/mailMerge.js';
 import { resolveSchoolProfileForUnit } from '../letters/schoolProfile.js';
 import { downloadFile } from '../utils/download.js';
@@ -1935,8 +1936,31 @@ export async function exportOutgoingItemToPdf(rawItem) {
     : null;
 
   try {
-    if (progress) progress.update(10, `Merender ${sheetHtmlList.length} halaman ke PDF...`, 1);
-    else showToast(`Menyusun berkas PDF (${sheetHtmlList.length} halaman)...`, 'info');
+    if (progress) progress.update(10, `Menyusun ${sheetHtmlList.length} halaman ke PDF...`, 1);
+    else showToast(`Menyusun berkas PDF Vektor (${sheetHtmlList.length} halaman)...`, 'info');
+    if (!item.isCombinedMailMerge && doc && Array.isArray(doc.blocks) && doc.blocks.length > 0) {
+      const res = await exportDocModelToVectorPdf({
+        docModel: doc,
+        fileName: pdfName,
+        paperSize,
+        orientation,
+        margins: doc?.margins || snapOpts.margins || defaultOpts.margins,
+        fontFamily: doc?.fontFamily || snapOpts.fontFamily || defaultOpts.fontFamily,
+        fontSize: doc?.fontSize || snapOpts.fontSize || defaultOpts.fontSize,
+        lineHeight: doc?.lineHeight || snapOpts.lineHeight || defaultOpts.lineHeight,
+        pageNumberPosition: doc?.pageNumberPosition || snapOpts.pageNumberPosition || defaultOpts.pageNumberPosition,
+        qrDataUrl: isSah ? (item.qrDataUrl || '') : '',
+        qrPlacement: isSah ? (item.qrPlacement || doc?.qrPlacement || null) : null,
+        signatureMode: (isSah && item.qrDataUrl) ? 'qr' : 'manual',
+        signerRole: item.signerRole || 'kepala_sekolah',
+        signerName: item.signerName || '',
+        schoolProfile: school
+      });
+      const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+      if (progress) await progress.complete(`✓ PDF Vektor ${res.pageCount} halaman (${kb} KB) selesai diunduh!`);
+      showToast(`✓ PDF Vektor ${pdfName} (${res.pageCount} halaman, ${kb} KB) berhasil diunduh.`, 'success');
+      return;
+    }
     const res = await exportPaperSheetsToPdf({
       sheetHtmlList,
       paperSize,
@@ -2279,12 +2303,13 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
         ? Boolean(page.showKop)
         : (idx === 0 || Boolean(item.isCombinedMailMerge || item.showKopEachPage))
     );
-    const pageKopUrl = page?.kopImage || kopUrl;
+    const pageKopUrl = sanitizeSafeUrl(page?.kopImage || kopUrl, 'src') || DEFAULT_KOP_DATA_URL;
+    const safePageHtml = sanitizeDocumentHtml(page.html || '<p><br></p>') || '<p><br></p>';
 
     const innerSheet = `
       <div class="smart-paper-sheet paper-${escapeHtmlText(paperSize)} ${orientation === 'landscape' ? 'landscape' : ''}" style="${sheetStyle}">
-        ${pageShowKop ? `<div class="sheet-kop-container"><img src="${pageKopUrl}" alt="Kop Surat" class="sheet-kop-image" /></div>` : ''}
-        <div class="smart-editable-page outgoing-readonly-page">${page.html || '<p><br></p>'}</div>
+        ${pageShowKop ? `<div class="sheet-kop-container"><img src="${escapeHtmlText(pageKopUrl)}" alt="Kop Surat" class="sheet-kop-image" /></div>` : ''}
+        <div class="smart-editable-page outgoing-readonly-page">${safePageHtml}</div>
         <div class="floating-qr-stage" data-qr-page="${idx}">${qrHtml}</div>
       </div>
     `;

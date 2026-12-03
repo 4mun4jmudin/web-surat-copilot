@@ -290,6 +290,7 @@ ATURAN WAJIB:
 3. DILARANG KERAS membuat ulang tabel, memecah/menggabung sel (colspan/rowspan), mengubah lebar kolom, mengubah borderStyle (grid/sppd/none), memindah halaman, atau menghapus "[QR_SLOT_TERKUNCI]" pada sel kecuali instruksi pengguna secara EKSPLISIT meminta rombak tata letak / desain ulang total.
 4. Untuk menargetkan isi dokumen, ikuti persis "blockId", "row" (indeks 0-based baris), "col" (indeks 0-based sel pada baris tersebut), dan "pIndex" (bila sel memiliki array "paragraphs") dari peta "DOKUMEN SAAT INI".
 5. Operasi "patches" yang didukung:
+   - { "op": "replaceAll", "replacements": [{ "find": "alamat/lokasi/teks lama", "replace": "alamat/lokasi/teks baru" }] } -> WAJIB dipakai saat mengubah alamat, lokasi, nama kegiatan, atau nama instansi yang berulang di seluruh halaman (Halaman 1 s.d. akhir, termasuk seluruh sel tabel SPPD & Keterangan, tanpa menyentuh slot QR)!
    - { "op": "setField", "target": "title" | "nomor", "text": "..." }
    - { "op": "setMetaRecipient", "blockId": "p0_meta0", "sifat": "...", "lampiran": "...", "hal": "...", "tujuanLines": ["Kepada", "Yth. ...", "Di Tempat"] }
    - { "op": "setParagraph", "blockId": "p0_b0", "text": "..." }
@@ -320,7 +321,7 @@ FORMAT OUTPUT WAJIB MODE SURGICAL (UTAMA):
 }
 
 CATATAN PENTING JIKA MENGEDIT SURAT TUGAS + SPPD MULTI-HALAMAN:
-- Jika user mengganti nama pegawai, tujuan lokasi, maksud perjalanan, kendaraan, lama hari, atau tanggal pada SPPD, perbarui SEMUA slot terkait secara konsisten di Halaman 1 (tabel pegawai Surat Tugas, paragraf tujuan, Tiba di ..., TTD), Halaman 2 (tabel SPPD 8 poin 'p1_t0', tanggal di kolom kanan tabel catatan/TTD 'p1_t1' dengan 'paragraphIndex' teks tanpa mengganggu 'isQrSlot'), dan Halaman 3 (tabel Keterangan I & II 'p2_t0' / 'p2_t1') — HANYA lewat 'setTableCell' / 'addTableRow' / 'setParagraph' / 'setSignature', TANPA membuat ulang tabel!
+- Jika user mengganti nama pegawai, alamat/tujuan lokasi, maksud perjalanan/kegiatan, kendaraan, lama hari, atau tanggal pada SPPD atau meminta perubahan "seluruh halaman", WAJIB pindai SELURUH halaman 1 s.d. akhir dan perbarui SEMUA slot terkait secara konsisten: kombinasikan "replaceAll" (untuk istilah/alamat/lokasi/acara berulang di semua halaman) + patch presisi di Halaman 1 (tabel pegawai Surat Tugas, paragraf tujuan, Tiba di ..., TTD), Halaman 2 (tabel SPPD 8 poin 'p1_t0', tanggal di kolom kanan tabel catatan/TTD 'p1_t1' dengan 'paragraphIndex' teks tanpa mengganggu 'isQrSlot'), dan Halaman 3/4 (tabel Keterangan I & II 'p2_t0' / 'p2_t1' termasuk kolom Kantor yang dikunjungi) — TANPA membuat ulang tabel! DILARANG hanya mengedit 1 paragraf di Halaman 1 saja!
 
 HANYA jika pengguna secara EKSPLISIT meminta rombak tata letak total atau membuat ulang struktur dokumen dari awal (ditandai pada prompt sebagai MODE RESTRUKTURISASI DIIZINKAN), kamu boleh mengembalikan:
 {

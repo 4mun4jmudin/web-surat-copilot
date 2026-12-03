@@ -59,12 +59,25 @@ export function buildVerificationCardHtml(v, { isLocalPreview = false } = {}) {
         { label: 'Tanggal Surat', value: v.tanggalSurat || '-' }
       ];
 
-  const statusHtml = isSah
+  const isTampered = v.integrityStatus === 'tampered';
+  const isCryptoVerified = Boolean(v.cryptoVerified && v.integrityStatus === 'verified');
+  const statusHtml = isTampered
+    ? `
+      <div class="verify-status-hero verify-status-revoked">
+        <div class="verify-status-icon">!</div>
+        <div>
+          <div class="verify-status-kicker">PERINGATAN INTEGRITAS KRIPTOGRAFI</div>
+          <h2>SEGEL DIGITAL TIDAK COCOK</h2>
+          <p>Data catatan pengesahan ini tidak lulus pemeriksaan tanda tangan kriptografi server (HMAC-SHA256). Hubungi Tata Usaha sekolah untuk verifikasi manual.</p>
+        </div>
+      </div>
+    `
+    : isSah
     ? `
       <div class="verify-status-hero verify-status-sah">
         <div class="verify-status-icon">✓</div>
         <div>
-          <div class="verify-status-kicker">VERIFIKASI DIGITAL BERHASIL</div>
+          <div class="verify-status-kicker">${isCryptoVerified ? 'VERIFIKASI DIGITAL &amp; SEGEL HMAC-SHA256 VALID' : 'VERIFIKASI DIGITAL BERHASIL'}</div>
           <h2>DOKUMEN ASLI &amp; DINYATAKAN SAH</h2>
           <p>Surat keluar ini terdaftar resmi dalam sistem persuratan ${esc(v.schoolName || 'SMK IT Al-Hawari')}.</p>
         </div>
@@ -167,6 +180,12 @@ export function buildVerificationCardHtml(v, { isLocalPreview = false } = {}) {
             <div class="verify-detail-label">Kode Registrasi QR</div>
             <div class="verify-detail-value verify-mono">${esc(v.verificationId)}</div>
           </div>
+          ${v.docFingerprint ? `
+            <div class="verify-detail-row">
+              <div class="verify-detail-label">Sidik Jari Digital (SHA-256)</div>
+              <div class="verify-detail-value verify-mono">${esc(v.docFingerprint)}${isCryptoVerified ? ' • Segel HMAC Valid' : ''}</div>
+            </div>
+          ` : ''}
         </div>
       </div>
 

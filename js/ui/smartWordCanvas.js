@@ -50,6 +50,9 @@ import {
   extractDocumentOutline,
   attachFloatingSelectionToolbar,
   dispatchHeaderDocMeta,
+  toggleFixedRibbonPopover,
+  closeFixedRibbonPopover,
+  closeAllFixedRibbonPopovers,
   toggleAppFullscreen,
   STORAGE_KEYS
 } from './workspaceShellHelper.js';
@@ -58,7 +61,13 @@ import { DEFAULT_KOP_DATA_URL } from '../letters/defaultKop.js';
 import { generateLetterNumber, formatSmartNomorSurat, detectLetterTypeCode, LETTER_TYPE_CODES } from '../letters/numbering.js';
 import { extractDocumentMetadata, buildDocumentDownloadFilename } from '../letters/smartNaming.js';
 import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
-import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
+import { exportPaperSheetsToPdf, exportDocModelToVectorPdf } from '../utils/pdfExport.js';
+import { sanitizeDocumentHtml, sanitizePastedHtml, sanitizeSafeUrl } from '../utils/htmlSanitizer.js';
+import {
+  createAutoRecoverController,
+  openAutoRecoverModal,
+  openProseMirrorWorkspaceModal
+} from './unifiedEditorBridge.js';
 import {
   getSchoolCodeFromProfile,
   detectTargetUnitFromText,
@@ -88,6 +97,12 @@ import {
 } from './printChoiceModal.js';
 import { buildSuratTugasSppdDocModel } from '../letters/templates/suratTugasSppd.js';
 import { attachInteractiveTables } from './tableInteraction.js';
+import {
+  buildAdvancedTableContextBarHtml,
+  attachAdvancedTableController,
+  openCustomTableBuilderModal,
+  normalizeHexColor
+} from './tableToolsEngine.js';
 import {
   computePrintableDimsMm,
   mountInteractiveFloatingQr,
@@ -354,8 +369,20 @@ function extractRichCellData(cellNode) {
   const colspan = Math.max(1, parseInt(cellNode.attrs?.colspan || '1', 10) || 1);
   const rowspan = Math.max(1, parseInt(cellNode.attrs?.rowspan || '1', 10) || 1);
   const align = detectCssAlignment(cellNode);
-  const vAlign = detectCssVerticalAlignment(cellNode);
+  const vAlign = detectCssVerticalAlignment(cellNode) || cellNode.attrs?.['data-v-align'] || '';
   const qrSlot = cellNode.attrs?.['data-qr-slot'] === 'true';
+  const styleAttr = String(cellNode.attrs?.style || '');
+  const bgMatch = styleAttr.match(/background(?:-color)?\s*:\s*([^;]+)/i);
+  const rawShade = cellNode.attrs?.['data-cell-shade'] || (bgMatch ? bgMatch[1].trim() : '');
+  const shade = rawShade && rawShade !== 'transparent' ? normalizeHexColor(rawShade, '') : '';
+  let borders = null;
+  const rawBordersAttr = cellNode.attrs?.['data-cell-borders'] || '';
+  if (rawBordersAttr) {
+    try {
+      const parsedB = JSON.parse(rawBordersAttr);
+      if (parsedB && typeof parsedB === 'object' && Object.keys(parsedB).length > 0) borders = parsedB;
+    } catch {}
+  }
 
   const blockChildren = (cellNode.children || []).filter(ch => ch.type === 'element' && (ch.tag === 'p' || ch.tag === 'div'));
   if (blockChildren.length > 0) {
@@ -364,7 +391,10 @@ function extractRichCellData(cellNode) {
       paragraphs,
       ...(colspan > 1 ? { colspan } : {}),
       ...(rowspan > 1 ? { rowspan } : {}),
+      ...(align ? { align } : {}),
       ...(vAlign ? { vAlign } : {}),
+      ...(shade ? { shade } : {}),
+      ...(borders ? { borders } : {}),
       ...(qrSlot ? { qrSlot: true } : {})
     };
     return { plainText, isRich: true, modelObj };
@@ -374,7 +404,7 @@ function extractRichCellData(cellNode) {
   const nonEmptyRuns = runs.filter(r => (r.text || '').trim());
   const hasInlineFmt = nonEmptyRuns.some(r => r.bold || r.italic || r.underline || r.fontSizeHalfPt || r.color);
   const hasMultiline = multilineText.includes('\n');
-  const isRich = colspan > 1 || rowspan > 1 || Boolean(align) || Boolean(vAlign) || qrSlot || hasInlineFmt || hasMultiline;
+  const isRich = colspan > 1 || rowspan > 1 || Boolean(align) || Boolean(vAlign) || Boolean(shade) || Boolean(borders) || qrSlot || hasInlineFmt || hasMultiline;
 
   if (!isRich) {
     return { plainText, isRich: false, modelObj: plainText };
@@ -389,6 +419,8 @@ function extractRichCellData(cellNode) {
     ...(rowspan > 1 ? { rowspan } : {}),
     ...(align ? { align } : {}),
     ...(vAlign ? { vAlign } : {}),
+    ...(shade ? { shade } : {}),
+    ...(borders ? { borders } : {}),
     ...(allBold ? { bold: true } : {}),
     ...(allItalic ? { italic: true } : {}),
     ...(allUnderline ? { underline: true } : {}),
@@ -752,7 +784,17 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
 
         const classAttr = (node.attrs?.class || '').toLowerCase();
         const borderStyle = node.attrs?.['data-border-style']
-          || (classAttr.includes('smart-table-sppd') ? 'sppd' : classAttr.includes('smart-table-none') ? 'none' : 'grid');
+          || (classAttr.includes('smart-table-sppd') ? 'sppd'
+            : classAttr.includes('smart-table-none') ? 'none'
+              : classAttr.includes('smart-table-box') ? 'box'
+                : classAttr.includes('smart-table-horizontal') ? 'horizontal'
+                  : classAttr.includes('smart-table-header-only') ? 'header-only'
+                    : 'grid');
+        const borderLine = node.attrs?.['data-border-line'] || '';
+        const borderWidthPx = parseFloat(node.attrs?.['data-border-width'] || '0') || 0;
+        const borderColor = node.attrs?.['data-border-color'] || '';
+        const tableAlign = node.attrs?.['data-table-align'] || '';
+        const cellPadding = node.attrs?.['data-cell-padding'] || '';
         const headerShading = node.attrs?.['data-header-shading'] === 'false' || classAttr.includes('no-header-bg')
           ? false
           : (node.attrs?.['data-header-shading'] === 'true' ? true : undefined);
@@ -764,7 +806,8 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
 
         const hasRichRowMeta = rows.some((r, rIdx) => r.minHeightCm > 0 || (r.isHeader && rIdx > 0));
         const hasRichCells = rows.some(r => r.richCells.some(c => c.isRich));
-        const isRichTable = borderStyle !== 'grid' || headerShading !== undefined || headerBold !== undefined || colWidthsPct.length > 0 || (tableWidthPct > 0 && tableWidthPct < 100) || hasRichRowMeta || hasRichCells;
+        const hasCustomProps = Boolean(borderLine || borderWidthPx || borderColor || tableAlign || cellPadding);
+        const isRichTable = borderStyle !== 'grid' || hasCustomProps || headerShading !== undefined || headerBold !== undefined || colWidthsPct.length > 0 || (tableWidthPct > 0 && tableWidthPct < 100) || hasRichRowMeta || hasRichCells;
 
         if (!isRichTable) {
           blocks.push({
@@ -787,6 +830,11 @@ export function parseSmartPageHtmlToBlocks(html = '', schoolProfile = {}) {
           blocks.push({
             type: 'table',
             borderStyle,
+            ...(borderLine ? { borderLine } : {}),
+            ...(borderWidthPx > 0 ? { borderWidthPx } : {}),
+            ...(borderColor ? { borderColor } : {}),
+            ...(tableAlign ? { tableAlign } : {}),
+            ...(cellPadding ? { cellPadding } : {}),
             headerRow: rows.some(r => r.isHeader),
             ...(headerShading !== undefined ? { headerShading } : {}),
             ...(headerBold !== undefined ? { headerBold } : {}),
@@ -1215,7 +1263,21 @@ function renderRichTableCellHtml(cell, tag = 'td') {
 
     const styles = [];
     if (cell.align) styles.push(`text-align: ${cell.align === 'both' ? 'justify' : cell.align};`);
-    if (cell.vAlign) styles.push(`vertical-align: ${cell.vAlign === 'center' ? 'middle' : cell.vAlign};`);
+    if (cell.vAlign) {
+      styles.push(`vertical-align: ${cell.vAlign === 'center' ? 'middle' : cell.vAlign};`);
+      attrs.push(`data-v-align="${escapeHtmlText(cell.vAlign)}"`);
+    }
+    if (cell.shade) {
+      const hex = cell.shade.startsWith('#') ? cell.shade : `#${cell.shade}`;
+      styles.push(`background-color: ${hex};`);
+      attrs.push(`data-cell-shade="${escapeHtmlText(hex)}"`);
+    }
+    if (cell.borders && typeof cell.borders === 'object' && Object.keys(cell.borders).length > 0) {
+      attrs.push(`data-cell-borders="${escapeHtmlText(JSON.stringify(cell.borders))}"`);
+      for (const side of ['top', 'bottom', 'left', 'right']) {
+        if (cell.borders[side]) styles.push(`border-${side}: ${cell.borders[side]};`);
+      }
+    }
     if (styles.length > 0) attrs.push(`style="${styles.join(' ')}"`);
     const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
 
@@ -1242,13 +1304,34 @@ export function renderTableBlockToHtml(b = {}) {
   const rows = b.rows || [];
   const borderStyle = b.borderStyle || 'grid';
   const classes = ['smart-word-table'];
-  if (borderStyle === 'sppd') classes.push('smart-table-sppd');
-  if (borderStyle === 'none') classes.push('smart-table-none');
+  if (['sppd', 'none', 'box', 'horizontal', 'header-only'].includes(borderStyle)) {
+    classes.push(`smart-table-${borderStyle}`);
+  }
   if (b.headerShading === false) classes.push('no-header-bg');
   if (b.headerBold === false) classes.push('no-header-bold');
 
   const attrs = [`class="${classes.join(' ')}"`];
+  const tblStyles = [];
   if (borderStyle !== 'grid') attrs.push(`data-border-style="${borderStyle}"`);
+  if (b.borderLine && b.borderLine !== 'solid') {
+    attrs.push(`data-border-line="${escapeHtmlText(b.borderLine)}"`);
+    tblStyles.push(`--tbl-bs: ${b.borderLine};`);
+  }
+  if (Number(b.borderWidthPx) > 0 && Number(b.borderWidthPx) !== 1) {
+    attrs.push(`data-border-width="${Number(b.borderWidthPx)}"`);
+    tblStyles.push(`--tbl-bw: ${Number(b.borderWidthPx)}px;`);
+  }
+  if (b.borderColor && String(b.borderColor).toUpperCase() !== '#000000') {
+    const bc = normalizeHexColor(b.borderColor, '#000000');
+    attrs.push(`data-border-color="${escapeHtmlText(bc)}"`);
+    tblStyles.push(`--tbl-bc: ${bc};`);
+  }
+  if (b.tableAlign && b.tableAlign !== 'left') {
+    attrs.push(`data-table-align="${escapeHtmlText(b.tableAlign)}"`);
+  }
+  if (b.cellPadding && b.cellPadding !== 'normal') {
+    attrs.push(`data-cell-padding="${escapeHtmlText(b.cellPadding)}"`);
+  }
   if (b.headerShading === false) attrs.push('data-header-shading="false"');
   if (b.headerBold === false) attrs.push('data-header-bold="false"');
   if (Array.isArray(b.colWidthsPct) && b.colWidthsPct.length > 0) {
@@ -1256,7 +1339,10 @@ export function renderTableBlockToHtml(b = {}) {
   }
   if (b.tableWidthPct && Number(b.tableWidthPct) >= 30 && Number(b.tableWidthPct) < 100) {
     attrs.push(`data-table-width-pct="${b.tableWidthPct}"`);
-    attrs.push(`style="width: ${b.tableWidthPct}%;"`);
+    tblStyles.push(`width: ${b.tableWidthPct}%;`);
+  }
+  if (tblStyles.length > 0) {
+    attrs.push(`style="${tblStyles.join(' ')}"`);
   }
 
   const colgroupHtml = Array.isArray(b.colWidthsPct) && b.colWidthsPct.length > 0
@@ -1878,10 +1964,11 @@ export function triggerSmartCanvasPrintWithChoice() {
   const effectiveRole = verification?.signerRole || 'kepala_sekolah';
   const printOpts = store.getLetterOptions();
 
-  // Tombol Cetak tidak pernah memicu pengesahan: cetak langsung ke pratinjau cetak
-  // (tanpa barcode bila belum SAH; dengan barcode bila pengesahan sudah berhasil).
+  // Tombol Cetak tidak pernah memicu pengesahan: cetak melalui PDF Vektor Presisi
+  // (tanpa barcode bila belum SAH; dengan barcode bila pengesahan sudah berhasil; otomatis fallback aman ke cetak browser).
   printWithTemporaryQrOverlay({
     mode: isVerifiedSah ? 'qr' : 'manual',
+    useVectorPdf: true,
     pageSheetEls: sheetEls,
     qrPlacement: smartDoc?.qrPlacement || null,
     docModel: model,
@@ -1892,7 +1979,11 @@ export function triggerSmartCanvasPrintWithChoice() {
     school,
     paperSize: printOpts.paperSize,
     orientation: printOpts.orientation,
-    margins: printOpts.margins
+    margins: printOpts.margins,
+    fontFamily: printOpts.fontFamily,
+    fontSize: printOpts.fontSize,
+    lineHeight: printOpts.lineHeight,
+    pageNumberPosition: printOpts.pageNumberPosition
   });
 }
 
@@ -2027,6 +2118,7 @@ export function createEmptySmartDocument() {
 }
 
 export function renderSmartWordCanvas(container) {
+  closeAllFixedRibbonPopovers();
   const state = store.getState();
   const school = state.schoolProfile;
 
@@ -2377,14 +2469,24 @@ export function renderSmartWordCanvas(container) {
                 </div>
                 <div class="ribbon-row">
                   <div class="smart-popover-wrap">
-                    <button type="button" class="ribbon-btn-compact" id="smart-btn-margin-menu" title="Pilih Preset Margin Kertas">
+                    <button type="button" class="ribbon-btn-compact" id="smart-btn-margin-menu" title="Pilih Preset atau Atur Margin Kertas">
                       ${ICON_RULER} <span>Margin</span>
                     </button>
-                    <div class="smart-popover-menu hidden" id="smart-margin-popover">
-                      <button class="smart-popover-item" data-margin="2,2,2,2.5">Standar Dinas <span>2 / 2,5 cm</span></button>
-                      <button class="smart-popover-item" data-margin="2.54,2.54,2.54,2.54">Normal Word <span>2,54 cm</span></button>
-                      <button class="smart-popover-item" data-margin="1.27,1.27,1.27,1.27">Sempit (Narrow) <span>1,27 cm</span></button>
-                      <button class="smart-popover-item" data-margin="3,3,3,3">Lebar (Wide) <span>3,0 cm</span></button>
+                    <div class="smart-popover-menu hidden" id="smart-margin-popover" style="width: 280px; padding: 10px;">
+                      <div style="font-size:11.5px;font-weight:700;color:#111827;padding:2px 4px 6px;">Pengaturan Margin Kertas</div>
+                      <button type="button" class="smart-popover-item" data-margin="2,2,2,2.5">Standar Dinas <span>2 / 2,5 cm</span></button>
+                      <button type="button" class="smart-popover-item" data-margin="2.54,2.54,2.54,2.54">Normal Word <span>2,54 cm</span></button>
+                      <button type="button" class="smart-popover-item" data-margin="1.27,1.27,1.27,1.27">Sempit (Narrow) <span>1,27 cm</span></button>
+                      <button type="button" class="smart-popover-item" data-margin="3,3,3,3">Lebar (Wide) <span>3,0 cm</span></button>
+                      <hr style="border:none;border-top:1px solid #DDE2E8;margin:7px 0;">
+                      <div style="font-size:11px;font-weight:600;color:#475569;padding:0 2px;">Margin Kustom (cm)</div>
+                      <div class="smart-margin-custom-grid">
+                        <label class="smart-margin-custom-field">Kiri<input type="number" step="0.1" min="0.5" max="8" id="smart-m-left" value="${customMargins.left}"></label>
+                        <label class="smart-margin-custom-field">Kanan<input type="number" step="0.1" min="0.5" max="8" id="smart-m-right" value="${customMargins.right}"></label>
+                        <label class="smart-margin-custom-field">Atas<input type="number" step="0.1" min="0.5" max="8" id="smart-m-top" value="${customMargins.top}"></label>
+                        <label class="smart-margin-custom-field">Bawah<input type="number" step="0.1" min="0.5" max="8" id="smart-m-bottom" value="${customMargins.bottom}"></label>
+                      </div>
+                      <button type="button" id="smart-btn-apply-custom-margin" class="btn btn-sm btn-primary" style="margin-top:8px;width:100%;">Terapkan Margin</button>
                     </div>
                   </div>
                   <button type="button" class="ribbon-btn-compact" id="smart-btn-format-modal" title="Pengaturan Lengkap Kertas, Margin, Tipografi &amp; Nomor Halaman">
@@ -2457,43 +2559,8 @@ export function renderSmartWordCanvas(container) {
         </div>
       </div>
 
-      <!-- CONTEXT BAR ALAT TABEL WORD (MUNCUL OTOMATIS SAAT KURSOR DI DALAM TABEL) -->
-      <div class="smart-table-context-bar hidden no-print" id="smart-table-context-bar">
-        <span class="smart-tbl-badge">Alat Tabel</span>
-        <div class="smart-tbl-group">
-          <button type="button" class="smart-tbl-btn" data-tbl-act="row-above" title="Tambah baris di atas">+ Baris ↑</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="row-below" title="Tambah baris di bawah">+ Baris ↓</button>
-          <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" data-tbl-act="row-del" title="Hapus baris aktif">− Baris</button>
-        </div>
-        <div class="smart-tbl-group">
-          <button type="button" class="smart-tbl-btn" data-tbl-act="col-right" title="Tambah kolom di kanan">+ Kolom →</button>
-          <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" data-tbl-act="col-del" title="Hapus kolom aktif">− Kolom</button>
-        </div>
-        <div class="smart-tbl-group">
-          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-sel" id="sm-btn-merge-sel" title="Gabung sel yang dipilih dengan Shift+Klik">Gabung Seleksi</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-right" title="Gabung ke kanan (Colspan)">Gabung →</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="merge-down" title="Gabung ke bawah (Rowspan)">Gabung ↓</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="unmerge" title="Pisah sel (Unmerge)">Pisah Sel</button>
-        </div>
-        <div class="smart-tbl-group">
-          <select id="sm-ctx-border" class="ribbon-select ribbon-select-xs" title="Model Garis Tabel">
-            <option value="grid">Garis Penuh (Grid)</option>
-            <option value="sppd">Garis SPPD (Tanpa Samping)</option>
-            <option value="none">Tanpa Garis (2-Kolom)</option>
-          </select>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="toggle-header-bg" title="Ubah warna latar Header">Header Abu/Putih</button>
-          <select id="sm-ctx-row-height" class="ribbon-select ribbon-select-xs" title="Tinggi Minimum Baris">
-            <option value="0">Tinggi Otomatis</option>
-            <option value="2.5">Tinggi 2.5 cm</option>
-            <option value="4.5">Tinggi 4.5 cm</option>
-            <option value="5.5">Tinggi 5.5 cm</option>
-          </select>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="align-left" title="Rata Kiri Sel">Kiri</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="align-center" title="Rata Tengah Sel">Tengah</button>
-          <button type="button" class="smart-tbl-btn" data-tbl-act="align-right" title="Rata Kanan Sel">Kanan</button>
-          <button type="button" class="smart-tbl-btn smart-tbl-btn-danger" data-tbl-act="del-table" title="Hapus seluruh tabel">Hapus Tabel</button>
-        </div>
-      </div>
+      <!-- CONTEXT BAR ALAT TABEL WORD PENUH (MUNCUL OTOMATIS SAAT KURSOR DI DALAM TABEL) -->
+      ${buildAdvancedTableContextBarHtml('sm')}
 
       <!-- 2. STAGE UTAMA 3-PANEL: NAVIGASI (KIRI) | KANVAS KERTAS (TENGAH) | AI COPILOT (KANAN) -->
       <div class="word-main-stage">
@@ -2616,6 +2683,10 @@ export function renderSmartWordCanvas(container) {
           <span class="status-item" id="smart-status-save-state" title="Status penyimpanan otomatis lokal &amp; Gudang Surat">Tersimpan</span>
           <span class="status-sep">|</span>
           <button type="button" id="smart-btn-paste-mode-pill" class="status-item status-paste-pill" title="Ganti mode tempel (Paste Bersih vs Teks Polos)">Paste Bersih</button>
+          <span class="status-sep">|</span>
+          <button type="button" id="smart-btn-autorecover" class="status-item status-paste-pill" title="Buka AutoRecover &amp; Riwayat Versi IndexedDB (otomatis tiap 30 detik)">AutoRecover</button>
+          <span class="status-sep">|</span>
+          <button type="button" id="smart-btn-prosemirror" class="status-item status-paste-pill" title="Buka Editor Terpadu ProseMirror / Tiptap v3 (Undo 150 langkah)">ProseMirror</button>
         </div>
         <div class="status-right">
           <div class="ws-view-modes" role="group" aria-label="Mode Tampilan Dokumen">
@@ -2694,6 +2765,76 @@ export function renderSmartWordCanvas(container) {
       'info'
     );
   });
+
+  // AutoRecover IndexedDB (simpan otomatis tiap 30 detik & pemulihan 1-klik)
+  if (typeof window !== 'undefined') {
+    window.__smartAutoRecoverCtrl?.dispose?.();
+    const captureSmartSnapshot = () => {
+      if (!pagesStack || !pagesStack.isConnected) return null;
+      const pages = collectLivePagesData();
+      const plainWords = pages
+        .map(p => String(p?.html || '').replace(/<[^>]+>/g, ' '))
+        .join(' ')
+        .trim();
+      return {
+        title: store.getActiveVaultEntry('smart')?.name || smartDoc?.meta?.title || 'Dokumen Word Pro',
+        wordCount: plainWords ? plainWords.split(/\s+/).length : 0,
+        pageCount: Math.max(1, pages.length),
+        pages,
+        letterOptions: store.getLetterOptions?.() || {}
+      };
+    };
+    const smartAutoRecoverCtrl = createAutoRecoverController({
+      docKey: 'word-pro-active',
+      intervalMs: 30000,
+      captureSnapshot: captureSmartSnapshot
+    });
+    window.__smartAutoRecoverCtrl = smartAutoRecoverCtrl;
+
+    container.querySelector('#smart-btn-autorecover')?.addEventListener('click', () => {
+      openAutoRecoverModal({
+        docKey: 'word-pro-active',
+        docLabel: 'Word Pro',
+        onCaptureNow: () => smartAutoRecoverCtrl.saveNow('manual', true),
+        onRestore: (snap) => {
+          if (Array.isArray(snap?.pages) && snap.pages.length > 0) {
+            pushUndoSnapshot();
+            smartDoc.pages = snap.pages;
+            renderAllSmartPages(snap.pages);
+            updateStatusCounters();
+            schedulePersistSmartDoc();
+          }
+        }
+      });
+    });
+
+    container.querySelector('#smart-btn-prosemirror')?.addEventListener('click', () => {
+      const livePages = collectLivePagesData();
+      const st = store.getState();
+      const activeProfile = resolveDocumentSchoolProfile(st.schoolProfile || {}, st.kopGallery || [], store.getActiveUnitId?.() || 'smk');
+      const liveModel = buildDocModelFromSmartPagesData({
+        pages: livePages,
+        schoolProfile: activeProfile,
+        letterOptions: store.getLetterOptions?.() || {},
+        title: smartDoc?.meta?.title || 'Dokumen Word Pro'
+      });
+      smartAutoRecoverCtrl.saveNow('manual', false).catch(() => {});
+      openProseMirrorWorkspaceModal({
+        docModel: liveModel,
+        title: `Word Pro (ProseMirror) — ${liveModel.meta?.title || 'Dokumen'}`,
+        onApplyDocModel: (nextModel) => {
+          pushUndoSnapshot();
+          const rebuilt = docModelToSmartPages(nextModel, activeProfile);
+          if (Array.isArray(rebuilt?.pages) && rebuilt.pages.length > 0) {
+            smartDoc.pages = rebuilt.pages;
+            renderAllSmartPages(rebuilt.pages);
+            updateStatusCounters();
+            schedulePersistSmartDoc();
+          }
+        }
+      });
+    });
+  }
 
   function collectLivePagesData() {
     if (!pagesStack || !pagesStack.isConnected) {
@@ -2988,7 +3129,8 @@ export function renderSmartWordCanvas(container) {
       const kopDiv = document.createElement('div');
       kopDiv.className = 'sheet-kop-container';
       kopDiv.id = 'smart-kop-container';
-      kopDiv.innerHTML = `<img src="${curKopUrl}" alt="Kop Surat" class="sheet-kop-image" />`;
+      const safeKopSrc = sanitizeSafeUrl(curKopUrl, 'src') || DEFAULT_KOP_DATA_URL;
+      kopDiv.innerHTML = `<img src="${escapeHtmlText(safeKopSrc)}" alt="Kop Surat" class="sheet-kop-image" />`;
       kopDiv.title = 'Klik ganda untuk mengganti Kop Surat';
       kopDiv.addEventListener('dblclick', openKopGalleryModal);
       sheet.appendChild(kopDiv);
@@ -3001,7 +3143,7 @@ export function renderSmartWordCanvas(container) {
     editable.dataset.pageId = pageData.id || `spage-${Date.now()}-${pageIdx + 1}`;
     editable.dataset.pageIndex = String(pageIdx);
     editable.dataset.manualBreak = pageData.isManualBreak ? 'true' : 'false';
-    editable.innerHTML = pageData.html || '<p><br></p>';
+    editable.innerHTML = sanitizeDocumentHtml(pageData.html || '<p><br></p>') || '<p><br></p>';
 
     bindEditablePageEvents(editable);
 
@@ -3644,11 +3786,12 @@ export function renderSmartWordCanvas(container) {
   }
 
   function sanitizePastedWordHtml(rawHtml = '') {
-    if (typeof DOMParser === 'undefined') return rawHtml;
-    const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+    const preCleaned = sanitizePastedHtml(rawHtml);
+    if (typeof DOMParser === 'undefined') return preCleaned;
+    const doc = new DOMParser().parseFromString(preCleaned, 'text/html');
     const allowedTags = new Set([
       'p', 'div', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'figure', 'figcaption', 'img',
-      'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'mark', 'sub', 'sup',
+      'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'mark', 'sub', 'sup', 'a',
       'ul', 'ol', 'li', 'table', 'colgroup', 'col', 'thead', 'tbody', 'tr', 'th', 'td', 'span'
     ]);
 
@@ -3656,7 +3799,7 @@ export function renderSmartWordCanvas(container) {
       if (node.nodeType === 3) return document.createTextNode(node.nodeValue);
       if (node.nodeType !== 1) return document.createTextNode('');
       const tag = node.tagName.toLowerCase();
-      if (['script', 'style', 'meta', 'link', 'xml', 'o:p'].includes(tag)) {
+      if (['script', 'style', 'meta', 'link', 'xml', 'o:p', 'iframe', 'object', 'embed', 'svg', 'math'].includes(tag)) {
         return document.createTextNode('');
       }
       if (!allowedTags.has(tag)) {
@@ -3665,8 +3808,8 @@ export function renderSmartWordCanvas(container) {
         return frag;
       }
       if (tag === 'img') {
-        const src = node.getAttribute('src') || '';
-        if (!/^data:image\/|^https?:\/\//i.test(src)) return document.createTextNode('');
+        const src = sanitizeSafeUrl(node.getAttribute('src') || '', 'src');
+        if (!src) return document.createTextNode('');
         const wrap = document.createElement('div');
         wrap.innerHTML = buildDocImageFigureHtml({
           src,
@@ -3740,7 +3883,7 @@ export function renderSmartWordCanvas(container) {
 
     const out = document.createElement('div');
     [...doc.body.childNodes].forEach(c => out.appendChild(cleanNode(c)));
-    return out.innerHTML;
+    return sanitizeDocumentHtml(out.innerHTML, { mode: 'document' });
   }
 
   // Render halaman awal
@@ -3750,534 +3893,28 @@ export function renderSmartWordCanvas(container) {
   // TOOLBAR FORMATTING, RIBBON & MODALS HANDLERS
   // =========================================================================
 
-  const tableCtxBar = container.querySelector('#smart-table-context-bar');
-  const smCtxBorderSel = container.querySelector('#sm-ctx-border');
-  const smCtxRowHeightSel = container.querySelector('#sm-ctx-row-height');
-  const smBtnMergeSel = container.querySelector('#sm-btn-merge-sel');
-  let activeTableCell = null;
-  let tableSelAnchorCell = null;
-  let selectedTableCells = [];
-
-  function clearTableCellSelection() {
-    container.querySelectorAll('.smart-cell-selected').forEach(c => c.classList.remove('smart-cell-selected'));
-    selectedTableCells = [];
-    if (smBtnMergeSel) smBtnMergeSel.disabled = true;
-  }
-
-  function buildLogicalGrid(tableEl) {
-    const trList = [...tableEl.querySelectorAll('tr')];
-    const occ = [];
-    const cellMap = new Map();
-    let totalCols = 0;
-
-    trList.forEach((tr, r) => {
-      occ[r] = occ[r] || [];
-      let c = 0;
-      const cells = [...tr.children].filter(el => el.tagName === 'TD' || el.tagName === 'TH');
-      for (const cell of cells) {
-        while (occ[r][c]) c++;
-        const cs = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
-        const rs = Math.max(1, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1);
-        const info = { cell, tr, startR: r, startC: c, colspan: cs, rowspan: rs };
-        cellMap.set(cell, info);
-        for (let dr = 0; dr < rs; dr++) {
-          occ[r + dr] = occ[r + dr] || [];
-          for (let dc = 0; dc < cs; dc++) {
-            occ[r + dr][c + dc] = info;
-          }
-        }
-        c += cs;
-        totalCols = Math.max(totalCols, c);
-      }
-    });
-    return { trList, occ, totalCols, cellMap };
-  }
-
-  function syncColGroupEvenly(tableEl, colCount) {
-    if (colCount <= 0) return;
-    const widths = Array.from({ length: colCount }, () => Math.round((100 / colCount) * 10) / 10);
-    let colgroup = [...tableEl.children].find(ch => ch.tagName === 'COLGROUP');
-    if (colgroup) {
-      colgroup.innerHTML = widths.map(w => `<col style="width: ${w}%;">`).join('');
-      tableEl.setAttribute('data-col-widths', widths.join(','));
-    } else if (tableEl.getAttribute('data-col-widths')) {
-      tableEl.setAttribute('data-col-widths', widths.join(','));
-    }
-  }
-
-  function insertRowRelative(tableEl, trEl, position = 'below') {
-    if (!tableEl || !trEl) return null;
-    pushUndoSnapshot();
-    const { trList, occ, totalCols } = buildLogicalGrid(tableEl);
-    const rIdx = trList.indexOf(trEl);
-    if (rIdx < 0) return null;
-
-    const boundaryTop = position === 'above' ? rIdx - 1 : rIdx;
-    const spannedCols = new Set();
-    if (boundaryTop >= 0 && occ[boundaryTop] && occ[boundaryTop + 1]) {
-      for (let c = 0; c < totalCols; c++) {
-        const upper = occ[boundaryTop][c];
-        if (upper && upper.startR + upper.rowspan - 1 > boundaryTop) {
-          if (!spannedCols.has(c)) {
-            const newRs = upper.rowspan + 1;
-            upper.cell.setAttribute('rowspan', String(newRs));
-            for (let dc = 0; dc < upper.colspan; dc++) {
-              spannedCols.add(upper.startC + dc);
-            }
-          }
-        }
-      }
-    }
-
-    const useHeaderTag = Boolean(trEl.closest('thead')) && !(position === 'below' && !trEl.nextElementSibling && tableEl.querySelector('tbody'));
-    const cellTag = useHeaderTag ? 'th' : 'td';
-    const neededCols = Math.max(1, totalCols - spannedCols.size);
-    const newTr = document.createElement('tr');
-    if (useHeaderTag) newTr.setAttribute('data-header', 'true');
-    for (let i = 0; i < neededCols; i++) {
-      const cell = document.createElement(cellTag);
-      cell.innerHTML = '<br>';
-      newTr.appendChild(cell);
-    }
-
-    if (position === 'above') {
-      trEl.parentElement.insertBefore(newTr, trEl);
-    } else if (trEl.closest('thead') && !trEl.nextElementSibling && tableEl.querySelector('tbody')) {
-      const tbody = tableEl.querySelector('tbody');
-      tbody.insertBefore(newTr, tbody.firstChild);
-    } else {
-      trEl.parentElement.insertBefore(newTr, trEl.nextSibling);
-    }
-    updateStatusCounters();
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-    return newTr;
-  }
-
-  function deleteRowAt(tableEl, trEl) {
-    if (!tableEl || !trEl) return;
-    pushUndoSnapshot();
-    const { trList, occ, totalCols } = buildLogicalGrid(tableEl);
-    const rIdx = trList.indexOf(trEl);
-    if (rIdx < 0) return;
-
-    if (trList.length <= 1) {
-      tableEl.remove();
-      clearTableCellSelection();
-      updateTableContextBar(null);
+  const tableCtxBar = container.querySelector('#sm-table-context-bar');
+  const smartTableTools = attachAdvancedTableController({
+    container,
+    scopeEl: pagesStack,
+    barEl: tableCtxBar,
+    prefix: 'sm',
+    editorMode: 'smart',
+    tableSelector: '.smart-editable-page table',
+    excludeTableSelector: '.smart-sig-table',
+    getTableUnitEl: (tbl) => tbl,
+    onBeforeMutate: () => pushUndoSnapshot(),
+    onAfterMutate: () => {
+      updateStatusCounters();
       scheduleReflowPagination();
       schedulePersistSmartDoc();
-      return;
+    },
+    onDeleteTable: (tbl) => {
+      tbl.remove();
     }
-
-    const handled = new Set();
-    for (let c = 0; c < totalCols; c++) {
-      const slot = occ[rIdx]?.[c];
-      if (!slot || handled.has(slot.cell)) continue;
-      handled.add(slot.cell);
-      if (slot.startR < rIdx) {
-        const nextRs = slot.rowspan - 1;
-        if (nextRs <= 1) slot.cell.removeAttribute('rowspan');
-        else slot.cell.setAttribute('rowspan', String(nextRs));
-      } else if (slot.startR === rIdx && slot.rowspan > 1 && trList[rIdx + 1]) {
-        const nextTr = trList[rIdx + 1];
-        const nextRs = slot.rowspan - 1;
-        if (nextRs <= 1) slot.cell.removeAttribute('rowspan');
-        else slot.cell.setAttribute('rowspan', String(nextRs));
-        let anchorAfter = null;
-        for (let k = slot.startC + slot.colspan; k < totalCols; k++) {
-          const cand = occ[rIdx + 1]?.[k];
-          if (cand && cand.startR === rIdx + 1) {
-            anchorAfter = cand.cell;
-            break;
-          }
-        }
-        nextTr.insertBefore(slot.cell, anchorAfter);
-      }
-    }
-
-    trEl.remove();
-    clearTableCellSelection();
-    updateTableContextBar(null);
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-  }
-
-  function insertColRight(tableEl, cellEl) {
-    if (!tableEl || !cellEl) return;
-    pushUndoSnapshot();
-    const { trList, occ, totalCols, cellMap } = buildLogicalGrid(tableEl);
-    const info = cellMap.get(cellEl);
-    if (!info) return;
-    const insertAfterCol = info.startC + info.colspan - 1;
-    const handledSpan = new Set();
-
-    trList.forEach((tr, r) => {
-      const slotAtCol = occ[r]?.[insertAfterCol];
-      if (slotAtCol && slotAtCol.startC + slotAtCol.colspan - 1 > insertAfterCol) {
-        if (!handledSpan.has(slotAtCol.cell)) {
-          handledSpan.add(slotAtCol.cell);
-          slotAtCol.cell.setAttribute('colspan', String(slotAtCol.colspan + 1));
-        }
-        return;
-      }
-      const tag = (tr.closest('thead') || tr.dataset.header === 'true') ? 'th' : 'td';
-      const newCell = document.createElement(tag);
-      newCell.innerHTML = '<br>';
-      let nextAnchor = null;
-      for (let k = insertAfterCol + 1; k < totalCols; k++) {
-        const cand = occ[r]?.[k];
-        if (cand && cand.startR === r) {
-          nextAnchor = cand.cell;
-          break;
-        }
-      }
-      tr.insertBefore(newCell, nextAnchor);
-    });
-
-    syncColGroupEvenly(tableEl, totalCols + 1);
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-  }
-
-  function deleteColAt(tableEl, cellEl) {
-    if (!tableEl || !cellEl) return;
-    pushUndoSnapshot();
-    const { trList, occ, totalCols, cellMap } = buildLogicalGrid(tableEl);
-    if (totalCols <= 1) {
-      tableEl.remove();
-      clearTableCellSelection();
-      updateTableContextBar(null);
-      scheduleReflowPagination();
-      schedulePersistSmartDoc();
-      return;
-    }
-    const info = cellMap.get(cellEl);
-    if (!info) return;
-    const targetCol = info.startC;
-    const handled = new Set();
-
-    trList.forEach((_, r) => {
-      const slot = occ[r]?.[targetCol];
-      if (!slot || handled.has(slot.cell)) return;
-      handled.add(slot.cell);
-      if (slot.colspan > 1) {
-        const nextCs = slot.colspan - 1;
-        if (nextCs <= 1) slot.cell.removeAttribute('colspan');
-        else slot.cell.setAttribute('colspan', String(nextCs));
-      } else {
-        slot.cell.remove();
-      }
-    });
-
-    syncColGroupEvenly(tableEl, totalCols - 1);
-    clearTableCellSelection();
-    updateTableContextBar(null);
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-  }
-
-  function mergeCellRange(tableEl, targetCells) {
-    if (!tableEl || !Array.isArray(targetCells) || targetCells.length < 2) return false;
-    const { occ, cellMap } = buildLogicalGrid(tableEl);
-    const infos = targetCells.map(c => cellMap.get(c)).filter(Boolean);
-    if (infos.length < 2) return false;
-
-    let minR = Math.min(...infos.map(i => i.startR));
-    let maxR = Math.max(...infos.map(i => i.startR + i.rowspan - 1));
-    let minC = Math.min(...infos.map(i => i.startC));
-    let maxC = Math.max(...infos.map(i => i.startC + i.colspan - 1));
-
-    let expanded = true;
-    let guard = 0;
-    while (expanded && guard < 20) {
-      expanded = false;
-      guard++;
-      for (let r = minR; r <= maxR; r++) {
-        for (let c = minC; c <= maxC; c++) {
-          const s = occ[r]?.[c];
-          if (!s) continue;
-          if (s.startR < minR) { minR = s.startR; expanded = true; }
-          if (s.startR + s.rowspan - 1 > maxR) { maxR = s.startR + s.rowspan - 1; expanded = true; }
-          if (s.startC < minC) { minC = s.startC; expanded = true; }
-          if (s.startC + s.colspan - 1 > maxC) { maxC = s.startC + s.colspan - 1; expanded = true; }
-        }
-      }
-    }
-
-    const uniqueCells = [];
-    const seen = new Set();
-    for (let r = minR; r <= maxR; r++) {
-      for (let c = minC; c <= maxC; c++) {
-        const s = occ[r]?.[c];
-        if (s && !seen.has(s.cell)) {
-          seen.add(s.cell);
-          uniqueCells.push(s.cell);
-        }
-      }
-    }
-    if (uniqueCells.length < 2) return false;
-
-    pushUndoSnapshot();
-    const anchor = uniqueCells[0];
-    const parts = [];
-    uniqueCells.forEach((cell) => {
-      const txt = (cell.innerText || cell.textContent || '').trim();
-      if (txt) {
-        parts.push(cell.innerHTML.replace(/<br>\s*$/i, ''));
-      }
-    });
-    if (parts.length > 0) {
-      anchor.innerHTML = parts.join('<br>');
-    }
-    uniqueCells.slice(1).forEach(c => c.remove());
-
-    const cs = maxC - minC + 1;
-    const rs = maxR - minR + 1;
-    if (cs > 1) anchor.setAttribute('colspan', String(cs));
-    else anchor.removeAttribute('colspan');
-    if (rs > 1) anchor.setAttribute('rowspan', String(rs));
-    else anchor.removeAttribute('rowspan');
-
-    clearTableCellSelection();
-    activeTableCell = anchor;
-    placeCaretAtEnd(anchor);
-    updateTableContextBar(anchor);
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-    return true;
-  }
-
-  function unmergeCell(tableEl, cellEl) {
-    if (!tableEl || !cellEl) return false;
-    const { trList, occ, totalCols, cellMap } = buildLogicalGrid(tableEl);
-    const info = cellMap.get(cellEl);
-    if (!info || (info.colspan <= 1 && info.rowspan <= 1)) {
-      showToast('Sel aktif tidak dalam kondisi tergabung.', 'info');
-      return false;
-    }
-
-    pushUndoSnapshot();
-    const { startR, startC, colspan, rowspan } = info;
-    cellEl.removeAttribute('colspan');
-    cellEl.removeAttribute('rowspan');
-
-    for (let r = startR; r < startR + rowspan; r++) {
-      const tr = trList[r];
-      if (!tr) continue;
-      const tag = (tr.closest('thead') || tr.dataset.header === 'true') ? 'th' : 'td';
-      const countNeeded = r === startR ? colspan - 1 : colspan;
-      let anchorAfter = null;
-      for (let k = startC + colspan; k < totalCols; k++) {
-        const cand = occ[r]?.[k];
-        if (cand && cand.startR === r) {
-          anchorAfter = cand.cell;
-          break;
-        }
-      }
-      for (let n = 0; n < countNeeded; n++) {
-        const newCell = document.createElement(tag);
-        newCell.innerHTML = '<br>';
-        tr.insertBefore(newCell, anchorAfter);
-      }
-    }
-
-    clearTableCellSelection();
-    placeCaretAtEnd(cellEl);
-    updateTableContextBar(cellEl);
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-    return true;
-  }
-
-  function updateTableContextBar(cellEl) {
-    if (!tableCtxBar) return;
-    const tableEl = cellEl?.closest('table');
-    if (!tableEl || tableEl.classList.contains('smart-sig-table')) {
-      activeTableCell = null;
-      tableCtxBar.classList.add('hidden');
-      return;
-    }
-    activeTableCell = cellEl;
-    tableCtxBar.classList.remove('hidden');
-
-    if (smCtxBorderSel) {
-      const curBorder = tableEl.getAttribute('data-border-style')
-        || (tableEl.classList.contains('smart-table-sppd') ? 'sppd' : tableEl.classList.contains('smart-table-none') ? 'none' : 'grid');
-      smCtxBorderSel.value = curBorder;
-    }
-    if (smCtxRowHeightSel) {
-      const tr = cellEl.closest('tr');
-      const curH = tr?.getAttribute('data-min-height') || '0';
-      const matchingOpt = [...smCtxRowHeightSel.options].find(o => o.value === curH);
-      smCtxRowHeightSel.value = matchingOpt ? curH : '0';
-    }
-    if (smBtnMergeSel) {
-      smBtnMergeSel.disabled = selectedTableCells.length < 2;
-      smBtnMergeSel.textContent = selectedTableCells.length >= 2
-        ? `⧉ Gabung (${selectedTableCells.length} Sel)`
-        : '⧉ Gabung Seleksi';
-    }
-  }
-
-  const onSmartSelectionChange = () => {
-    if (!container.isConnected) {
-      document.removeEventListener('selectionchange', onSmartSelectionChange);
-      return;
-    }
-    const sel = window.getSelection();
-    const anchor = sel?.anchorNode;
-    if (!anchor || !pagesStack.contains(anchor)) return;
-    const cellEl = (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest('td, th');
-    updateTableContextBar(cellEl || null);
-  };
-  document.addEventListener('selectionchange', onSmartSelectionChange);
-
-  pagesStack.addEventListener('mousedown', (e) => {
-    if (e.target?.closest?.('.floating-qr-box, .floating-qr-toolbar, .floating-qr-resize, .floating-qr-stage, .fqr-context-menu')) {
-      return;
-    }
-    const cellEl = e.target?.closest?.('td, th');
-    const tableEl = cellEl?.closest?.('table');
-    if (!cellEl || !tableEl || tableEl.classList.contains('smart-sig-table')) {
-      if (!e.shiftKey) clearTableCellSelection();
-      return;
-    }
-    if (e.shiftKey && tableSelAnchorCell && tableSelAnchorCell.closest('table') === tableEl) {
-      e.preventDefault();
-      const { occ, cellMap } = buildLogicalGrid(tableEl);
-      const a = cellMap.get(tableSelAnchorCell);
-      const b = cellMap.get(cellEl);
-      if (a && b) {
-        clearTableCellSelection();
-        const minR = Math.min(a.startR, b.startR);
-        const maxR = Math.max(a.startR + a.rowspan - 1, b.startR + b.rowspan - 1);
-        const minC = Math.min(a.startC, b.startC);
-        const maxC = Math.max(a.startC + a.colspan - 1, b.startC + b.colspan - 1);
-        const seen = new Set();
-        for (let r = minR; r <= maxR; r++) {
-          for (let c = minC; c <= maxC; c++) {
-            const s = occ[r]?.[c];
-            if (s && !seen.has(s.cell)) {
-              seen.add(s.cell);
-              s.cell.classList.add('smart-cell-selected');
-              selectedTableCells.push(s.cell);
-            }
-          }
-        }
-      }
-      updateTableContextBar(cellEl);
-      return;
-    }
-    clearTableCellSelection();
-    tableSelAnchorCell = cellEl;
-    updateTableContextBar(cellEl);
   });
-
-  tableCtxBar?.querySelectorAll('[data-tbl-act]').forEach((btn) => {
-    btn.addEventListener('mousedown', e => e.preventDefault());
-    btn.addEventListener('click', () => {
-      const cell = activeTableCell;
-      const table = cell?.closest('table');
-      if (!cell || !table) return;
-      const act = btn.dataset.tblAct;
-      const tr = cell.closest('tr');
-
-      if (act === 'row-above') {
-        const added = insertRowRelative(table, tr, 'above');
-        if (added?.firstElementChild) placeCaretAtStart(added.firstElementChild);
-      } else if (act === 'row-below') {
-        const added = insertRowRelative(table, tr, 'below');
-        if (added?.firstElementChild) placeCaretAtStart(added.firstElementChild);
-      } else if (act === 'row-del') {
-        deleteRowAt(table, tr);
-      } else if (act === 'col-right') {
-        insertColRight(table, cell);
-      } else if (act === 'col-del') {
-        deleteColAt(table, cell);
-      } else if (act === 'merge-sel') {
-        if (!mergeCellRange(table, selectedTableCells)) {
-          showToast('Shift+Klik minimal 2 sel bersebelahan terlebih dahulu.', 'info');
-        }
-      } else if (act === 'merge-right') {
-        const { occ, cellMap } = buildLogicalGrid(table);
-        const info = cellMap.get(cell);
-        const neighbor = info ? occ[info.startR]?.[info.startC + info.colspan] : null;
-        if (neighbor && neighbor.cell !== cell) mergeCellRange(table, [cell, neighbor.cell]);
-        else showToast('Tidak ada sel sebelah kanan yang bisa digabung.', 'info');
-      } else if (act === 'merge-down') {
-        const { occ, cellMap } = buildLogicalGrid(table);
-        const info = cellMap.get(cell);
-        const neighbor = info ? occ[info.startR + info.rowspan]?.[info.startC] : null;
-        if (neighbor && neighbor.cell !== cell) mergeCellRange(table, [cell, neighbor.cell]);
-        else showToast('Tidak ada sel di bawahnya yang bisa digabung.', 'info');
-      } else if (act === 'unmerge') {
-        unmergeCell(table, cell);
-      } else if (act === 'toggle-header-bg') {
-        pushUndoSnapshot();
-        const currentlyNoBg = table.classList.contains('no-header-bg') || table.getAttribute('data-header-shading') === 'false';
-        if (currentlyNoBg) {
-          table.classList.remove('no-header-bg');
-          table.removeAttribute('data-header-shading');
-        } else {
-          table.classList.add('no-header-bg');
-          table.setAttribute('data-header-shading', 'false');
-        }
-        schedulePersistSmartDoc();
-      } else if (act === 'align-left' || act === 'align-center' || act === 'align-right') {
-        pushUndoSnapshot();
-        const alignVal = act.replace('align-', '');
-        const targets = selectedTableCells.length > 0 ? selectedTableCells : [cell];
-        targets.forEach(c => {
-          c.style.textAlign = alignVal;
-          c.querySelectorAll('p').forEach(p => { p.style.textAlign = alignVal; });
-        });
-        schedulePersistSmartDoc();
-      } else if (act === 'del-table') {
-        pushUndoSnapshot();
-        table.remove();
-        clearTableCellSelection();
-        updateTableContextBar(null);
-        scheduleReflowPagination();
-        schedulePersistSmartDoc();
-      }
-    });
-  });
-
-  smCtxBorderSel?.addEventListener('change', (e) => {
-    const table = activeTableCell?.closest('table');
-    if (!table) return;
-    pushUndoSnapshot();
-    const mode = e.target.value;
-    table.classList.remove('smart-table-sppd', 'smart-table-none');
-    if (mode === 'sppd') {
-      table.classList.add('smart-word-table', 'smart-table-sppd');
-      table.setAttribute('data-border-style', 'sppd');
-    } else if (mode === 'none') {
-      table.classList.add('smart-word-table', 'smart-table-none');
-      table.setAttribute('data-border-style', 'none');
-    } else {
-      table.classList.add('smart-word-table');
-      table.removeAttribute('data-border-style');
-    }
-    schedulePersistSmartDoc();
-  });
-
-  smCtxRowHeightSel?.addEventListener('change', (e) => {
-    const tr = activeTableCell?.closest('tr');
-    if (!tr) return;
-    pushUndoSnapshot();
-    const cm = parseFloat(e.target.value || '0') || 0;
-    if (cm > 0) {
-      tr.setAttribute('data-min-height', String(cm));
-      tr.style.height = `${cm}cm`;
-    } else {
-      tr.removeAttribute('data-min-height');
-      tr.style.height = '';
-    }
-    scheduleReflowPagination();
-    schedulePersistSmartDoc();
-  });
+  const clearTableCellSelection = () => smartTableTools.clearSelection();
+  const updateTableContextBar = (cellEl) => smartTableTools.updateForCell(cellEl);
 
   // Hubungkan Move Handle (panah 4-arah pojok kiri atas), Resize Cursor (col/row), & Drag Boundary MS Word
   const smartDeskEl = container.querySelector('#smart-word-desk');
@@ -4559,13 +4196,13 @@ export function renderSmartWordCanvas(container) {
     execSmartCommand('hiliteColor', '#f1f5f9');
   });
 
-  // Inden Paragraf & Spasi Antar Paragraf Popover
+  // Inden Paragraf & Spasi Antar Paragraf Popover (Fixed-position portal di depan kanvas)
   const paraFmtBtn = container.querySelector('#smart-btn-para-format');
   const paraFmtPop = container.querySelector('#smart-para-format-popover');
   paraFmtBtn?.addEventListener('mousedown', e => e.preventDefault());
   paraFmtBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    paraFmtPop?.classList.toggle('hidden');
+    if (paraFmtPop) toggleFixedRibbonPopover(paraFmtBtn, paraFmtPop);
   });
   const getActiveSmartParagraphEl = () => {
     const sel = window.getSelection();
@@ -4588,7 +4225,7 @@ export function renderSmartWordCanvas(container) {
         scheduleReflowPagination();
         schedulePersistSmartDoc();
       }
-      paraFmtPop.classList.add('hidden');
+      closeFixedRibbonPopover(paraFmtPop);
     });
   });
   paraFmtPop?.querySelectorAll('[data-left-indent]').forEach((item) => {
@@ -4604,40 +4241,64 @@ export function renderSmartWordCanvas(container) {
         scheduleReflowPagination();
         schedulePersistSmartDoc();
       }
-      paraFmtPop.classList.add('hidden');
+      closeFixedRibbonPopover(paraFmtPop);
     });
   });
   paraFmtPop?.querySelectorAll('[data-para-spacing]').forEach((item) => {
     item.addEventListener('click', () => {
       const pt = item.dataset.paraSpacing || '6';
       store.updateLetterOptions({ paragraphSpacing: pt });
+      closeFixedRibbonPopover(paraFmtPop);
       renderAllSmartPages(collectLivePagesData());
-      paraFmtPop.classList.add('hidden');
       showToast(`Jarak antar paragraf diatur ke ${pt} pt.`, 'success');
     });
   });
 
-  // Margin Popover
+  // Margin Popover (Fixed-position portal agar tampil penuh di depan kanvas & bisa diklik)
   const marginBtn = container.querySelector('#smart-btn-margin-menu');
   const marginPop = container.querySelector('#smart-margin-popover');
+  const syncSmartMarginInputs = () => {
+    if (!marginPop) return;
+    const m = store.getLetterOptions().margins || { top: 2.0, right: 2.0, bottom: 2.0, left: 2.5 };
+    const setVal = (sel, v) => { const el = marginPop.querySelector(sel); if (el) el.value = String(v); };
+    setVal('#smart-m-top', m.top);
+    setVal('#smart-m-right', m.right);
+    setVal('#smart-m-bottom', m.bottom);
+    setVal('#smart-m-left', m.left);
+  };
   marginBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    marginPop.classList.toggle('hidden');
+    if (!marginPop) return;
+    syncSmartMarginInputs();
+    toggleFixedRibbonPopover(marginBtn, marginPop);
   });
   marginPop?.querySelectorAll('[data-margin]').forEach((item) => {
-    item.addEventListener('click', () => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
       const [top, right, bottom, left] = item.dataset.margin.split(',').map(Number);
       store.updateLetterOptions({ margins: { top, right, bottom, left } });
       syncGlobalPrintPageStyle(store.getLetterOptions());
-      marginPop.classList.add('hidden');
+      closeFixedRibbonPopover(marginPop);
       renderAllSmartPages(collectLivePagesData());
-      showToast('Margin halaman berhasil diterapkan.', 'success');
+      showToast(`Margin halaman diterapkan (Kiri ${left} cm, Atas/Kanan/Bawah ${top}/${right}/${bottom} cm).`, 'success');
     });
   });
-  document.addEventListener('click', () => {
-    marginPop?.classList.add('hidden');
-    paraFmtPop?.classList.add('hidden');
-  }, { once: false });
+  marginPop?.querySelector('#smart-btn-apply-custom-margin')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const readNum = (sel, fb) => {
+      const n = parseFloat(marginPop.querySelector(sel)?.value);
+      return Number.isFinite(n) && n >= 0.3 && n <= 10 ? n : fb;
+    };
+    const top = readNum('#smart-m-top', 2.0);
+    const right = readNum('#smart-m-right', 2.0);
+    const bottom = readNum('#smart-m-bottom', 2.0);
+    const left = readNum('#smart-m-left', 2.5);
+    store.updateLetterOptions({ margins: { top, right, bottom, left } });
+    syncGlobalPrintPageStyle(store.getLetterOptions());
+    closeFixedRibbonPopover(marginPop);
+    renderAllSmartPages(collectLivePagesData());
+    showToast(`Margin kustom diterapkan (Kiri ${left}, Kanan ${right}, Atas ${top}, Bawah ${bottom} cm).`, 'success');
+  });
 
   // + Halaman (Page Break)
   container.querySelector('#smart-btn-add-page')?.addEventListener('mousedown', e => e.preventDefault());
@@ -4772,6 +4433,7 @@ export function renderSmartWordCanvas(container) {
   // Contextual Ribbon Tab Switch
   container.querySelectorAll('[data-ribbon-tab]').forEach(tabBtn => {
     tabBtn.addEventListener('click', () => {
+      closeAllFixedRibbonPopovers();
       activeRibbonTab = tabBtn.dataset.ribbonTab || 'home';
       container.querySelectorAll('[data-ribbon-tab]').forEach(b => {
         const active = b.dataset.ribbonTab === activeRibbonTab;
@@ -5075,11 +4737,17 @@ export function renderSmartWordCanvas(container) {
       ctxMenuEl.innerHTML = `
         <button type="button" class="ws-ctx-item" data-ctx-tbl="row-above">${ICON_PLUS} Tambah Baris di Atas</button>
         <button type="button" class="ws-ctx-item" data-ctx-tbl="row-below">${ICON_PLUS} Tambah Baris di Bawah</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="col-left">${ICON_COLUMNS} Tambah Kolom di Kiri</button>
         <button type="button" class="ws-ctx-item" data-ctx-tbl="col-right">${ICON_COLUMNS} Tambah Kolom di Kanan</button>
         <div class="ws-ctx-sep"></div>
         <button type="button" class="ws-ctx-item" data-ctx-tbl="merge-right">Gabung dengan Sel Kanan</button>
         <button type="button" class="ws-ctx-item" data-ctx-tbl="merge-down">Gabung dengan Sel Bawah</button>
-        <button type="button" class="ws-ctx-item" data-ctx-tbl="unmerge">Pisah Sel (Unmerge)</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="unmerge">Lepas Gabungan (Unmerge)</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="split-cols">Bagi Sel Jadi 2 Kolom</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="split-rows">Bagi Sel Jadi 2 Baris</button>
+        <div class="ws-ctx-sep"></div>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="dist-cols">Bagi Rata Lebar Kolom</button>
+        <button type="button" class="ws-ctx-item" data-ctx-tbl="dup-table">Duplikat Tabel</button>
         <div class="ws-ctx-sep"></div>
         <button type="button" class="ws-ctx-item is-danger" data-ctx-tbl="row-del">${ICON_TRASH} Hapus Baris</button>
         <button type="button" class="ws-ctx-item is-danger" data-ctx-tbl="col-del">${ICON_TRASH} Hapus Kolom</button>
@@ -5088,7 +4756,11 @@ export function renderSmartWordCanvas(container) {
       ctxMenuEl.querySelectorAll('[data-ctx-tbl]').forEach(btn => {
         btn.onclick = () => {
           closeCtxMenu();
-          container.querySelector(`#smart-table-context-bar [data-tbl-act="${btn.dataset.ctxTbl}"]`)?.click();
+          const actName = btn.dataset.ctxTbl;
+          const targetBtn = container.querySelector(`#sm-table-context-bar [data-tbl-act="${actName}"]`)
+            || document.querySelector(`#sm-pop-split [data-tbl-act="${actName}"]`)
+            || document.querySelector(`#sm-pop-layout [data-tbl-act="${actName}"]`);
+          targetBtn?.click();
         };
       });
     } else if (imgWrap) {
@@ -5485,12 +5157,13 @@ export function renderSmartWordCanvas(container) {
         renderAllSmartPages(smartDoc.pages);
         updateSmartVaultBadge?.();
         return {
+          appliedCount: 1,
           changes: [{ targetLabel: 'Surat Baru', before: '-', after: draft?.letterTitle || 'Draf diterapkan di Word Pro' }],
+          warnings: [],
           undoBackup: { workspace: 'smart-canvas', prevSmartDocument: prevSmart, prevOpts }
         };
       },
       onApplySurgicalEdit: (editPlan, userInstruction, unitCtx = {}) => {
-        pushUndoSnapshot();
         const stateNow = store.getState();
         const livePages = collectLivePagesData();
         const prevSmart = JSON.parse(JSON.stringify(smartDoc));
@@ -5503,8 +5176,11 @@ export function renderSmartWordCanvas(container) {
         const latestState = stateNow.smartDocument || {};
         const allowLayoutRestructure = shouldAllowLayoutRestructure(userInstruction || '');
         let recordedChanges = [];
+        let recordedWarnings = [];
+        let appliedCount = 0;
 
         if (allowLayoutRestructure && editPlan?.editScope === 'restructure' && Array.isArray(editPlan.blocks) && editPlan.blocks.length > 0 && (!Array.isArray(editPlan.patches) || editPlan.patches.length === 0)) {
+          pushUndoSnapshot();
           const docModel = aiJsonToSmartDocModel(editPlan, schoolProfile, prevOpts);
           docModel.targetUnitId = schoolProfile.unitId;
           if (docModel.extractedPageSetup || docModel.pageSetup) {
@@ -5522,6 +5198,7 @@ export function renderSmartWordCanvas(container) {
             ...(latestState.qrPlacement ? { qrPlacement: latestState.qrPlacement } : {})
           };
           recordedChanges = [{ targetLabel: 'Dokumen Lengkap', before: 'Struktur lama', after: editPlan.summaryOfChanges || 'Diperbarui' }];
+          appliedCount = 1;
         } else {
           const patchResult = applySurgicalPatchesToSmartPages(livePages, editPlan, {
             schoolProfile,
@@ -5532,6 +5209,17 @@ export function renderSmartWordCanvas(container) {
               return docModelToSmartPages(miniDoc, schoolProfile).pages.map((mp) => mp.html).filter(Boolean).join('\n');
             }
           });
+          recordedWarnings = patchResult.warnings || [];
+          appliedCount = patchResult.appliedCount || 0;
+          if (appliedCount === 0 && !patchResult.pageSetupUpdates) {
+            return {
+              appliedCount: 0,
+              changes: [],
+              warnings: recordedWarnings,
+              undoBackup: null
+            };
+          }
+          pushUndoSnapshot();
           if (patchResult.pageSetupUpdates) {
             store.updateLetterOptions(patchResult.pageSetupUpdates);
             syncGlobalPrintPageStyle(store.getLetterOptions());
@@ -5565,7 +5253,9 @@ export function renderSmartWordCanvas(container) {
         updateSmartSaveIndicator();
         renderAllSmartPages(smartDoc.pages);
         return {
+          appliedCount: appliedCount || recordedChanges.length || 1,
           changes: recordedChanges,
+          warnings: recordedWarnings,
           undoBackup: { workspace: 'smart-canvas', prevSmartDocument: prevSmart, prevOpts }
         };
       },
@@ -6139,78 +5829,25 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
     showToast('📌 Kotak pengumuman/catatan disisipkan.', 'info');
   });
 
-  // Modal Sisipkan Tabel Word / Rincian
+  // Modal Sisipkan & Kustomisasi Tabel Combo (Gaya MS Word)
   container.querySelector('#smart-btn-insert-table')?.addEventListener('click', () => {
-    modalRoot.innerHTML = `
-      <div class="modal-overlay">
-        <div class="modal-box" style="max-width: 470px;">
-          <div class="modal-header">
-            <h3>Sisipkan Tabel ke Dokumen</h3>
-            <button class="btn-icon" id="smart-modal-close">✕</button>
-          </div>
-          <div class="modal-body" style="display:grid; gap:12px;">
-            <div>
-              <label class="form-label">Jenis Tabel &amp; Garis Word</label>
-              <select id="sm-tbl-type" class="form-input">
-                <option value="grid">Tabel Berbingkai Penuh — Header Abu (Jadwal / Panitia)</option>
-                <option value="grid-clean">Tabel Berbingkai Penuh — Header Putih (No | Nama | Jabatan)</option>
-                <option value="sppd">Tabel SPPD — Garis Horizontal &amp; Tengah Saja</option>
-                <option value="none-2col">Layout 2 Kolom Berdampingan Tanpa Garis (Catatan + TTD)</option>
-                <option value="identity">Tabel Rincian Tanpa Garis (Label : Nilai)</option>
-              </select>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-              <div><label class="form-label">Jumlah Baris</label><input type="number" id="sm-tbl-rows" class="form-input" min="1" max="25" value="4"></div>
-              <div><label class="form-label">Jumlah Kolom</label><input type="number" id="sm-tbl-cols" class="form-input" min="2" max="10" value="3"></div>
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn btn-secondary" id="smart-modal-cancel">Batal</button>
-            <button class="btn btn-primary" id="smart-modal-insert-tbl">Sisipkan Tabel</button>
-          </div>
-        </div>
-      </div>`;
-    modalRoot.querySelector('#smart-modal-close').onclick = closeSmartModal;
-    modalRoot.querySelector('#smart-modal-cancel').onclick = closeSmartModal;
-    modalRoot.querySelector('#smart-modal-insert-tbl').onclick = () => {
-      const tType = modalRoot.querySelector('#sm-tbl-type').value;
-      const nRows = Math.max(1, Number(modalRoot.querySelector('#sm-tbl-rows').value) || 4);
-      const nCols = Math.max(2, Number(modalRoot.querySelector('#sm-tbl-cols').value) || 3);
-
-      let html = '';
-      if (tType === 'identity') {
-        const rowsHtml = Array.from({ length: nRows }, (_, i) =>
-          `<tr><td style="width:30%;">Rincian ${i + 1}</td><td>: ........................................</td></tr>`
-        ).join('');
-        html = `<table class="smart-identity-table" data-smart-role="identity-table"><tbody>${rowsHtml}</tbody></table><p><br></p>`;
-      } else if (tType === 'none-2col') {
-        const bodyRows = Array.from({ length: nRows }, () =>
-          `<tr><td><p>Isi kolom kiri...</p></td><td><p>Isi kolom kanan...</p></td></tr>`
-        ).join('');
-        html = `<table class="smart-word-table smart-table-none" data-border-style="none" data-header-shading="false" data-header-bold="false" data-col-widths="50,50"><colgroup><col style="width:50%;"><col style="width:50%;"></colgroup><tbody>${bodyRows}</tbody></table><p><br></p>`;
-      } else if (tType === 'sppd') {
-        const bodyRows = Array.from({ length: nRows }, (_, i) =>
-          `<tr><td>${i + 1}.   Uraian poin SPPD</td><td>Isi rincian...</td></tr>`
-        ).join('');
-        html = `<table class="smart-word-table smart-table-sppd" data-border-style="sppd" data-header-shading="false" data-header-bold="false" data-col-widths="46,54"><colgroup><col style="width:46%;"><col style="width:54%;"></colgroup><tbody>${bodyRows}</tbody></table><p><br></p>`;
-      } else if (tType === 'grid-clean') {
-        const thCells = Array.from({ length: nCols }, (_, c) => `<th style="text-align: center;">Kolom ${c + 1}</th>`).join('');
-        const bodyRows = Array.from({ length: Math.max(1, nRows - 1) }, () =>
-          `<tr>${Array.from({ length: nCols }, () => '<td>Isi data...</td>').join('')}</tr>`
-        ).join('');
-        html = `<table class="smart-word-table no-header-bg no-header-bold" data-header-shading="false" data-header-bold="false"><thead><tr data-header="true">${thCells}</tr></thead><tbody>${bodyRows}</tbody></table><p><br></p>`;
-      } else {
-        const thCells = Array.from({ length: nCols }, (_, c) => `<th>Kolom ${c + 1}</th>`).join('');
-        const bodyRows = Array.from({ length: Math.max(1, nRows - 1) }, () =>
-          `<tr>${Array.from({ length: nCols }, () => '<td>Isi data...</td>').join('')}</tr>`
-        ).join('');
-        html = `<table class="smart-word-table"><thead><tr>${thCells}</tr></thead><tbody>${bodyRows}</tbody></table><p><br></p>`;
+    openCustomTableBuilderModal({
+      allowIdentity: true,
+      onInsert: (model) => {
+        let html = '';
+        if (model.type === 'identityTable') {
+          const rowsHtml = (model.rows || []).map(r =>
+            `<tr><td style="width:30%;">${escapeHtmlText(r.label || '')}</td><td>${escapeHtmlText(r.value || ': ...')}</td></tr>`
+          ).join('');
+          html = `<table class="smart-identity-table" data-smart-role="identity-table"><tbody>${rowsHtml}</tbody></table><p><br></p>`;
+        } else {
+          html = `${renderTableBlockToHtml(model)}<p><br></p>`;
+        }
+        syncGlobalPrintPageStyle(store.getLetterOptions());
+        execSmartCommand('insertHTML', html);
+        showToast('Tabel kustom berhasil disisipkan. Klik sel mana pun untuk membuka Alat Tabel lengkap.', 'success');
       }
-      syncGlobalPrintPageStyle(store.getLetterOptions());
-      closeSmartModal();
-      execSmartCommand('insertHTML', html);
-      showToast('Tabel berhasil disisipkan.', 'success');
-    };
+    });
   });
 
   function hasSmartCanvasContent() {
@@ -6852,16 +6489,40 @@ Siti Laras Maemunah, S.Pd. | Guru</textarea>
       return clone.outerHTML;
     });
 
-    showToast(`Menyusun PDF (${sheets.length} halaman)...`, 'info');
+    const isRevoked = v?.verificationStatus === 'revoked';
+    const isSah = Boolean(v?.isVerifiedSah && !isRevoked && v?.qrDataUrl);
+    showToast(`Menyusun PDF Vektor Presisi (${sheets.length} halaman)...`, 'info');
     try {
-      const res = await exportPaperSheetsToPdf({
-        sheetHtmlList,
-        paperSize: opts.paperSize || 'a4',
-        orientation: opts.orientation || 'portrait',
-        fileName: pdfName,
-        scale: 1.5
-      });
-      showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+      if (liveModel && Array.isArray(liveModel.blocks) && liveModel.blocks.length > 0) {
+        const res = await exportDocModelToVectorPdf({
+          docModel: liveModel,
+          fileName: pdfName,
+          paperSize: opts.paperSize || 'a4',
+          orientation: opts.orientation || 'portrait',
+          margins: opts.margins,
+          fontFamily: opts.fontFamily,
+          fontSize: opts.fontSize,
+          lineHeight: opts.lineHeight,
+          pageNumberPosition: opts.pageNumberPosition,
+          qrDataUrl: isSah ? v.qrDataUrl : '',
+          qrPlacement: isSah ? (store.getState().smartDocument?.qrPlacement || null) : null,
+          signatureMode: isSah ? 'qr' : 'manual',
+          signerRole: v?.signerRole || 'kepala_sekolah',
+          signerName: v?.signerName || '',
+          schoolProfile: school
+        });
+        const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+        showToast(`✓ PDF Vektor ${pdfName} (${res.pageCount} halaman, ${kb} KB) berhasil diunduh.`, 'success');
+      } else {
+        const res = await exportPaperSheetsToPdf({
+          sheetHtmlList,
+          paperSize: opts.paperSize || 'a4',
+          orientation: opts.orientation || 'portrait',
+          fileName: pdfName,
+          scale: 1.5
+        });
+        showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+      }
     } catch (err) {
       showToast(`Gagal mengekspor PDF: ${err.message || 'kesalahan tidak diketahui'}`, 'error');
     }

@@ -17,7 +17,8 @@ import {
   isDirectExecutionCommand,
   buildChatCopilotUserPrompt,
   buildConversationHistoryForAi,
-  normalizeAiChatResponse
+  normalizeAiChatResponse,
+  validateMultiPageEditCompleteness
 } from './chatEngine.js';
 import { formatSmartNomorSurat } from '../letters/numbering.js';
 import {
@@ -949,7 +950,10 @@ export async function callAiChatTurn({
     ? [
         activeDocumentSnapshot.letterTitle || '',
         activeDocumentSnapshot.nomorSurat || '',
-        activeDocumentSnapshot.signer?.name || ''
+        activeDocumentSnapshot.signer?.name || '',
+        ...(activeDocumentSnapshot.pages?.[0]?.blocks || [])
+          .slice(0, 6)
+          .map((b) => (b.text || (Array.isArray(b.lines) ? b.lines.join(' ') : '')))
       ].join(' ')
     : '';
   const detectedFromPrompt = detectTargetUnitFromText(userMessage, null);
@@ -1038,6 +1042,14 @@ export async function callAiChatTurn({
             errors: ['Mode Kanvas Langsung AKTIF: perintah menyuruh membuat/mengubah surat. WAJIB kembalikan intent "create_letter" beserta letterDraft lengkap atau "edit_letter" beserta editPlan lengkap, bukan hanya intent "chat".']
           };
         }
+      }
+      const multiPageCheck = validateMultiPageEditCompleteness(data, {
+        userMessage,
+        activeDocumentSnapshot,
+        hasAttachments
+      });
+      if (!multiPageCheck.valid) {
+        return multiPageCheck;
       }
       return { valid: true, errors: [] };
     }
@@ -1630,10 +1642,12 @@ export async function mapPlaceholdersToCanvasTemplateWithAi({
     masterHtml: cleanHtml,
     headers: cleanHeaders,
     sampleRows,
-    currentTemplate
+    currentTemplate,
+    preserveExistingTable: true
   });
 
-  const { maskedHtml, maskMap, detailTable } = extractAndMaskCanvasForAi(cleanHtml);
+  const { maskedHtml, maskMap, detailTable, existingTables = [] } = extractAndMaskCanvasForAi(cleanHtml);
+  const hasExistingTable = existingTables.length > 0 && !/\[\[TABEL_MAIL_MERGE\]\]/i.test(cleanHtml);
   const compactHtml = maskedHtml.length > 9000 ? `${maskedHtml.slice(0, 9000)}\n<!-- truncated -->` : maskedHtml;
   const compactSamples = (sampleRows || []).slice(0, 3).map((row) => {
     const obj = {};
@@ -1642,16 +1656,20 @@ export async function mapPlaceholdersToCanvasTemplateWithAi({
   });
 
   const systemPrompt = `
-Kamu adalah mesin pemetaan Mail Merge HTML yang super cepat & presisi untuk surat resmi sekolah Indonesia.
-Jangan menulis ulang HTML penuh! Cukup kembalikan JSON RINGKAS berisi daftar penggantian teks & skema tabel dinamis Excel agar tata letak, font, kop, catatan kaki, dan tanda tangan asli tetap utuh 100%.
+Kamu adalah mesin pemetaan Mail Merge HTML yang super cerdas & presisi untuk surat resmi sekolah Indonesia.
+DILARANG KERAS menulis ulang HTML penuh atau MEMBUAT TABEL BARU jika kanvas sudah memiliki contoh tabel!
+Tugasmu adalah MENIMPA LANGSUNG (in-place) sel-sel pada tabel yang sudah ada serta teks contoh di paragraf menggunakan tag kolom Excel yang paling presisi, sehingga tata letak, lebar kolom, garis border, font, kop, catatan kaki, dan tanda tangan asli tetap utuh 100%.
 
 Kembalikan HANYA JSON valid:
 {
   "recipientField": "Nama PERSIS 1 header Excel untuk nama penerima/siswa",
   "groupByField": "Kosong '' jika 1 baris = 1 surat, atau nama kolom pengelompokan jika 1 siswa punya banyak baris",
-  "useDynamicTable": true,
+  "useDynamicTable": false,
   "textReplacements": [
-    { "find": "Teks contoh persis yang ada di kanvas (mis. AHMAD FAHRI atau Rp 80.000)", "replace": "{{Header}} atau {{rupiah:Header}}" }
+    { "find": "Teks contoh persis di luar tabel (mis. AHMAD FAHRI atau XII ATPH)", "replace": "{{Header}} atau {{rupiah:Header}}" }
+  ],
+  "cellMappings": [
+    { "tableIndex": 0, "rowIndex": 1, "colIndex": 2, "replace": "{{rupiah:Header}} atau {{Header}}" }
   ],
   "tableConfig": {
     "mode": "breakdown_rows | columns_grid | identity_kv | none",
@@ -1674,21 +1692,27 @@ Kembalikan HANYA JSON valid:
       { "header": "Judul Kolom", "field": "Header_Persis", "valueTemplate": "{{Header_Persis}}", "format": "currency | number | text", "align": "left | center | right" }
     ]
   },
-  "analysisNote": "Penjelasan singkat (1 kalimat) apa saja yang dipetakan"
+  "analysisNote": "Penjelasan singkat (1 kalimat) tabel & kolom apa saja yang berhasil dipetakan in-place"
 }
 
-ATURAN WAJIB:
-1. Header Excel yang valid HANYA: {{${cleanHeaders.join('}}, {{')}}}.
-2. Untuk angka uang/biaya/tagihan, selalu pakai {{rupiah:Header}} dan format="currency".
-3. Jika Excel punya beberapa kolom rincian biaya (SPP, Gedung, Seragam, PKL, Map, dll.), masukkan SEMUANYA ke breakdownItems (kecuali kolom Total -> masuk totalField) dan set useDynamicTable=true supaya tabel di kanvas otomatis berubah ke [[TABEL_MAIL_MERGE]] mengikuti isi Excel setiap siswa (otomatis menyembunyikan Rp 0)!
-4. Jangan memasukkan teks dari blok tanda tangan / Catatan ke textReplacements bila bukan data siswa.
+ATURAN WAJIB (SANGAT KETAT):
+1. Header Excel yang valid HANYA: {{${cleanHeaders.join('}}, {{')}}}. Dilarang mengarang nama kolom yang tidak ada di daftar ini!
+2. Untuk angka uang/biaya/tagihan/nominal/total, WAJIB pakai {{rupiah:Header}} dan format="currency".
+3. JIKA KANVAS SUDAH MEMILIKI TABEL CONTOH (daftar existingTables tidak kosong):
+   - WAJIB set "useDynamicTable": false! JANGAN mengganti tabel menjadi [[TABEL_MAIL_MERGE]] dan JANGAN membuat tabel baru!
+   - WAJIB petakan setiap sel nilai pada tabel yang sudah ada memakai "cellMappings" (tableIndex, rowIndex, colIndex) agar menimpa langsung di dalam tabel asli pengguna (termasuk tabel identitas Nama/Kelas/NIS, tabel rincian biaya/nilai, dan baris Jumlah/Total).
+   - Tetap isi tableConfig.breakdownItems & totalField secara lengkap agar jika ada kolom biaya Excel tambahan otomatis disisipkan rapi di DALAM tabel yang sama (tepat sebelum baris Total) tanpa pernah membuat tabel kedua.
+4. Hanya set "useDynamicTable": true jika kanvas memang BELUM memiliki tabel contoh atau sudah eksplisit menggunakan [[TABEL_MAIL_MERGE]].
+5. Jangan memasukkan teks dari blok tanda tangan / Catatan ke textReplacements bila bukan data penerima/siswa.
 `.trim();
 
   const prompt = `
-Arahan pengguna: ${userGoal || 'Petakan seluruh tag Excel & sesuaikan tabel Mail Merge dengan kolom Excel secara akurat.'}
+Arahan pengguna: ${userGoal || 'Petakan seluruh tag Excel secara presisi langsung menimpa tabel & teks yang sudah ada tanpa membuat tabel baru.'}
 Header Excel: ${JSON.stringify(cleanHeaders)}
 Contoh 3 baris data: ${JSON.stringify(compactSamples)}
-Info tabel di kanvas saat ini: ${detailTable ? JSON.stringify({ headers: detailTable.headers, totalLabel: detailTable.totalLabel }) : 'tidak ada tabel rincian'}
+Daftar tabel yang SUDAH ADA di kanvas (${existingTables.length} tabel — WAJIB ditimpa in-place, JANGAN buat tabel baru):
+${existingTables.length > 0 ? JSON.stringify(existingTables, null, 2) : 'tidak ada tabel di kanvas'}
+Info tabel rincian: ${detailTable ? JSON.stringify({ kind: detailTable.kind, headers: detailTable.headers, totalLabel: detailTable.totalLabel }) : 'tidak ada'}
 
 Teks/HTML kanvas ringkas:
 ${compactHtml}
@@ -1721,21 +1745,29 @@ ${compactHtml}
       resolvedTableCfg = normalizedFromAi.template.tableConfig;
     }
 
-    const useDyn = parsed.useDynamicTable !== undefined
-      ? Boolean(parsed.useDynamicTable)
-      : (Boolean(detailTable) && (resolvedTableCfg?.mode === 'breakdown_rows' || resolvedTableCfg?.mode === 'columns_grid'));
+    // Jika kanvas SUDAH memiliki contoh tabel (bukan [[TABEL_MAIL_MERGE]]), SELALU timpa in-place!
+    const preserveExistingTable = hasExistingTable;
+    const useDyn = preserveExistingTable
+      ? false
+      : (parsed.useDynamicTable !== undefined
+          ? Boolean(parsed.useDynamicTable)
+          : (Boolean(detailTable) && (resolvedTableCfg?.mode === 'breakdown_rows' || resolvedTableCfg?.mode === 'columns_grid')));
 
     const aiReplacements = Array.isArray(parsed.textReplacements) ? parsed.textReplacements : [];
+    const aiCellMappings = Array.isArray(parsed.cellMappings) ? parsed.cellMappings : [];
     const patchedHtml = applyCanvasMappingPatch({
       maskedHtml,
       maskMap,
       textReplacements: aiReplacements,
+      cellMappings: aiCellMappings,
+      headers: cleanHeaders,
+      sampleRows,
       useDynamicTable: useDyn,
+      preserveExistingTable,
       tableConfig: resolvedTableCfg,
       syncNomor: currentTemplate?.autoSyncNomor !== false
     });
 
-    // Pastikan jika AI mengembalikan html langsung sebagai fallback kompatibel tetap tertangani bersih
     const finalHtml = patchedHtml.trim().length >= 20 ? patchedHtml : localResult.html;
 
     return {

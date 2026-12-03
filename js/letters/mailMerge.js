@@ -8,6 +8,7 @@
  */
 
 import { readZipPackage, createZipPackage } from '../utils/zip.js';
+import { parseHtmlNodes, serializeHtmlNodes, getNodePlainText, cloneAstNode } from '../utils/htmlAst.js';
 import {
   normalizeUnitId,
   detectTargetUnitFromText,
@@ -2049,6 +2050,32 @@ function replaceOrInjectSignatureInCanvasHtml(html = '', sigHtml = '', { allowAp
 }
 
 /**
+ * Menghapus seluruh elemen QR Code (inline, blok tanda tangan, maupun slot QR) dari HTML
+ * ketika dokumen/batch BELUM disahkan secara resmi.
+ */
+export function stripUnauthorizedQrFromHtml(html = '') {
+  let out = String(html || '');
+  if (!out) return out;
+  out = out.replace(
+    /<div\b[^>]*class=(?:["'][^"']*\bsmart-sig-qr-wrap\b[^"']*["']|smart-sig-qr-wrap\b)[^>]*>(?:(?!<\/div>)[\s\S])*(?:<div\b[^>]*>[\s\S]*?<\/div>(?:(?!<\/div>)[\s\S])*)?<\/div>/gi,
+    '<div class="smart-sig-manual-space"><br><br><br></div>'
+  );
+  out = out.replace(
+    /<div\b[^>]*class=(?:["'][^"']*\bfloating-qr-box\b[^"']*["'])[^>]*>[\s\S]*?<\/div>/gi,
+    ''
+  );
+  out = out.replace(
+    /<img\b[^>]*(?:class=["'][^"']*\bsmart-sig-qr-img\b[^"']*["']|data-sig-role=["']qr["']|alt=["'][^"']*Barcode\s*QR[^"']*["'])[^>]*\/?>/gi,
+    ''
+  );
+  out = out.replace(
+    /<p\b[^>]*data-qr-slot=["']?true["']?[^>]*>[\s\S]*?<\/p>/gi,
+    ''
+  );
+  return out;
+}
+
+/**
  * Menyinkronkan blok TTD & preview Barcode/TTD langsung ke halaman kanvas editable Word Pro Mail Merge,
  * supaya TTD Admin Kiri, QR/TTD Kepsek Kanan, posisi & ukurannya dapat langsung diatur di Edit Kanvas Word.
  */
@@ -2074,11 +2101,14 @@ export function syncSignatureInCanvasPages(pages = [], template = {}, resolvedSc
     : renderSignatureTableHtmlFn(sigSpec, resolvedSchool);
 
   return pages.map((p, idx) => {
-    const html = String(p?.html || '<p><br></p>');
+    let html = String(p?.html || '<p><br></p>');
+    if (!fakeVerification) {
+      html = stripUnauthorizedQrFromHtml(html);
+    }
     const hasHere = SIGNATURE_TABLE_OPEN_RE.test(html);
     const isLast = idx === pages.length - 1;
     if (!hasHere && !(allowAppend && isLast && !hasSigTableInAnyPage && (sigCfg.showLeftAdminSig || sigCfg.showRightKepsekSig))) {
-      return p;
+      return { ...p, html };
     }
     const { html: nextHtml } = replaceOrInjectSignatureInCanvasHtml(html, sigHtml, {
       allowAppendIfMissing: allowAppend && isLast && !hasSigTableInAnyPage,
@@ -2087,7 +2117,7 @@ export function syncSignatureInCanvasPages(pages = [], template = {}, resolvedSc
       sigSpec,
       resolvedSchool
     });
-    return { ...p, html: nextHtml };
+    return { ...p, html: fakeVerification ? nextHtml : stripUnauthorizedQrFromHtml(nextHtml) };
   });
 }
 
@@ -2210,7 +2240,10 @@ export function renderHtmlTemplateForRecipient(template = {}, unitObj = {}, rowI
     || (sourceUnit && targetUnitId !== sourceUnit);
 
   const renderedPages = preliminaryPages.map((p, pIdx) => {
-    if (!needsSignatureRewrite || typeof renderSignatureTableHtmlFn !== 'function') return p;
+    const mustStripQr = Boolean(options.requireExplicitVerification && !effectiveVerification?.qrDataUrl);
+    if (!needsSignatureRewrite || typeof renderSignatureTableHtmlFn !== 'function') {
+      return mustStripQr ? { ...p, html: stripUnauthorizedQrFromHtml(p.html) } : p;
+    }
     const isLastPage = pIdx === preliminaryPages.length - 1;
     const sigHtml = (!sigCfg.showLeftAdminSig && !sigCfg.showRightKepsekSig)
       ? ''
@@ -2222,7 +2255,7 @@ export function renderHtmlTemplateForRecipient(template = {}, unitObj = {}, rowI
       sigSpec,
       resolvedSchool
     });
-    return { ...p, html: nextHtml };
+    return { ...p, html: mustStripQr ? stripUnauthorizedQrFromHtml(nextHtml) : nextHtml };
   });
 
   const recipientName = template.recipientField
@@ -2679,32 +2712,563 @@ export function normalizeAiMailMergeResult(rawAi = {}, headers = [], fallbackTem
   };
 }
 
+const IDENTITY_LABEL_RE = /\b(nama|siswa|peserta|murid|nis|nisn|kelas|rombel|jurusan|unit|jenjang|ttl|tempat|tanggal\s*lahir|alamat|orang\s*tua|wali|ayah|ibu|telepon|hp|wa|email|jabatan|nip|nuptk|periode|bulan|tahun\s*ajaran|semester)\b/i;
+const CURRENCY_HINT_RE = /\b(spp|dsp|uang|biaya|total|tagihan|nominal|gedung|bayar|pkl|prakerin|seragam|map|raport|rapor|jumlah|uts|pts|uas|pas|pat|ujian|daftar\s*ulang|buku|lks|kegiatan|ekskul|kas|infak|infaq|tunggakan|sisa|cicilan|angsuran|rp|rupiah|harga|tarif|iuran)\b/i;
+
+const HEADER_SYNONYMS = [
+  ['nama', 'nama_siswa', 'nama siswa', 'peserta didik', 'murid', 'siswa', 'penerima', 'nama lengkap'],
+  ['wali', 'orang tua', 'orang_tua', 'ortu', 'nama wali', 'nama_wali', 'ayah', 'ibu', 'nama orang tua'],
+  ['kelas', 'rombel', 'tingkat', 'kelas_jurusan', 'kelas jurusan'],
+  ['jurusan', 'kompetensi', 'prodi', 'program keahlian'],
+  ['nis', 'no induk', 'nomor induk'],
+  ['nisn'],
+  ['spp', 'iuran bulanan', 'uang sekolah', 'biaya spp'],
+  ['dsp', 'gedung', 'uang gedung', 'uang bangunan', 'uang pangkal', 'pembangunan', 'sumbangan gedung'],
+  ['seragam', 'baju', 'atribut'],
+  ['pkl', 'prakerin', 'magang', 'praktik kerja'],
+  ['ujian', 'uts', 'pts', 'uas', 'pas', 'pat', 'asesmen', 'sumatif'],
+  ['buku', 'lks', 'modul', 'raport', 'rapor', 'map'],
+  ['daftar ulang', 'herregistrasi', 'registrasi'],
+  ['total', 'jumlah', 'jumlah total', 'total tagihan', 'grand total', 'keseluruhan'],
+  ['keterangan', 'catatan', 'status', 'ket'],
+  ['bulan', 'periode', 'bulan tagihan', 'bulan_tagihan'],
+  ['unit', 'jenjang', 'sekolah', 'unit sekolah'],
+  ['alamat', 'domisili', 'tempat tinggal'],
+  ['ttl', 'tempat tanggal lahir', 'tanggal lahir']
+];
+
+function normalizeMatchTokens(str = '') {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\{\{[^}]+\}\}/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(t => t && t !== 'biaya' && t !== 'uang' && t !== 'pembayaran' && t !== 'tagihan' && t !== 'siswa' && t !== 'sekolah' ? true : true);
+}
+
+function getSynonymGroupIndices(normText = '') {
+  const groups = new Set();
+  const clean = ` ${String(normText || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  HEADER_SYNONYMS.forEach((synList, idx) => {
+    for (const s of synList) {
+      const sNorm = s.replace(/[^a-z0-9]+/g, ' ').trim();
+      if (sNorm && clean.includes(` ${sNorm} `)) {
+        groups.add(idx);
+        break;
+      }
+    }
+  });
+  return groups;
+}
+
+/**
+ * Mencocokkan label baris/kolom di tabel kanvas (mis. "SPP Kelas X", "Nama Siswa", "Jumlah Total")
+ * terhadap header Excel yang tersedia dengan skor kemiripan + kamus sinonim Bahasa Indonesia.
+ */
+export function matchBestExcelHeader(labelText = '', headers = [], { excludeHeaders = null, preferTotal = false } = {}) {
+  const cleanLabel = String(labelText || '').replace(/[:*]/g, ' ').replace(/\s+/g, ' ').trim();
+  const list = (Array.isArray(headers) ? headers : []).filter(h => h && (!excludeHeaders || !excludeHeaders.has(h)));
+  if (!cleanLabel || list.length === 0) return '';
+
+  const labelNorm = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const labelCompact = labelNorm.replace(/\s+/g, '');
+  const labelTokens = new Set(normalizeMatchTokens(labelNorm));
+  const labelGroups = getSynonymGroupIndices(labelNorm);
+
+  let bestHeader = '';
+  let bestScore = 0;
+
+  for (const h of list) {
+    const hNorm = String(h).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const hCompact = hNorm.replace(/\s+/g, '');
+    if (!hNorm) continue;
+
+    let score = 0;
+    if (hNorm === labelNorm || hCompact === labelCompact) {
+      score = 100;
+    } else if (labelNorm.includes(hNorm) && hNorm.length >= 3) {
+      score = 72 + Math.min(20, hNorm.length * 2);
+    } else if (hNorm.includes(labelNorm) && labelNorm.length >= 3) {
+      score = 68 + Math.min(20, labelNorm.length * 2);
+    } else {
+      const hTokens = normalizeMatchTokens(hNorm);
+      const meaningfulOverlap = hTokens.filter(t => t.length >= 2 && labelTokens.has(t));
+      if (meaningfulOverlap.length > 0) {
+        const unionSize = new Set([...labelTokens, ...hTokens]).size || 1;
+        score = 35 + Math.round((meaningfulOverlap.length / unionSize) * 45) + meaningfulOverlap.length * 6;
+      }
+      const hGroups = getSynonymGroupIndices(hNorm);
+      for (const g of labelGroups) {
+        if (hGroups.has(g)) {
+          score = Math.max(score, 58) + 14;
+        }
+      }
+    }
+
+    if (preferTotal && /\b(total|jumlah)\b/i.test(hNorm)) {
+      score += 20;
+    }
+    if (!preferTotal && /\b(total|jumlah)\b/i.test(hNorm) && !/\b(total|jumlah)\b/i.test(labelNorm)) {
+      score -= 35;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestHeader = h;
+    }
+  }
+
+  return bestScore >= 42 ? bestHeader : '';
+}
+
+function getAstTableRows(tableNode) {
+  const rows = [];
+  const collect = (node) => {
+    if (!node || node.type !== 'element') return;
+    if (node.tag === 'tr') {
+      rows.push(node);
+      return;
+    }
+    if (node.tag === 'thead' || node.tag === 'tbody' || node.tag === 'tfoot' || node.tag === 'table') {
+      for (const ch of (node.children || [])) collect(ch);
+    }
+  };
+  collect(tableNode);
+  return rows;
+}
+
+function getAstRowCells(trNode) {
+  return (trNode?.children || []).filter(c => c && c.type === 'element' && (c.tag === 'td' || c.tag === 'th'));
+}
+
+function isProtectedNonDataTable(tableNode) {
+  const attrs = tableNode?.attrs || {};
+  const cls = String(attrs.class || '');
+  const role = String(attrs['data-smart-role'] || '');
+  if (/signature|meta-recipient/i.test(role)) return true;
+  if (/smart-sig-table|smart-meta-table/i.test(cls)) return true;
+  return false;
+}
+
+function classifyCanvasTableNode(tableNode) {
+  const attrs = tableNode?.attrs || {};
+  const cls = String(attrs.class || '');
+  const role = String(attrs['data-smart-role'] || '');
+  const rows = getAstTableRows(tableNode);
+  if (rows.length === 0) return { kind: 'empty', rows: [], headers: [], totalLabel: '' };
+
+  const matrix = rows.map(tr => getAstRowCells(tr).map(c => ({
+    tag: c.tag,
+    text: getNodePlainText(c).replace(/\s+/g, ' ').trim(),
+    colspan: parseInt(c.attrs?.colspan || '1', 10) || 1
+  })));
+
+  // 1. Cek Identity KV Table (Nama | : | ... atau class smart-identity-table)
+  const colonRows = matrix.filter(r => r.length >= 3 && r[1]?.text === ':').length;
+  const hasTh = matrix[0]?.some(c => c.tag === 'th');
+  const idLabelRows = matrix.filter(r => r[0] && IDENTITY_LABEL_RE.test(r[0].text)).length;
+  const firstRowText = (matrix[0] || []).map(c => c.text).join(' ');
+  const looksLikeHeaderRow = hasTh || /\b(no\.?|uraian|jenis|rincian|nominal|jumlah|keterangan|biaya|nilai|mata\s*pelajaran)\b/i.test(firstRowText);
+
+  if (
+    /identity/i.test(role) ||
+    /smart-identity-table/i.test(cls) ||
+    (colonRows >= Math.max(1, Math.ceil(matrix.length * 0.5)) && !hasTh) ||
+    (!looksLikeHeaderRow && matrix.every(r => r.length <= 3) && idLabelRows >= Math.max(2, Math.ceil(matrix.length * 0.6)))
+  ) {
+    return {
+      kind: 'identity_kv',
+      rows: matrix,
+      headers: [],
+      totalLabel: ''
+    };
+  }
+
+  const headerCells = (matrix[0] || []).map(c => c.text).filter(Boolean);
+  const lastRow = matrix[matrix.length - 1] || [];
+  const lastRowText = lastRow.map(c => c.text).join(' ').trim();
+  const hasTotalRow = /\b(total|jumlah)\b/i.test(lastRowText);
+  const totalLabel = hasTotalRow
+    ? lastRowText.replace(/\{\{[^}]+\}\}|Rp\s*[\d.,]+/gi, '').trim().slice(0, 48)
+    : '';
+
+  // 2. Breakdown vertical table (No | Jenis/Uraian | Nominal | [Ket]) vs Horizontal columns grid
+  const headerJoin = headerCells.join(' ').toLowerCase();
+  const isBreakdownByHeader = /\b(jenis|uraian|rincian|item|komponen|biaya|tagihan|pembayaran|keterangan)\b/.test(headerJoin)
+    && /\b(nominal|jumlah|biaya|tarif|harga|nilai|rp|besar)\b/.test(headerJoin);
+  const hasMoneyValuesInCol = matrix.slice(1).some(r => r.some(c => /Rp\s*[\d.,]+|\{\{\s*rupiah:/i.test(c.text)));
+
+  if (isBreakdownByHeader || (hasTotalRow && headerCells.length <= 4) || (hasMoneyValuesInCol && headerCells.length <= 4 && /^(no\.?|#)$/i.test(headerCells[0] || ''))) {
+    return {
+      kind: 'breakdown_rows',
+      rows: matrix,
+      headers: headerCells,
+      totalLabel
+    };
+  }
+
+  return {
+    kind: 'columns_grid',
+    rows: matrix,
+    headers: headerCells,
+    totalLabel
+  };
+}
+
+/**
+ * Menginspeksi seluruh tabel data (non-TTD & non-meta) di HTML kanvas untuk dikirim ringkas ke AI
+ * agar AI menimpa sel-sel tabel yang sudah ada secara in-place tanpa pernah membuat tabel baru.
+ */
+export function inspectCanvasTablesForAi(html = '') {
+  const ast = parseHtmlNodes(String(html || ''));
+  const tables = [];
+  const walk = (nodes) => {
+    for (const n of (nodes || [])) {
+      if (!n || n.type !== 'element') continue;
+      if (n.tag === 'table') {
+        if (!isProtectedNonDataTable(n)) {
+          const info = classifyCanvasTableNode(n);
+          tables.push({
+            tableIndex: tables.length,
+            kind: info.kind,
+            headers: info.headers,
+            totalLabel: info.totalLabel,
+            rows: info.rows.slice(0, 20).map((r, rIdx) => ({
+              rowIndex: rIdx,
+              cells: r.map((c, cIdx) => ({
+                colIndex: cIdx,
+                text: c.text.slice(0, 80),
+                isHeader: c.tag === 'th'
+              }))
+            }))
+          });
+        }
+        continue;
+      }
+      walk(n.children);
+    }
+  };
+  walk(ast);
+  return tables;
+}
+
 function inspectDetailTableInCanvasHtml(html = '') {
   const tableMatches = [...String(html || '').matchAll(/<table\b([^>]*)>([\s\S]*?)<\/table>/gi)];
   for (const m of tableMatches) {
     const attrs = m[1] || '';
-    const inner = m[2] || '';
-    if (/data-smart-role=["'](?:signature|meta-recipient)["']|smart-sig-table|smart-meta-table/i.test(attrs)) {
+    if (/data-smart-role=["'](?:signature|meta-recipient|identity)["']|smart-sig-table|smart-meta-table|smart-identity-table/i.test(attrs)) {
       continue;
     }
-    const headerRowMatch = inner.match(/<tr\b[^>]*>([\s\S]*?)<\/tr>/i);
-    const headerCells = headerRowMatch
-      ? [...headerRowMatch[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)].map(c =>
-          c[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-        ).filter(Boolean)
-      : [];
-    const totalMatch = inner.match(/<tr\b[^>]*>([\s\S]*?)<\/tr>(?![\s\S]*<tr)/i);
-    const totalText = totalMatch ? totalMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+    const parsed = parseHtmlNodes(m[0]);
+    const tblNode = parsed.find(n => n?.type === 'element' && n.tag === 'table');
+    if (!tblNode) continue;
+    const classified = classifyCanvasTableNode(tblNode);
+    if (classified.kind === 'identity_kv' || classified.kind === 'empty') {
+      continue;
+    }
     return {
       fullMatch: m[0],
       attrs,
-      headers: headerCells,
-      totalLabel: /total|jumlah/i.test(totalText)
-        ? totalText.replace(/\{\{[^}]+\}\}|Rp\s*[\d.,]+/gi, '').trim().slice(0, 48)
-        : ''
+      kind: classified.kind,
+      headers: classified.headers,
+      totalLabel: classified.totalLabel
     };
   }
   return null;
+}
+
+function setCellTextPreservingInlineStyle(cellNode, nextText = '') {
+  if (!cellNode) return;
+  const txt = String(nextText ?? '');
+  const children = cellNode.children || [];
+  // Pertahankan wrapper tunggal seperti <strong>, <b>, <em>, <p>, <span> jika ada
+  if (children.length === 1 && children[0]?.type === 'element' && /^(p|strong|b|em|i|u|span)$/i.test(children[0].tag)) {
+    const inner = children[0];
+    if (inner.children?.length === 1 && inner.children[0]?.type === 'element' && /^(strong|b|em|i|u|span)$/i.test(inner.children[0].tag)) {
+      inner.children[0].children = [{ type: 'text', text: txt }];
+      return;
+    }
+    inner.children = [{ type: 'text', text: txt }];
+    return;
+  }
+  cellNode.children = [{ type: 'text', text: txt }];
+}
+
+function sanitizeAiPlaceholderReplacement(rawVal = '', validHeadersSet = new Set()) {
+  const s = String(rawVal || '').trim();
+  if (!s) return '';
+  const ALLOWED_SYS = new Set(['Nomor_Surat', 'Nomor_Urut', 'Tanggal_Surat', 'Nama_Sekolah', 'Unit_Sekolah', 'Kepala_Sekolah', 'Tata_Usaha']);
+  const tokens = [...s.matchAll(/\{\{\s*(?:([a-zA-Z_]+)\s*:\s*)?([^}]+?)\s*\}\}/g)];
+  if (tokens.length === 0) return '';
+  for (const m of tokens) {
+    const field = String(m[2] || '').trim();
+    if (!validHeadersSet.has(field) && !ALLOWED_SYS.has(field)) {
+      // Coba pencocokan case-insensitive terhadap header valid
+      const ci = [...validHeadersSet].find(h => h.toLowerCase() === field.toLowerCase());
+      if (!ci) return '';
+    }
+  }
+  return s;
+}
+
+/**
+ * Memetakan kolom Excel secara presisi langsung MENIMPA sel-sel pada tabel yang SUDAH ADA
+ * (Identity KV, Breakdown Rincian Vertikal, maupun Grid Horizontal) tanpa pernah membuat tabel baru.
+ */
+export function mapExistingTablesInPlace(html = '', {
+  headers = [],
+  sampleRows = [],
+  tableConfig = null,
+  aiCellMappings = []
+} = {}) {
+  const cleanHeaders = Array.isArray(headers) ? headers.filter(Boolean) : [];
+  if (!html || cleanHeaders.length === 0) return { html, mappedCells: 0, tablesCount: 0 };
+
+  const ast = parseHtmlNodes(String(html));
+  const dataTables = [];
+  const collectTables = (nodes) => {
+    for (const n of (nodes || [])) {
+      if (!n || n.type !== 'element') continue;
+      if (n.tag === 'table') {
+        if (!isProtectedNonDataTable(n)) {
+          dataTables.push(n);
+        }
+        continue;
+      }
+      collectTables(n.children);
+    }
+  };
+  collectTables(ast);
+  if (dataTables.length === 0) {
+    return { html, mappedCells: 0, tablesCount: 0 };
+  }
+
+  const validHeadersSet = new Set(cleanHeaders);
+  const currencyCols = new Set();
+  for (const item of (tableConfig?.breakdownItems || [])) {
+    if (item?.field && item.format === 'currency') currencyCols.add(item.field);
+  }
+  if (tableConfig?.totalField) currencyCols.add(tableConfig.totalField);
+  for (const h of cleanHeaders) {
+    if (CURRENCY_HINT_RE.test(h)) currencyCols.add(h);
+  }
+
+  const formatPlaceholder = (headerName) => (
+    currencyCols.has(headerName) ? `{{rupiah:${headerName}}}` : `{{${headerName}}}`
+  );
+
+  let mappedCells = 0;
+  const touchedCells = new Set();
+
+  // 1. Terapkan pemetaan sel eksplisit dari AI terlebih dahulu (jika valid terhadap header Excel)
+  for (const m of (Array.isArray(aiCellMappings) ? aiCellMappings : [])) {
+    const tIdx = Number(m?.tableIndex);
+    const rIdx = Number(m?.rowIndex);
+    const cIdx = Number(m?.colIndex);
+    if (!Number.isInteger(tIdx) || !Number.isInteger(rIdx) || !Number.isInteger(cIdx)) continue;
+    const tbl = dataTables[tIdx];
+    if (!tbl) continue;
+    const rows = getAstTableRows(tbl);
+    const tr = rows[rIdx];
+    if (!tr) continue;
+    const cells = getAstRowCells(tr);
+    const cell = cells[cIdx];
+    if (!cell || cell.tag === 'th') continue;
+    const safeRep = sanitizeAiPlaceholderReplacement(m.replace, validHeadersSet);
+    if (!safeRep) continue;
+    setCellTextPreservingInlineStyle(cell, safeRep);
+    touchedCells.add(`${tIdx}:${rIdx}:${cIdx}`);
+    mappedCells++;
+  }
+
+  // 2. Pemetaan cerdas in-place untuk setiap tabel yang sudah ada (menjaga 100% struktur & gaya tabel)
+  dataTables.forEach((tbl, tIdx) => {
+    const info = classifyCanvasTableNode(tbl);
+    const rows = getAstTableRows(tbl);
+    if (rows.length === 0) return;
+
+    if (info.kind === 'identity_kv') {
+      rows.forEach((tr, rIdx) => {
+        const cells = getAstRowCells(tr);
+        if (cells.length < 2) return;
+        const labelText = getNodePlainText(cells[0]).trim();
+        const isColonSep = cells.length >= 3 && getNodePlainText(cells[1]).trim() === ':';
+        const valIdx = isColonSep ? 2 : 1;
+        const valCell = cells[valIdx];
+        if (!valCell || touchedCells.has(`${tIdx}:${rIdx}:${valIdx}`)) return;
+        const curVal = getNodePlainText(valCell).trim();
+        if (/\{\{[^}]+\}\}/.test(curVal)) return;
+        const matched = matchBestExcelHeader(labelText, cleanHeaders);
+        if (matched) {
+          setCellTextPreservingInlineStyle(valCell, formatPlaceholder(matched));
+          touchedCells.add(`${tIdx}:${rIdx}:${valIdx}`);
+          mappedCells++;
+        }
+      });
+      return;
+    }
+
+    if (info.kind === 'breakdown_rows') {
+      const headerRow = info.rows[0] || [];
+      const hasNoCol = headerRow.length >= 3 && /^(no\.?|#)$/i.test(headerRow[0]?.text || '');
+      const labelColIdx = hasNoCol ? 1 : 0;
+      const valueColIdx = hasNoCol ? 2 : 1;
+      const noteColIdx = hasNoCol ? (headerRow.length >= 4 ? 3 : -1) : (headerRow.length >= 3 ? 2 : -1);
+
+      const usedHeaders = new Set();
+      let totalRowIdx = -1;
+      let sampleItemTr = null;
+      let sampleItemParent = null;
+
+      // Temukan parent <tbody> (atau <table>) untuk menimpa / melengkapi baris di DALAM tabel yang sama
+      const tbodyNode = (tbl.children || []).find(c => c?.type === 'element' && c.tag === 'tbody') || tbl;
+      const bodyRows = getAstTableRows(tbodyNode);
+      const headerInBody = tbodyNode === tbl || (bodyRows[0] && getAstRowCells(bodyRows[0]).some(c => c.tag === 'th'));
+      const startBodyIdx = headerInBody ? 1 : 0;
+
+      const bodyDataRows = [];
+      for (let bi = startBodyIdx; bi < bodyRows.length; bi++) {
+        const tr = bodyRows[bi];
+        const cells = getAstRowCells(tr);
+        const rowText = cells.map(c => getNodePlainText(c).trim()).join(' ');
+        if (/\b(total|jumlah)\b/i.test(rowText) && (cells.some(c => (parseInt(c.attrs?.colspan || '1', 10) || 1) > 1) || bi === bodyRows.length - 1)) {
+          totalRowIdx = bi;
+          // Petakan sel nominal pada baris Total
+          const totalValCell = cells[cells.length - 1];
+          const totalField = tableConfig?.totalField || matchBestExcelHeader('JUMLAH TOTAL', cleanHeaders, { preferTotal: true });
+          if (totalValCell && totalField) {
+            setCellTextPreservingInlineStyle(totalValCell, `{{rupiah:${totalField}}}`);
+            mappedCells++;
+          }
+          continue;
+        }
+        if (!sampleItemTr && cells.length >= valueColIdx + 1) {
+          sampleItemTr = tr;
+          sampleItemParent = tbodyNode;
+        }
+        bodyDataRows.push({ bi, tr, cells });
+      }
+
+      // Petakan baris rincian yang sudah ada secara in-place
+      for (const { tr, cells } of bodyDataRows) {
+        if (cells.length <= valueColIdx) continue;
+        const labelText = getNodePlainText(cells[labelColIdx]).trim();
+        const curValText = getNodePlainText(cells[valueColIdx]).trim();
+        const existingMatch = curValText.match(/\{\{\s*(?:rupiah:)?([^}]+?)\s*\}\}/i);
+        if (existingMatch && validHeadersSet.has(existingMatch[1].trim())) {
+          usedHeaders.add(existingMatch[1].trim());
+          continue;
+        }
+        const matched = matchBestExcelHeader(labelText, cleanHeaders, { excludeHeaders: usedHeaders });
+        if (matched) {
+          usedHeaders.add(matched);
+          setCellTextPreservingInlineStyle(cells[valueColIdx], formatPlaceholder(matched));
+          mappedCells++;
+        }
+      }
+
+      // Jika Excel memiliki kolom rincian biaya tambahan yang belum tertulis di contoh tabel,
+      // sisipkan baris baru di DALAM tabel yang sama (kloning gaya <tr> asli tepat sebelum baris Total)
+      // — TIDAK pernah membuat tabel kedua!
+      const desiredItems = (tableConfig?.breakdownItems || []).filter(item => item?.field && validHeadersSet.has(item.field) && !usedHeaders.has(item.field));
+      if (desiredItems.length > 0 && sampleItemTr && sampleItemParent) {
+        const parentKids = sampleItemParent.children || [];
+        const totalTrNode = totalRowIdx >= 0 ? bodyRows[totalRowIdx] : null;
+        const insertBeforeIdx = totalTrNode ? parentKids.indexOf(totalTrNode) : parentKids.length;
+
+        // Jika baris contoh awal belum cocok dengan kolom Excel mana pun, timpa baris contoh tsb terlebih dahulu!
+        const unmatchedExisting = bodyDataRows.filter(({ cells }) => {
+          const v = getNodePlainText(cells[valueColIdx] || null).trim();
+          return !/\{\{[^}]+\}\}/.test(v);
+        });
+
+        let seqNum = bodyDataRows.length - unmatchedExisting.length;
+        const extraTrNodes = [];
+
+        for (const item of desiredItems) {
+          const targetExisting = unmatchedExisting.shift();
+          const ph = item.format === 'currency' || currencyCols.has(item.field)
+            ? `{{rupiah:${item.field}}}`
+            : `{{${item.field}}}`;
+          const niceLabel = item.label || String(item.field).replace(/_/g, ' ');
+          if (targetExisting) {
+            seqNum++;
+            if (hasNoCol && targetExisting.cells[0]) setCellTextPreservingInlineStyle(targetExisting.cells[0], String(seqNum));
+            if (targetExisting.cells[labelColIdx]) setCellTextPreservingInlineStyle(targetExisting.cells[labelColIdx], niceLabel);
+            if (targetExisting.cells[valueColIdx]) setCellTextPreservingInlineStyle(targetExisting.cells[valueColIdx], ph);
+            if (noteColIdx >= 0 && targetExisting.cells[noteColIdx] && item.note) {
+              setCellTextPreservingInlineStyle(targetExisting.cells[noteColIdx], item.note);
+            }
+            usedHeaders.add(item.field);
+            mappedCells++;
+          } else {
+            seqNum++;
+            const clonedTr = cloneAstNode(sampleItemTr);
+            const cCells = getAstRowCells(clonedTr);
+            if (hasNoCol && cCells[0]) setCellTextPreservingInlineStyle(cCells[0], String(seqNum));
+            if (cCells[labelColIdx]) setCellTextPreservingInlineStyle(cCells[labelColIdx], niceLabel);
+            if (cCells[valueColIdx]) setCellTextPreservingInlineStyle(cCells[valueColIdx], ph);
+            if (noteColIdx >= 0 && cCells[noteColIdx]) {
+              setCellTextPreservingInlineStyle(cCells[noteColIdx], item.note || '-');
+            }
+            extraTrNodes.push(clonedTr);
+            usedHeaders.add(item.field);
+            mappedCells++;
+          }
+        }
+
+        if (extraTrNodes.length > 0) {
+          const pos = insertBeforeIdx >= 0 ? insertBeforeIdx : parentKids.length;
+          parentKids.splice(pos, 0, ...extraTrNodes);
+        }
+
+        // Rapikan penomoran urut di kolom No pada seluruh baris item
+        if (hasNoCol) {
+          let nSeq = 0;
+          for (const tr of getAstTableRows(sampleItemParent)) {
+            if (tr === totalTrNode) continue;
+            const cs = getAstRowCells(tr);
+            if (cs.length === 0 || cs.some(c => c.tag === 'th')) continue;
+            if (cs[0] && /^\d+$/.test(getNodePlainText(cs[0]).trim())) {
+              nSeq++;
+              setCellTextPreservingInlineStyle(cs[0], String(nSeq));
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // 3. Horizontal columns_grid table: petakan header kolom -> timpa baris contoh pertama in-place
+    if (info.kind === 'columns_grid' && rows.length >= 2) {
+      const headerCells = getAstRowCells(rows[0]).map(c => getNodePlainText(c).trim());
+      const firstDataRow = rows[1];
+      const dataCells = getAstRowCells(firstDataRow);
+      headerCells.forEach((hText, colIdx) => {
+        const cell = dataCells[colIdx];
+        if (!cell || touchedCells.has(`${tIdx}:1:${colIdx}`)) return;
+        if (/^(no\.?|#)$/i.test(hText)) {
+          setCellTextPreservingInlineStyle(cell, '1');
+          return;
+        }
+        const curVal = getNodePlainText(cell).trim();
+        if (/\{\{[^}]+\}\}/.test(curVal)) return;
+        const matched = matchBestExcelHeader(hText, cleanHeaders);
+        if (matched) {
+          setCellTextPreservingInlineStyle(cell, formatPlaceholder(matched));
+          touchedCells.add(`${tIdx}:1:${colIdx}`);
+          mappedCells++;
+        }
+      });
+    }
+  });
+
+  return {
+    html: serializeHtmlNodes(ast),
+    mappedCells,
+    tablesCount: dataTables.length
+  };
 }
 
 /**
@@ -2739,10 +3303,12 @@ export function extractAndMaskCanvasForAi(masterHtml = '') {
   });
 
   const detailTable = inspectDetailTableInCanvasHtml(masked);
+  const existingTables = inspectCanvasTablesForAi(masked);
   return {
     maskedHtml: masked,
     maskMap: { keptBlocks, keptImages },
-    detailTable
+    detailTable,
+    existingTables
   };
 }
 
@@ -2759,7 +3325,6 @@ function replaceTextOutsideHtmlTags(html = '', findText = '', replaceWith = '') 
     .split(/(<[^>]+>)/g)
     .map(part => {
       if (!part || part.startsWith('<')) return part;
-      // Jangan ubah jika segmen ini sudah mengandung placeholder persis yang sama
       if (part.includes(replaceWith)) return part;
       return part.replace(re, replaceWith);
     })
@@ -2770,7 +3335,11 @@ export function applyCanvasMappingPatch({
   maskedHtml = '',
   maskMap = null,
   textReplacements = [],
+  cellMappings = [],
+  headers = [],
+  sampleRows = [],
   useDynamicTable = false,
+  preserveExistingTable = true,
   tableConfig = null,
   syncNomor = true
 } = {}) {
@@ -2790,7 +3359,19 @@ export function applyCanvasMappingPatch({
     );
   }
 
-  if (useDynamicTable && !/\[\[TABEL_MAIL_MERGE\]\]|data-mm-dynamic-table/i.test(out)) {
+  const hasExplicitDynamicMarker = /\[\[TABEL_MAIL_MERGE\]\]|data-mm-dynamic-table/i.test(out);
+  const existingTables = inspectCanvasTablesForAi(out);
+
+  if (existingTables.length > 0 && preserveExistingTable !== false && !hasExplicitDynamicMarker) {
+    // PRIORITAS UTAMA: Timpa sel-sel di dalam tabel yang SUDAH ADA (in-place) — DILARANG membuat tabel baru!
+    const inPlace = mapExistingTablesInPlace(out, {
+      headers,
+      sampleRows,
+      tableConfig,
+      aiCellMappings: cellMappings
+    });
+    out = inPlace.html;
+  } else if (useDynamicTable && !hasExplicitDynamicMarker && preserveExistingTable === false) {
     const mode = tableConfig?.mode || 'breakdown_rows';
     if (mode === 'breakdown_rows' || mode === 'columns_grid') {
       const targetTable = inspectDetailTableInCanvasHtml(out);
@@ -2798,6 +3379,14 @@ export function applyCanvasMappingPatch({
         out = out.replace(targetTable.fullMatch, '<p>[[TABEL_MAIL_MERGE]]</p>');
       }
     }
+  } else if (existingTables.length > 0 && !hasExplicitDynamicMarker) {
+    const inPlace = mapExistingTablesInPlace(out, {
+      headers,
+      sampleRows,
+      tableConfig,
+      aiCellMappings: cellMappings
+    });
+    out = inPlace.html;
   }
 
   if (maskMap) {
@@ -2814,17 +3403,19 @@ export function applyCanvasMappingPatch({
 
 /**
  * Pemetaan lokal instan (fallback & pra-pencocokan) antara HTML kanvas Word dengan kolom Excel.
- * Menjaga kop, catatan kaki, dan blok tanda tangan sambil menyesuaikan [[TABEL_MAIL_MERGE]] & tag {{kolom}}.
+ * Menjaga kop, catatan kaki, blok tanda tangan, serta MENIMPA tabel yang sudah ada secara in-place
+ * tanpa pernah membuat tabel baru/duplikat.
  */
 export function heuristicMapCanvasWithExcel({
   masterHtml = '',
   headers = [],
   sampleRows = [],
-  currentTemplate = null
+  currentTemplate = null,
+  preserveExistingTable = true
 } = {}) {
   const cleanHeaders = Array.isArray(headers) ? headers.filter(Boolean) : [];
   const analyzed = heuristicAnalyzeColumns(cleanHeaders, sampleRows);
-  const { maskedHtml, maskMap, detailTable } = extractAndMaskCanvasForAi(masterHtml);
+  const { maskedHtml, maskMap, detailTable, existingTables } = extractAndMaskCanvasForAi(masterHtml);
 
   const tableConfig = {
     ...(analyzed.tableConfig || {})
@@ -2853,7 +3444,7 @@ export function heuristicMapCanvasWithExcel({
   );
   if (tableConfig.totalField) currencyCols.add(tableConfig.totalField);
   for (const h of cleanHeaders) {
-    if (/spp|uang|biaya|total|tagihan|nominal|gedung|bayar|pkl|seragam|map|raport|jumlah/i.test(h)) {
+    if (CURRENCY_HINT_RE.test(h)) {
       currencyCols.add(h);
     }
   }
@@ -2872,15 +3463,21 @@ export function heuristicMapCanvasWithExcel({
     }
   }
 
-  const useDynTable = Boolean(
-    detailTable && (tableConfig.mode === 'breakdown_rows' || tableConfig.mode === 'columns_grid')
-  ) || /\[\[TABEL_MAIL_MERGE\]\]/i.test(maskedHtml);
+  const hasExistingTable = existingTables.length > 0;
+  const keepTableInPlace = preserveExistingTable !== false && hasExistingTable && !/\[\[TABEL_MAIL_MERGE\]\]/i.test(maskedHtml);
+  const useDynTable = !keepTableInPlace && (
+    Boolean(detailTable && (tableConfig.mode === 'breakdown_rows' || tableConfig.mode === 'columns_grid'))
+    || /\[\[TABEL_MAIL_MERGE\]\]/i.test(maskedHtml)
+  );
 
   const html = applyCanvasMappingPatch({
     maskedHtml,
     maskMap,
     textReplacements: replacements,
+    headers: cleanHeaders,
+    sampleRows,
     useDynamicTable: useDynTable,
+    preserveExistingTable: keepTableInPlace,
     tableConfig,
     syncNomor: currentTemplate?.autoSyncNomor !== false
   });
@@ -2890,7 +3487,9 @@ export function heuristicMapCanvasWithExcel({
     recipientField: analyzed.recipientField,
     groupByField: analyzed.groupByField,
     tableConfig,
-    analysisNote: `Pemetaan otomatis menyelaraskan ${cleanHeaders.length} kolom Excel & tabel dinamis [[TABEL_MAIL_MERGE]].`
+    analysisNote: keepTableInPlace
+      ? `Pemetaan presisi selesai: ${cleanHeaders.length} kolom Excel dipetakan langsung menimpa tabel yang sudah ada (tanpa membuat tabel baru).`
+      : `Pemetaan otomatis menyelaraskan ${cleanHeaders.length} kolom Excel & tabel dinamis [[TABEL_MAIL_MERGE]].`
   };
 }
 

@@ -6,6 +6,13 @@
 
 import { getStore } from '@netlify/blobs';
 import { sanitizeSignatureDataUrl } from '../../js/letters/signatureMedia.js';
+import {
+  authenticateRequest,
+  computeVerificationSeal,
+  defaultWorkspaceStoreFactory,
+  resolveServerHmacSecret,
+  verifyVerificationSeal
+} from './_lib/workspaceStore.mjs';
 
 const STORE_NAME = 'letter-verifications';
 const VALID_ID_RE = /^[A-Za-z0-9_-]{6,80}$/;
@@ -32,13 +39,35 @@ async function sha256Hex(value) {
     .join('');
 }
 
-function sanitizePublicRecord(record) {
+function sanitizePublicRecord(record, sealCheck = null) {
   if (!record || typeof record !== 'object') return null;
-  const { manageHash, ...publicData } = record;
+  const { manageHash, signatureMac, ...publicData } = record;
   if (publicData.status === 'revoked') {
     delete publicData.signerSignatureImage;
   }
+  if (sealCheck) {
+    publicData.cryptoVerified = Boolean(sealCheck.cryptoVerified);
+    publicData.integrityStatus = sealCheck.integrityStatus || (record.signatureMac ? 'verified' : 'legacy');
+    if (sealCheck.docFingerprint) publicData.docFingerprint = sealCheck.docFingerprint;
+  } else if (record.signatureMac) {
+    publicData.cryptoVerified = true;
+    publicData.integrityStatus = 'verified';
+  }
   return publicData;
+}
+
+async function resolveOptionalSecret(context = {}, storeFactory = defaultBlobStoreFactory) {
+  if (context?.hmacSecret) return String(context.hmacSecret);
+  const canUseWsStore = typeof context?.wsStoreFactory === 'function' || storeFactory === defaultBlobStoreFactory;
+  if (!canUseWsStore) return '';
+  try {
+    const wsStore = typeof context?.wsStoreFactory === 'function'
+      ? context.wsStoreFactory()
+      : defaultWorkspaceStoreFactory();
+    return await resolveServerHmacSecret(wsStore, context?.env);
+  } catch {
+    return '';
+  }
 }
 
 function defaultBlobStoreFactory() {
@@ -71,7 +100,9 @@ export async function handleVerifyRequest(req, context = {}, storeFactory = defa
       return jsonResponse({ ok: false, status: 'not_found', error: 'Data pengesahan surat tidak ditemukan.' }, 404);
     }
 
-    const sanitized = sanitizePublicRecord(record);
+    const secret = await resolveOptionalSecret(context, storeFactory);
+    const sealCheck = verifyVerificationSeal(record, secret);
+    const sanitized = sanitizePublicRecord(record, sealCheck);
     if (sanitized && sanitized.status === 'revoked') {
       delete sanitized.signerSignatureImage;
     } else if (sanitized && sanitized.status === 'sah' && !sanitized.signerSignatureImage && sanitized.signerRole !== 'tata_usaha') {
@@ -108,6 +139,28 @@ export async function handleVerifyRequest(req, context = {}, storeFactory = defa
   }
 
   if (method === 'POST') {
+    // Wajibkan sesi autentikasi server pada produksi/dev agar pihak luar tidak dapat memalsukan catatan QR
+    const enforceAuth = Boolean(context?.requireAuth) || storeFactory === defaultBlobStoreFactory;
+    let authUser = null;
+    if (enforceAuth) {
+      try {
+        const wsStore = typeof context?.wsStoreFactory === 'function'
+          ? context.wsStoreFactory()
+          : defaultWorkspaceStoreFactory();
+        authUser = await authenticateRequest(req, wsStore, context?.env);
+      } catch {
+        authUser = null;
+      }
+      if (!authUser) {
+        return jsonResponse({
+          ok: false,
+          error: 'Otorisasi diperlukan. Silakan login resmi terlebih dahulu untuk mendaftarkan Barcode QR.'
+        }, 401);
+      }
+    }
+
+    const secret = await resolveOptionalSecret(context, storeFactory);
+
     let body;
     try {
       body = await req.json();
@@ -130,42 +183,49 @@ export async function handleVerifyRequest(req, context = {}, storeFactory = defa
       const unitId = item.unitId === 'smp' || /\bsmp\b/i.test(schoolName) ? 'smp' : 'smk';
       const rawSig = signerRole === 'tata_usaha' ? '' : (item.signerSignatureImage || '');
 
+      const baseRec = {
+        verificationId: vId,
+        unitId,
+        status: 'sah',
+        sequenceNumber: Number(item.sequenceNumber) || 0,
+        year: String(item.year || ''),
+        typeCode: String(item.typeCode || 'DINAS').toUpperCase().slice(0, 20),
+        typeLabel: String(item.typeLabel || 'Surat Dinas Sekolah').slice(0, 120),
+        nomorSurat: String(item.nomorSurat || '-').slice(0, 120),
+        title: String(item.title || 'SURAT DINAS').slice(0, 180),
+        perihal: String(item.perihal || item.title || '-').slice(0, 220),
+        recipientName: String(item.recipientName || '-').slice(0, 180),
+        tanggalSurat: String(item.tanggalSurat || '-').slice(0, 80),
+        schoolName,
+        schoolNpsn: String(item.schoolNpsn || '').slice(0, 40),
+        schoolAddress: String(item.schoolAddress || '').slice(0, 240),
+        signerRole,
+        signerTitle: String(item.signerTitle || 'Kepala Sekolah').slice(0, 120),
+        signerName: String(item.signerName || 'Kepala Sekolah').slice(0, 140),
+        principalName: String(item.principalName || '').slice(0, 140),
+        signerNip: String(item.signerNip || '-').slice(0, 60),
+        signerSignatureImage: sanitizeSignatureDataUrl(rawSig),
+        verificationStatement: String(item.verificationStatement || '').slice(0, 400),
+        details: Array.isArray(item.details)
+          ? item.details.slice(0, 14).map(d => ({
+              label: String(d?.label || '').slice(0, 80),
+              value: String(d?.value || '').slice(0, 200)
+            }))
+          : [],
+        summary: String(item.summary || '').slice(0, 320),
+        issuedAt: nowIso,
+        updatedAt: nowIso,
+        revokedAt: null,
+        revokedReason: '',
+        ...(authUser?.username ? { authorizedByUser: authUser.username, authorizedByRole: authUser.role || '' } : {}),
+        manageHash
+      };
+      const { docFingerprint, signatureMac } = computeVerificationSeal(baseRec, secret);
       return {
         record: {
-          verificationId: vId,
-          unitId,
-          status: 'sah',
-          sequenceNumber: Number(item.sequenceNumber) || 0,
-          year: String(item.year || ''),
-          typeCode: String(item.typeCode || 'DINAS').toUpperCase().slice(0, 20),
-          typeLabel: String(item.typeLabel || 'Surat Dinas Sekolah').slice(0, 120),
-          nomorSurat: String(item.nomorSurat || '-').slice(0, 120),
-          title: String(item.title || 'SURAT DINAS').slice(0, 180),
-          perihal: String(item.perihal || item.title || '-').slice(0, 220),
-          recipientName: String(item.recipientName || '-').slice(0, 180),
-          tanggalSurat: String(item.tanggalSurat || '-').slice(0, 80),
-          schoolName,
-          schoolNpsn: String(item.schoolNpsn || '').slice(0, 40),
-          schoolAddress: String(item.schoolAddress || '').slice(0, 240),
-          signerRole,
-          signerTitle: String(item.signerTitle || 'Kepala Sekolah').slice(0, 120),
-          signerName: String(item.signerName || 'Kepala Sekolah').slice(0, 140),
-          principalName: String(item.principalName || '').slice(0, 140),
-          signerNip: String(item.signerNip || '-').slice(0, 60),
-          signerSignatureImage: sanitizeSignatureDataUrl(rawSig),
-          verificationStatement: String(item.verificationStatement || '').slice(0, 400),
-          details: Array.isArray(item.details)
-            ? item.details.slice(0, 14).map(d => ({
-                label: String(d?.label || '').slice(0, 80),
-                value: String(d?.value || '').slice(0, 200)
-              }))
-            : [],
-          summary: String(item.summary || '').slice(0, 320),
-          issuedAt: nowIso,
-          updatedAt: nowIso,
-          revokedAt: null,
-          revokedReason: '',
-          manageHash
+          ...baseRec,
+          docFingerprint,
+          ...(signatureMac ? { signatureMac } : {})
         }
       };
     };
@@ -247,7 +307,7 @@ export async function handleVerifyRequest(req, context = {}, storeFactory = defa
 
 export default async function handler(req, context) {
   try {
-    return await handleVerifyRequest(req, context);
+    return await handleVerifyRequest(req, { ...(context || {}), requireAuth: true });
   } catch (err) {
     console.error('[verify-letter] Error:', err);
     return jsonResponse({ ok: false, error: 'Terjadi gangguan pada layanan verifikasi surat.' }, 500);

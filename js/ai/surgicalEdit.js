@@ -281,6 +281,188 @@ function normalizeStr(v) {
   return String(v ?? '').replace(/\u00a0/g, ' ');
 }
 
+function escapeRegExpLiteral(str = '') {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const REPLACE_ALL_OPS = new Set(['replaceall', 'findreplace', 'replaceeverywhere', 'globalreplace']);
+
+function isReplaceAllOp(op = '') {
+  return REPLACE_ALL_OPS.has(String(op || '').trim().toLowerCase());
+}
+
+function normalizeReplaceAllRules(patch = {}) {
+  const rules = [];
+  if (Array.isArray(patch.replacements)) {
+    for (const r of patch.replacements) {
+      if (!r || typeof r !== 'object') continue;
+      const find = normalizeStr(r.find ?? r.from ?? r.oldText ?? r.old ?? '').trim();
+      const replace = normalizeStr(r.replace ?? r.to ?? r.newText ?? r.new ?? '');
+      if (find) {
+        rules.push({
+          find,
+          replace,
+          caseSensitive: Boolean(r.caseSensitive ?? patch.caseSensitive)
+        });
+      }
+    }
+  }
+  const singleFind = normalizeStr(patch.find ?? patch.from ?? patch.oldText ?? patch.old ?? '').trim();
+  if (singleFind) {
+    const singleReplace = normalizeStr(patch.replace ?? patch.to ?? patch.newText ?? patch.new ?? '');
+    rules.push({
+      find: singleFind,
+      replace: singleReplace,
+      caseSensitive: Boolean(patch.caseSensitive)
+    });
+  }
+  return rules;
+}
+
+function applyReplaceRulesToString(raw = '', rules = []) {
+  const original = String(raw ?? '');
+  if (!original || !Array.isArray(rules) || rules.length === 0) {
+    return { text: original, changed: false };
+  }
+  let text = original;
+  let matched = false;
+  for (const rule of rules) {
+    if (!rule?.find) continue;
+    const parts = rule.find.split(/\s+/).filter(Boolean).map(escapeRegExpLiteral);
+    if (parts.length === 0) continue;
+    const pattern = parts.join('[\\s\\u00a0]+');
+    const re = new RegExp(pattern, rule.caseSensitive ? 'g' : 'gi');
+    text = text.replace(re, () => {
+      matched = true;
+      return rule.replace;
+    });
+  }
+  return { text, changed: matched && text !== original };
+}
+
+function replaceTextNodesInAst(node, rules = []) {
+  if (!node) return false;
+  if (node.type === 'text') {
+    const res = applyReplaceRulesToString(node.text || '', rules);
+    if (res.changed) {
+      node.text = res.text;
+      return true;
+    }
+    return false;
+  }
+  if (node.type !== 'element' || isQrSlotElement(node)) return false;
+  let changed = false;
+  for (const ch of (node.children || [])) {
+    if (replaceTextNodesInAst(ch, rules)) changed = true;
+  }
+  return changed;
+}
+
+function applyReplaceRulesToInlineContainerAst(elNode, rules = []) {
+  if (!elNode || elNode.type !== 'element' || isQrSlotElement(elNode)) {
+    return { changed: false, before: '', after: '' };
+  }
+  const before = getNodePlainText(elNode).replace(/\u00a0/g, ' ').trim();
+  if (!before) return { changed: false, before: '', after: '' };
+  const wholeRes = applyReplaceRulesToString(before, rules);
+  if (!wholeRes.changed) return { changed: false, before, after: before };
+
+  // Pertama coba ganti langsung di text node agar tag inline multi-run tetap 100% utuh
+  const nodeChanged = replaceTextNodesInAst(elNode, rules);
+  if (nodeChanged) {
+    const afterNode = getNodePlainText(elNode).replace(/\u00a0/g, ' ').trim();
+    if (afterNode !== before) {
+      return { changed: true, before, after: afterNode };
+    }
+  }
+
+  // Jika frasa melintasi batas tag inline (mis. "Tiba di <u>Lokasi</u>"), perbarui sambil jaga gaya
+  updateInlineElementTextPreservingStyle(elNode, wholeRes.text);
+  const after = getNodePlainText(elNode).replace(/\u00a0/g, ' ').trim();
+  return { changed: after !== before, before, after };
+}
+
+function buildEntryAliasMap(blockMap, orderedBlocks = []) {
+  const aliasMap = new Map();
+  const kindGlobalCount = { paragraph: 0, table: 0, identityTable: 0, signature: 0, list: 0, metaRecipient: 0 };
+  const kindPrefix = { paragraph: 'b', table: 't', identityTable: 'id', signature: 'sig', list: 'list', metaRecipient: 'meta' };
+
+  for (const [key, entry] of blockMap.entries()) {
+    aliasMap.set(String(key).toLowerCase(), entry);
+  }
+  for (const entry of orderedBlocks) {
+    const pfx = kindPrefix[entry.kind];
+    if (!pfx) continue;
+    const gIdx = kindGlobalCount[entry.kind]++;
+    const legacyFlatKey = `p0_${pfx}${gIdx}`;
+    const shortKey = `${pfx}${gIdx}`;
+    if (!aliasMap.has(legacyFlatKey)) aliasMap.set(legacyFlatKey, entry);
+    if (!aliasMap.has(shortKey)) aliasMap.set(shortKey, entry);
+  }
+  return aliasMap;
+}
+
+function getExpectedKindsForPatchOp(op = '') {
+  if (op === 'setParagraph' || op === 'setText' || op === 'replaceText' || op === 'setParagraphFormat') return ['paragraph'];
+  if (op === 'setTableCell' || op === 'addTableRow' || op === 'deleteTableRow' || op === 'setTableFormat') return ['table'];
+  if (op === 'setIdentityRow' || op === 'addIdentityRow' || op === 'deleteIdentityRow') return ['identityTable'];
+  if (op === 'setSignature') return ['signature'];
+  if (op === 'setList' || op === 'setListItem') return ['list'];
+  if (op === 'setMetaRecipient') return ['metaRecipient'];
+  return null;
+}
+
+function resolveBlockEntrySmart(blockMap, aliasMap, orderedBlocks, patch, getEntryTextFn) {
+  const rawId = String(patch?.blockId || '').trim();
+  const op = String(patch?.op || '').trim();
+  const expectedKinds = getExpectedKindsForPatchOp(op);
+  const matchesKind = (e) => !expectedKinds || expectedKinds.includes(e.kind);
+
+  if (rawId) {
+    const exact = blockMap.get(rawId);
+    if (exact && matchesKind(exact)) return exact;
+    const byAlias = aliasMap.get(rawId.toLowerCase());
+    if (byAlias && matchesKind(byAlias)) return byAlias;
+    if (exact) return exact;
+  }
+
+  // Fallback berbasis teks pencarian (oldText / matchText / find)
+  const hint = normalizeStr(patch?.matchText ?? patch?.oldText ?? patch?.find ?? '').trim().toLowerCase();
+  if (hint && typeof getEntryTextFn === 'function') {
+    const byHint = orderedBlocks.find((e) => matchesKind(e) && getEntryTextFn(e).toLowerCase().includes(hint));
+    if (byHint) return byHint;
+  }
+
+  // Fallback spesifik untuk signature / identityTable tunggal atau berdasarkan halaman
+  const candidates = orderedBlocks.filter(matchesKind);
+  if (candidates.length === 1 && (op === 'setSignature' || op === 'setIdentityRow' || op === 'setMetaRecipient')) {
+    return candidates[0];
+  }
+
+  // Fallback jika nomor halaman pada blockId meleset (mis. AI menulis p3_t0 pada dokumen 3 halaman)
+  const m = rawId.match(/^p(\d+)_(b|t|id|sig|list|meta)(\d+)$/i);
+  if (m && candidates.length > 0) {
+    const reqPage = Number(m[1]);
+    const reqLocalIdx = Number(m[3]);
+    if (op === 'setTableCell') {
+      const rIdx = Number(patch?.row);
+      const compatible = candidates.filter((e) => {
+        const rowsCount = Array.isArray(e.block?.rows)
+          ? e.block.rows.length
+          : (e.node ? collectTableAstRows(e.node).length : 0);
+        return Number.isInteger(rIdx) ? rowsCount > rIdx : true;
+      });
+      if (compatible.length === 1) return compatible[0];
+      const nearest = compatible.find((e) => (e.pageIndex ?? 0) === Math.max(0, reqPage - 1));
+      if (nearest) return nearest;
+    }
+    const clampedPageCandidates = candidates.filter((e) => (e.pageIndex ?? 0) === Math.max(0, reqPage - 1));
+    if (clampedPageCandidates[reqLocalIdx]) return clampedPageCandidates[reqLocalIdx];
+  }
+
+  return null;
+}
+
 function hasNestedBlockChild(node) {
   return (node?.children || []).some(
     (ch) => ch?.type === 'element' && (BLOCK_CONTAINER_TAGS.has(ch.tag) || hasNestedBlockChild(ch))
@@ -755,9 +937,12 @@ export function buildSurgicalIndexFromSmartPages(pages = [], schoolProfile = {},
     pages: astPages.map((p) => p.summary)
   };
 
+  const aliasMap = buildEntryAliasMap(nodeMap, orderedBlocks);
+
   return {
     astPages,
     nodeMap,
+    aliasMap,
     orderedBlocks,
     roleNodes: { title: titleEntry, nomor: nomorEntry },
     snapshot
@@ -1171,6 +1356,111 @@ function reconcileLegacyBlocksOntoAstPages(indexObj, editedJson = {}, schoolProf
   return count;
 }
 
+function applyReplaceAllToSmartPages(indexObj, patch, changes) {
+  const rules = normalizeReplaceAllRules(patch);
+  if (rules.length === 0) return 0;
+  let hits = 0;
+
+  if (indexObj.roleNodes?.title?.node) {
+    const res = applyReplaceRulesToInlineContainerAst(indexObj.roleNodes.title.node, rules);
+    if (res.changed) {
+      recordSurgicalChange(changes, 'replaceAll', 'Judul Surat (Global)', res.before, res.after);
+      hits++;
+    }
+  }
+  if (indexObj.roleNodes?.nomor?.node) {
+    const res = applyReplaceRulesToInlineContainerAst(indexObj.roleNodes.nomor.node, rules);
+    if (res.changed) {
+      recordSurgicalChange(changes, 'replaceAll', 'Nomor Surat (Global)', res.before, res.after);
+      hits++;
+    }
+  }
+
+  for (const entry of (indexObj.orderedBlocks || [])) {
+    const pageLabel = `Hal. ${(entry.pageIndex ?? 0) + 1}`;
+    if (entry.kind === 'paragraph') {
+      const res = applyReplaceRulesToInlineContainerAst(entry.node, rules);
+      if (res.changed) {
+        recordSurgicalChange(changes, 'replaceAll', `Paragraf ${pageLabel} (${entry.blockId})`, res.before, res.after);
+        hits++;
+      }
+    } else if (entry.kind === 'metaRecipient' || entry.kind === 'signature') {
+      const before = getNodePlainText(entry.node).replace(/\s+/g, ' ').trim();
+      const astRows = collectTableAstRows(entry.node);
+      let entryChanged = false;
+      for (const r of astRows) {
+        for (const cell of r.cells) {
+          if (isQrSlotElement(cell)) continue;
+          const blockKids = getBlockParagraphChildren(cell);
+          if (blockKids.length > 0) {
+            for (const kid of blockKids) {
+              if (isQrSlotElement(kid)) continue;
+              if (applyReplaceRulesToInlineContainerAst(kid, rules).changed) entryChanged = true;
+            }
+          } else if (applyReplaceRulesToInlineContainerAst(cell, rules).changed) {
+            entryChanged = true;
+          }
+        }
+      }
+      if (entryChanged) {
+        const after = getNodePlainText(entry.node).replace(/\s+/g, ' ').trim();
+        const label = entry.kind === 'signature' ? `Blok TTD ${pageLabel}` : `Perihal/Tujuan ${pageLabel}`;
+        recordSurgicalChange(changes, 'replaceAll', label, before, after);
+        hits++;
+      }
+    } else if (entry.kind === 'identityTable') {
+      const astRows = collectTableAstRows(entry.node);
+      astRows.forEach((r, rIdx) => {
+        for (const cell of r.cells) {
+          const res = applyReplaceRulesToInlineContainerAst(cell, rules);
+          if (res.changed) {
+            recordSurgicalChange(changes, 'replaceAll', `Identitas ${pageLabel} Brs ${rIdx + 1}`, res.before, res.after);
+            hits++;
+          }
+        }
+      });
+    } else if (entry.kind === 'table') {
+      const astRows = collectTableAstRows(entry.node);
+      astRows.forEach((r, rIdx) => {
+        r.cells.forEach((cell, cIdx) => {
+          if (isQrSlotElement(cell)) return;
+          const blockKids = getBlockParagraphChildren(cell);
+          if (blockKids.length > 0) {
+            const prevCell = getNodePlainText(cell).replace(/\u00a0/g, ' ').trim();
+            let cellChanged = false;
+            for (const kid of blockKids) {
+              if (isQrSlotElement(kid)) continue;
+              if (applyReplaceRulesToInlineContainerAst(kid, rules).changed) cellChanged = true;
+            }
+            if (cellChanged) {
+              const afterCell = getNodePlainText(cell).replace(/\u00a0/g, ' ').trim();
+              recordSurgicalChange(changes, 'replaceAll', `Sel Tabel ${pageLabel} (${entry.blockId}, Brs ${rIdx + 1} Kol ${cIdx + 1})`, prevCell, afterCell);
+              hits++;
+            }
+          } else {
+            const res = applyReplaceRulesToInlineContainerAst(cell, rules);
+            if (res.changed) {
+              recordSurgicalChange(changes, 'replaceAll', `Sel Tabel ${pageLabel} (${entry.blockId}, Brs ${rIdx + 1} Kol ${cIdx + 1})`, res.before, res.after);
+              hits++;
+            }
+          }
+        });
+      });
+    } else if (entry.kind === 'list') {
+      const liNodes = (entry.node.children || []).filter((c) => c.type === 'element' && c.tag === 'li');
+      liNodes.forEach((li, liIdx) => {
+        const res = applyReplaceRulesToInlineContainerAst(li, rules);
+        if (res.changed) {
+          recordSurgicalChange(changes, 'replaceAll', `Daftar ${pageLabel} #${liIdx + 1}`, res.before, res.after);
+          hits++;
+        }
+      });
+    }
+  }
+
+  return hits;
+}
+
 /**
  * Menerapkan patch bedah JSON dari AI ke halaman Smart Word Pro secara in-place.
  * Menjaga 100% tabel, lebar kolom, tinggi baris, colspan/rowspan, borderStyle, dan slot QR.
@@ -1181,7 +1471,8 @@ export function applySurgicalPatchesToSmartPages(pages = [], editedJson = {}, op
   const warnings = [];
   const changes = [];
   const indexObj = buildSurgicalIndexFromSmartPages(pages, schoolProfile, options);
-  const { astPages, nodeMap, roleNodes } = indexObj;
+  const { astPages, nodeMap, aliasMap, roleNodes } = indexObj;
+  const getSmartEntryText = (e) => (e?.node ? getNodePlainText(e.node).replace(/\u00a0/g, ' ').trim() : '');
 
   let appliedCount = 0;
   let mode = 'surgical';
@@ -1193,6 +1484,17 @@ export function applySurgicalPatchesToSmartPages(pages = [], editedJson = {}, op
     for (const patch of patches) {
       if (!patch || typeof patch !== 'object') continue;
       const op = String(patch.op || '').trim();
+
+      if (isReplaceAllOp(op)) {
+        const replaced = applyReplaceAllToSmartPages(indexObj, patch, changes);
+        if (replaced > 0) {
+          appliedCount += replaced;
+        } else {
+          const rules = normalizeReplaceAllRules(patch);
+          warnings.push(`Teks pencarian global tidak ditemukan: "${rules.map(r => r.find).join('", "')}"`);
+        }
+        continue;
+      }
 
       if (op === 'setPageFormat') {
         pageFormatPatches.push(patch);
@@ -1289,7 +1591,7 @@ export function applySurgicalPatchesToSmartPages(pages = [], editedJson = {}, op
         continue;
       }
 
-      const entry = nodeMap.get(patch.blockId);
+      const entry = resolveBlockEntrySmart(nodeMap, aliasMap, indexObj.orderedBlocks, patch, getSmartEntryText);
       if (!entry) {
         if (op === 'setMetaRecipient') {
           const metaFallback = indexObj.orderedBlocks.find((b) => b.kind === 'metaRecipient');
@@ -1522,15 +1824,48 @@ export function applySurgicalPatchesToSmartPages(pages = [], editedJson = {}, op
 // DUKUNGAN DOCUMENT MODEL LANGSUNG (LEMBAR KERJA STANDAR / wordCanvas.js)
 // =========================================================================
 
+function getModelParagraphText(p) {
+  if (!p) return '';
+  if (typeof p === 'string') return p;
+  if (Array.isArray(p.runs) && p.runs.length > 0) {
+    return p.runs.map((r) => String(r?.text ?? '')).join('');
+  }
+  return String(p.text ?? '');
+}
+
+function setModelParagraphTextPreservingRuns(p, newText = '') {
+  if (!p || typeof p !== 'object') return false;
+  const clean = normalizeStr(newText);
+  if (Array.isArray(p.runs) && p.runs.length === 2) {
+    const r0 = p.runs[0];
+    const r1 = p.runs[1];
+    const prefixRaw = String(r0?.text ?? '');
+    const trimmedPrefix = prefixRaw.trimEnd();
+    const secondIsStyled = Boolean(r1?.underline || r1?.bold || r1?.italic);
+    const firstIsPlain = !r0?.underline && !r0?.bold;
+    if (trimmedPrefix && firstIsPlain && secondIsStyled && clean.toLowerCase().startsWith(trimmedPrefix.toLowerCase())) {
+      const rest = clean.slice(trimmedPrefix.length).replace(/^\s+/, '');
+      p.runs = [
+        { ...r0, text: prefixRaw.endsWith(' ') ? prefixRaw : `${trimmedPrefix} ` },
+        { ...r1, text: rest }
+      ];
+      p.text = clean;
+      return true;
+    }
+  }
+  if (Array.isArray(p.runs) && p.runs.length > 0) {
+    p.runs = [{ ...p.runs[0], text: clean }];
+  }
+  p.text = clean;
+  return true;
+}
+
 function extractModelCellText(cell) {
   if (typeof cell === 'string') return cell;
   if (cell && Array.isArray(cell.paragraphs) && cell.paragraphs.length > 0) {
     return cell.paragraphs
       .filter((p) => !p.qrSlot)
-      .map((p) => {
-        if (Array.isArray(p.runs) && p.runs.length > 0) return p.runs.map((r) => r.text || '').join('');
-        return String(p.text ?? '');
-      })
+      .map((p) => getModelParagraphText(p))
       .join('\n');
   }
   if (cell && Array.isArray(cell.runs) && cell.runs.length > 0) {
@@ -1553,25 +1888,58 @@ function updateModelCellPreservingStyle(rowCells, colIdx, newText, paragraphInde
       if (typeof paragraphIndex === 'number' && Number.isInteger(paragraphIndex) && paragraphIndex >= 0) {
         const targetP = cur.paragraphs[paragraphIndex];
         if (!targetP || targetP.qrSlot) return false;
-        if (Array.isArray(targetP.runs) && targetP.runs.length > 0) {
-          targetP.runs = [{ ...targetP.runs[0], text: clean }];
-        } else {
-          targetP.text = clean;
-        }
+        setModelParagraphTextPreservingRuns(targetP, clean);
         return true;
       }
-      const editablePs = cur.paragraphs.filter((p) => !p.qrSlot && String(p.text ?? (p.runs?.[0]?.text || '')).trim() !== '');
+
       const lines = clean.split(/\r?\n/).filter((l) => !/\[QR_SLOT_TERKUNCI\]/i.test(l));
-      const targets = editablePs.length > 0 ? editablePs : cur.paragraphs.filter((p) => !p.qrSlot);
-      targets.forEach((p, idx) => {
-        if (lines[idx] !== undefined) {
-          const val = (idx === targets.length - 1 && lines.length > targets.length)
-            ? lines.slice(idx).join('\n')
-            : lines[idx];
-          if (Array.isArray(p.runs) && p.runs.length > 0) p.runs = [{ ...p.runs[0], text: val }];
-          else p.text = val;
+      const hasQrSlot = cur.paragraphs.some((p) => Boolean(p?.qrSlot));
+      const nonEmptyEditable = cur.paragraphs.filter((p) => !p?.qrSlot && getModelParagraphText(p).trim() !== '');
+      const targets = nonEmptyEditable.length > 0
+        ? nonEmptyEditable
+        : cur.paragraphs.filter((p) => !p?.qrSlot);
+
+      if (targets.length === 0) return false;
+
+      if (hasQrSlot) {
+        targets.forEach((p, idx) => {
+          if (lines[idx] !== undefined) {
+            const val = (idx === targets.length - 1 && lines.length > targets.length)
+              ? lines.slice(idx).join('\n')
+              : lines[idx];
+            setModelParagraphTextPreservingRuns(p, val);
+          }
+        });
+        return true;
+      }
+
+      // Sel multi-paragraf biasa tanpa QR: sinkronkan jumlah baris & hapus baris sisa yang usang
+      const templateP = targets[targets.length - 1] || cur.paragraphs[cur.paragraphs.length - 1];
+      if (lines.length === 0) {
+        setModelParagraphTextPreservingRuns(targets[0], '');
+        cur.paragraphs = [targets[0]];
+        return true;
+      }
+      const nextParagraphs = [];
+      lines.forEach((line, idx) => {
+        if (idx < targets.length) {
+          setModelParagraphTextPreservingRuns(targets[idx], line);
+          nextParagraphs.push(targets[idx]);
+        } else {
+          const clonedP = JSON.parse(JSON.stringify(templateP || {}));
+          delete clonedP.qrSlot;
+          delete clonedP.qrCaption;
+          delete clonedP.bold;
+          clonedP.text = line;
+          if (Array.isArray(clonedP.runs) && clonedP.runs.length > 0) {
+            clonedP.runs = [{ ...clonedP.runs[0], bold: false, text: line }];
+          } else {
+            delete clonedP.runs;
+          }
+          nextParagraphs.push(clonedP);
         }
       });
+      cur.paragraphs = nextParagraphs;
       return true;
     }
 
@@ -1585,19 +1953,31 @@ function updateModelCellPreservingStyle(rowCells, colIdx, newText, paragraphInde
 }
 
 /**
- * Membangun indeks bedah dari `DocumentModel` (untuk Lembar Kerja / `wordCanvas.js`).
+ * Membangun indeks bedah multi-halaman dari `DocumentModel` (untuk Lembar Kerja / `wordCanvas.js`).
+ * Menghormati setiap blok `pageBreak` sehingga halaman 1..N terindeks utuh (p0_*, p1_*, p2_*, dst.)
+ * sekaligus mendaftarkan alias kompatibilitas mundur agar patch lama tetap cocok.
  */
 export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
   const blocks = Array.isArray(docModel?.blocks) ? docModel.blocks : [];
   const blockMap = new Map();
   const orderedBlocks = [];
-  const indexedBlocks = [];
+  const indexedPages = [{ pageNumber: 1, blocks: [] }];
+  let pageIndex = 0;
   let titleBlock = null;
   let metaBlock = null;
-  const counters = { b: 0, t: 0, id: 0, sig: 0, list: 0 };
+  let counters = { b: 0, t: 0, id: 0, sig: 0, list: 0 };
+
+  const currentPageBlocks = () => indexedPages[pageIndex].blocks;
 
   blocks.forEach((b, modelIndex) => {
-    if (!b || b.type === 'letterKop' || b.type === 'pageBreak') return;
+    if (!b || b.type === 'letterKop') return;
+
+    if (b.type === 'pageBreak') {
+      pageIndex++;
+      indexedPages.push({ pageNumber: pageIndex + 1, blocks: [] });
+      counters = { b: 0, t: 0, id: 0, sig: 0, list: 0 };
+      return;
+    }
 
     if (b.type === 'letterTitle') {
       titleBlock = b;
@@ -1609,11 +1989,11 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
       return;
     }
     if (b.type === 'identityTable') {
-      const blockId = `p0_id${counters.id++}`;
-      const entry = { blockId, kind: 'identityTable', block: b, modelIndex };
+      const blockId = `p${pageIndex}_id${counters.id++}`;
+      const entry = { blockId, pageIndex, kind: 'identityTable', block: b, modelIndex };
       blockMap.set(blockId, entry);
       orderedBlocks.push(entry);
-      indexedBlocks.push({
+      currentPageBlocks().push({
         blockId,
         type: 'identityTable',
         rows: (b.rows || []).map((r, rIdx) => ({ row: rIdx, label: r.label || '', value: r.value || '' }))
@@ -1621,8 +2001,8 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
       return;
     }
     if (b.type === 'table') {
-      const blockId = `p0_t${counters.t++}`;
-      const entry = { blockId, kind: 'table', block: b, modelIndex };
+      const blockId = `p${pageIndex}_t${counters.t++}`;
+      const entry = { blockId, pageIndex, kind: 'table', block: b, modelIndex };
       blockMap.set(blockId, entry);
       orderedBlocks.push(entry);
       const rowsSummary = (b.rows || []).map((rowEntry, rIdx) => {
@@ -1643,7 +2023,7 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
           })
         };
       });
-      indexedBlocks.push({
+      currentPageBlocks().push({
         blockId,
         type: 'table',
         borderStyle: b.borderStyle || 'grid',
@@ -1654,11 +2034,11 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
       return;
     }
     if (b.type === 'letterSignature') {
-      const blockId = `p0_sig${counters.sig++}`;
-      const entry = { blockId, kind: 'signature', block: b, modelIndex };
+      const blockId = `p${pageIndex}_sig${counters.sig++}`;
+      const entry = { blockId, pageIndex, kind: 'signature', block: b, modelIndex };
       blockMap.set(blockId, entry);
       orderedBlocks.push(entry);
-      indexedBlocks.push({
+      currentPageBlocks().push({
         blockId,
         type: 'signature',
         lines: [`${b.city || 'Garut'}, ${b.date || ''}`, b.title || '', b.name || '', b.nip || '']
@@ -1666,12 +2046,12 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
       return;
     }
     if (b.type === 'list') {
-      const blockId = `p0_list${counters.list++}`;
-      const entry = { blockId, kind: 'list', block: b, modelIndex };
+      const blockId = `p${pageIndex}_list${counters.list++}`;
+      const entry = { blockId, pageIndex, kind: 'list', block: b, modelIndex };
       blockMap.set(blockId, entry);
       orderedBlocks.push(entry);
       const listStyle = normalizeListStyle(b.listStyle, b.ordered !== false);
-      indexedBlocks.push({
+      currentPageBlocks().push({
         blockId,
         type: 'list',
         ordered: listStyle !== 'bullet',
@@ -1685,15 +2065,13 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
       return;
     }
     if (b.type === 'paragraph' || b.type === 'heading') {
-      const text = Array.isArray(b.runs) && b.runs.length > 0
-        ? b.runs.map((r) => r.text || '').join('').trim()
-        : String(b.text || '').trim();
+      const text = getModelParagraphText(b).trim();
       if (!text) return;
-      const blockId = `p0_b${counters.b++}`;
-      const entry = { blockId, kind: 'paragraph', block: b, modelIndex };
+      const blockId = `p${pageIndex}_b${counters.b++}`;
+      const entry = { blockId, pageIndex, kind: 'paragraph', block: b, modelIndex };
       blockMap.set(blockId, entry);
       orderedBlocks.push(entry);
-      indexedBlocks.push({
+      currentPageBlocks().push({
         blockId,
         type: b.type,
         ...(b.alignment ? { alignment: b.alignment } : {}),
@@ -1703,9 +2081,11 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
     }
   });
 
+  const aliasMap = buildEntryAliasMap(blockMap, orderedBlocks);
   const baseOpts = options?.letterOptions || docModel?.pageSetup || docModel?.letterData?.options || null;
   const snapshot = {
     surgicalMode: 'doc_model',
+    totalPages: indexedPages.length,
     letterTitle: titleBlock?.title || docModel?.meta?.title || 'SURAT DINAS',
     nomorSurat: String(titleBlock?.nomor || '').replace(/^Nomor\s*:\s*/i, '').trim(),
     ...(baseOpts ? { pageSetup: normalizePageSetupOptions(baseOpts) } : {}),
@@ -1717,10 +2097,227 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
           tujuan: (metaBlock.recipientLines || []).join(' ')
         }
       : {}),
-    pages: [{ pageNumber: 1, blocks: indexedBlocks }]
+    pages: indexedPages
   };
 
-  return { blockMap, orderedBlocks, titleBlock, metaBlock, snapshot };
+  return { blockMap, aliasMap, orderedBlocks, titleBlock, metaBlock, snapshot };
+}
+
+function getModelEntryPlainText(entry) {
+  const b = entry?.block;
+  if (!b) return '';
+  if (entry.kind === 'paragraph') return getModelParagraphText(b).trim();
+  if (entry.kind === 'identityTable') {
+    return (b.rows || []).map((r) => `${r.label || ''} ${r.value || ''}`).join(' ').trim();
+  }
+  if (entry.kind === 'table') {
+    return (b.rows || []).map((rowEntry) => {
+      const cells = Array.isArray(rowEntry) ? rowEntry : (rowEntry?.cells || []);
+      return cells.map((c) => extractModelCellText(c)).join(' ');
+    }).join(' ').trim();
+  }
+  if (entry.kind === 'signature') {
+    return `${b.city || ''} ${b.date || ''} ${b.title || ''} ${b.name || ''} ${b.nip || ''}`.trim();
+  }
+  if (entry.kind === 'list') {
+    return (b.items || []).map((it) => (typeof it === 'string' ? it : (Array.isArray(it) ? it.map((r) => r.text).join('') : String(it?.text ?? '')))).join(' ').trim();
+  }
+  return '';
+}
+
+function applyReplaceAllToDocModel(cloned, indexObj, patch, changes) {
+  const rules = normalizeReplaceAllRules(patch);
+  if (rules.length === 0) return 0;
+  let hits = 0;
+
+  const { titleBlock, metaBlock, orderedBlocks } = indexObj;
+
+  if (titleBlock) {
+    if (titleBlock.title) {
+      const res = applyReplaceRulesToString(titleBlock.title, rules);
+      if (res.changed) {
+        recordSurgicalChange(changes, 'replaceAll', 'Judul Surat (Global)', titleBlock.title, res.text);
+        titleBlock.title = res.text;
+        if (cloned.meta) cloned.meta.title = res.text;
+        hits++;
+      }
+    }
+    if (titleBlock.nomor) {
+      const res = applyReplaceRulesToString(titleBlock.nomor, rules);
+      if (res.changed) {
+        recordSurgicalChange(changes, 'replaceAll', 'Nomor Surat (Global)', titleBlock.nomor, res.text);
+        titleBlock.nomor = res.text;
+        if (cloned.letterData?.formData) {
+          cloned.letterData.formData.nomorSurat = res.text.replace(/^Nomor\s*:\s*/i, '').trim();
+        }
+        hits++;
+      }
+    }
+  }
+
+  if (metaBlock && !metaBlock.isDeleted) {
+    let metaChanged = false;
+    if (Array.isArray(metaBlock.metaRows)) {
+      for (const row of metaBlock.metaRows) {
+        const resVal = applyReplaceRulesToString(row.value || '', rules);
+        if (resVal.changed) {
+          recordSurgicalChange(changes, 'replaceAll', `Meta ${row.label || 'Surat'} (Global)`, row.value, resVal.text);
+          row.value = resVal.text;
+          metaChanged = true;
+          hits++;
+        }
+      }
+    }
+    if (Array.isArray(metaBlock.recipientLines)) {
+      const prevRec = metaBlock.recipientLines.join(' ');
+      let recChanged = false;
+      metaBlock.recipientLines = metaBlock.recipientLines.map((line) => {
+        const resLine = applyReplaceRulesToString(line, rules);
+        if (resLine.changed) recChanged = true;
+        return resLine.text;
+      });
+      if (recChanged) {
+        recordSurgicalChange(changes, 'replaceAll', 'Tujuan Surat (Global)', prevRec, metaBlock.recipientLines.join(' '));
+        metaChanged = true;
+        hits++;
+      }
+    }
+    if (metaChanged) delete metaBlock.customHtml;
+  }
+
+  for (const entry of (orderedBlocks || [])) {
+    const pageLabel = `Hal. ${(entry.pageIndex ?? 0) + 1}`;
+    const b = entry.block;
+    if (!b) continue;
+
+    if (entry.kind === 'paragraph') {
+      const prev = getModelParagraphText(b);
+      const res = applyReplaceRulesToString(prev, rules);
+      if (res.changed) {
+        setModelParagraphTextPreservingRuns(b, res.text);
+        recordSurgicalChange(changes, 'replaceAll', `Paragraf ${pageLabel} (${entry.blockId})`, prev, res.text);
+        hits++;
+      }
+    } else if (entry.kind === 'identityTable') {
+      (b.rows || []).forEach((row, rIdx) => {
+        const prevL = String(row.label ?? '');
+        const prevV = String(row.value ?? '');
+        const rL = applyReplaceRulesToString(prevL, rules);
+        const rV = applyReplaceRulesToString(prevV, rules);
+        if (rL.changed || rV.changed) {
+          row.label = rL.text;
+          row.value = rV.text;
+          recordSurgicalChange(changes, 'replaceAll', `Identitas ${pageLabel} Brs ${rIdx + 1}`, `${prevL} ${prevV}`.trim(), `${row.label} ${row.value}`.trim());
+          hits++;
+        }
+      });
+    } else if (entry.kind === 'table') {
+      (b.rows || []).forEach((rowEntry, rIdx) => {
+        const cells = Array.isArray(rowEntry) ? rowEntry : (rowEntry?.cells || []);
+        cells.forEach((cell, cIdx) => {
+          if (typeof cell === 'string') {
+            const res = applyReplaceRulesToString(cell, rules);
+            if (res.changed) {
+              cells[cIdx] = res.text;
+              recordSurgicalChange(changes, 'replaceAll', `Sel Tabel ${pageLabel} (${entry.blockId}, Brs ${rIdx + 1} Kol ${cIdx + 1})`, cell, res.text);
+              hits++;
+            }
+          } else if (cell && Array.isArray(cell.paragraphs) && cell.paragraphs.length > 0) {
+            const prevCell = extractModelCellText(cell);
+            let cellChanged = false;
+            for (const p of cell.paragraphs) {
+              if (!p || p.qrSlot) continue;
+              const pPrev = getModelParagraphText(p);
+              const res = applyReplaceRulesToString(pPrev, rules);
+              if (res.changed) {
+                setModelParagraphTextPreservingRuns(p, res.text);
+                cellChanged = true;
+              }
+            }
+            if (cellChanged) {
+              recordSurgicalChange(changes, 'replaceAll', `Sel Tabel ${pageLabel} (${entry.blockId}, Brs ${rIdx + 1} Kol ${cIdx + 1})`, prevCell, extractModelCellText(cell));
+              hits++;
+            }
+          } else if (cell && typeof cell === 'object' && !cell.qrSlot) {
+            const prevCell = extractModelCellText(cell);
+            const res = applyReplaceRulesToString(prevCell, rules);
+            if (res.changed) {
+              if (Array.isArray(cell.runs) && cell.runs.length > 0) {
+                cell.runs = [{ ...cell.runs[0], text: res.text }];
+              }
+              cell.text = res.text;
+              recordSurgicalChange(changes, 'replaceAll', `Sel Tabel ${pageLabel} (${entry.blockId}, Brs ${rIdx + 1} Kol ${cIdx + 1})`, prevCell, res.text);
+              hits++;
+            }
+          }
+        });
+      });
+    } else if (entry.kind === 'list') {
+      (b.items || []).forEach((it, iIdx) => {
+        if (typeof it === 'string') {
+          const res = applyReplaceRulesToString(it, rules);
+          if (res.changed) {
+            b.items[iIdx] = res.text;
+            recordSurgicalChange(changes, 'replaceAll', `Daftar ${pageLabel} #${iIdx + 1}`, it, res.text);
+            hits++;
+          }
+        } else if (Array.isArray(it)) {
+          const prev = it.map((r) => r?.text || '').join('');
+          const res = applyReplaceRulesToString(prev, rules);
+          if (res.changed) {
+            b.items[iIdx] = [{ ...(it[0] || {}), text: res.text }];
+            recordSurgicalChange(changes, 'replaceAll', `Daftar ${pageLabel} #${iIdx + 1}`, prev, res.text);
+            hits++;
+          }
+        } else if (it && typeof it === 'object') {
+          const prev = String(it.text ?? '');
+          const res = applyReplaceRulesToString(prev, rules);
+          if (res.changed) {
+            it.text = res.text;
+            recordSurgicalChange(changes, 'replaceAll', `Daftar ${pageLabel} #${iIdx + 1}`, prev, res.text);
+            hits++;
+          }
+        }
+      });
+    } else if (entry.kind === 'signature') {
+      const prevSig = `${b.city || ''}, ${b.date || ''} · ${b.title || ''} · ${b.name || ''}`;
+      let sigChanged = false;
+      for (const f of ['city', 'date', 'title', 'name', 'nip']) {
+        if (b[f]) {
+          const res = applyReplaceRulesToString(b[f], rules);
+          if (res.changed) {
+            b[f] = res.text;
+            sigChanged = true;
+          }
+        }
+      }
+      if (sigChanged) {
+        const nextSig = `${b.city || ''}, ${b.date || ''} · ${b.title || ''} · ${b.name || ''}`;
+        recordSurgicalChange(changes, 'replaceAll', `Blok TTD ${pageLabel}`, prevSig, nextSig);
+        hits++;
+      }
+    }
+  }
+
+  // Sinkronkan juga metadata dokumen (meta.title & letterData.formData) agar judul berkas & formData ikut selaras
+  if (cloned?.meta && typeof cloned.meta === 'object') {
+    for (const [k, v] of Object.entries(cloned.meta)) {
+      if (typeof v === 'string' && v.trim()) {
+        const res = applyReplaceRulesToString(v, rules);
+        if (res.changed) cloned.meta[k] = res.text;
+      }
+    }
+  }
+  if (cloned?.letterData?.formData && typeof cloned.letterData.formData === 'object') {
+    for (const [k, v] of Object.entries(cloned.letterData.formData)) {
+      if (typeof v === 'string' && v.trim()) {
+        const res = applyReplaceRulesToString(v, rules);
+        if (res.changed) cloned.letterData.formData[k] = res.text;
+      }
+    }
+  }
+
+  return hits;
 }
 
 /**
@@ -1729,7 +2326,8 @@ export function buildSurgicalIndexFromDocModel(docModel = {}, options = {}) {
 export function applySurgicalPatchesToDocModel(docModel = {}, editedJson = {}, options = {}) {
   const allowLayoutRestructure = Boolean(options.allowLayoutRestructure);
   const cloned = JSON.parse(JSON.stringify(docModel));
-  const { blockMap, orderedBlocks, titleBlock, metaBlock } = buildSurgicalIndexFromDocModel(cloned, options);
+  const indexObj = buildSurgicalIndexFromDocModel(cloned, options);
+  const { blockMap, aliasMap, orderedBlocks, titleBlock, metaBlock } = indexObj;
   const warnings = [];
   const changes = [];
   let appliedCount = 0;
@@ -1741,6 +2339,17 @@ export function applySurgicalPatchesToDocModel(docModel = {}, editedJson = {}, o
     for (const patch of patches) {
       if (!patch || typeof patch !== 'object') continue;
       const op = String(patch.op || '').trim();
+
+      if (isReplaceAllOp(op)) {
+        const replaced = applyReplaceAllToDocModel(cloned, indexObj, patch, changes);
+        if (replaced > 0) {
+          appliedCount += replaced;
+        } else {
+          const rules = normalizeReplaceAllRules(patch);
+          warnings.push(`Teks pencarian global tidak ditemukan: "${rules.map(r => r.find).join('", "')}"`);
+        }
+        continue;
+      }
 
       if (op === 'setPageFormat') {
         pageFormatPatches.push(patch);
@@ -1850,19 +2459,17 @@ export function applySurgicalPatchesToDocModel(docModel = {}, editedJson = {}, o
         continue;
       }
 
-      const entry = blockMap.get(patch.blockId);
+      const entry = resolveBlockEntrySmart(blockMap, aliasMap, orderedBlocks, patch, getModelEntryPlainText);
       if (!entry) {
         warnings.push(`Blok model tidak ditemukan: ${patch.blockId || op}`);
         continue;
       }
 
       if ((op === 'setParagraph' || op === 'setText' || op === 'replaceText') && entry.kind === 'paragraph') {
-        const prev = entry.block.text || (entry.block.runs || []).map(r => r.text).join('');
+        const prev = getModelParagraphText(entry.block);
         const val = normalizeStr(patch.text ?? '');
-        entry.block.text = val;
-        const firstRun = Array.isArray(entry.block.runs) && entry.block.runs[0] ? entry.block.runs[0] : {};
-        entry.block.runs = [{ ...firstRun, text: val }];
-        recordSurgicalChange(changes, 'paragraph', `Paragraf (${entry.blockId})`, prev, val);
+        setModelParagraphTextPreservingRuns(entry.block, val);
+        recordSurgicalChange(changes, 'paragraph', `Paragraf Hal. ${(entry.pageIndex ?? 0) + 1} (${entry.blockId})`, prev, val);
         appliedCount++;
       } else if (op === 'setIdentityRow' && entry.kind === 'identityTable') {
         const row = entry.block.rows?.[Number(patch.row)];

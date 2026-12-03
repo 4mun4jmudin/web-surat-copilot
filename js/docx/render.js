@@ -300,10 +300,65 @@ function renderRuns(runs = []) {
   }).join('');
 }
 
-function buildTableBordersXml(borderStyle = 'grid') {
-  const b = (val = 'single', sz = '4') => val === 'none'
+function normalizeOoxmlHex(raw, fallback = '') {
+  const s = String(raw || '').trim();
+  if (!s || /^transparent$/i.test(s) || /^none$/i.test(s)) return fallback;
+  const hexMatch = s.match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hexMatch) {
+    const h = hexMatch[1].toUpperCase();
+    return h.length === 3 ? `${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}` : h;
+  }
+  const rgbMatch = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbMatch) {
+    const toHex = (n) => Math.max(0, Math.min(255, parseInt(n, 10) || 0)).toString(16).padStart(2, '0').toUpperCase();
+    return `${toHex(rgbMatch[1])}${toHex(rgbMatch[2])}${toHex(rgbMatch[3])}`;
+  }
+  return fallback;
+}
+
+function mapLineStyleToOoxml(line) {
+  const l = String(line || 'solid').toLowerCase();
+  if (l === 'dashed') return 'dashed';
+  if (l === 'dotted') return 'dotted';
+  if (l === 'double') return 'double';
+  return 'single';
+}
+
+function pxToOoxmlBorderSz(px, defaultSz = 4, isDouble = false) {
+  const n = Number(px);
+  if (!Number.isFinite(n) || n <= 0) return String(defaultSz);
+  if (isDouble) {
+    return String(Math.min(12, Math.max(4, Math.round((n / 2) * 4))));
+  }
+  if (n === 1) return String(defaultSz);
+  return String(Math.min(24, Math.max(4, Math.round(n * 6))));
+}
+
+function parseCssBorderSideToOoxml(spec, fallbackColor = '000000') {
+  const s = String(spec || '').trim();
+  if (!s) return '';
+  if (/^none$/i.test(s) || /^0(px|pt)?\b/i.test(s)) return 'w:val="none"';
+  const styleMatch = s.match(/\b(double|dashed|dotted|solid)\b/i);
+  const ooxmlVal = mapLineStyleToOoxml(styleMatch ? styleMatch[1] : 'solid');
+  const pxMatch = s.match(/(\d+(?:\.\d+)?)\s*px/i);
+  const ptMatch = s.match(/(\d+(?:\.\d+)?)\s*pt/i);
+  const pxVal = pxMatch ? parseFloat(pxMatch[1]) : (ptMatch ? parseFloat(ptMatch[1]) * 1.333 : 1);
+  const sz = pxToOoxmlBorderSz(pxVal, 4, ooxmlVal === 'double');
+  const colorToken = s.match(/#[0-9a-f]{3,6}|rgba?\([^)]+\)/i);
+  const colorHex = normalizeOoxmlHex(colorToken ? colorToken[0] : '', fallbackColor) || fallbackColor;
+  return `w:val="${ooxmlVal}" w:sz="${sz}" w:space="0" w:color="${colorHex}"`;
+}
+
+function buildTableBordersXml(borderStyle = 'grid', { borderLine = 'solid', borderWidthPx = 1, borderColor = '#000000' } = {}) {
+  const lineVal = mapLineStyleToOoxml(borderLine);
+  const isDouble = lineVal === 'double';
+  const baseSz = pxToOoxmlBorderSz(borderWidthPx, 4, isDouble);
+  const thickSz = pxToOoxmlBorderSz(borderWidthPx, 6, isDouble);
+  const colorHex = normalizeOoxmlHex(borderColor, '000000') || '000000';
+
+  const b = (val = lineVal, sz = baseSz) => val === 'none'
     ? 'w:val="none"'
-    : `w:val="${val}" w:sz="${sz}" w:space="0" w:color="000000"`;
+    : `w:val="${val}" w:sz="${sz}" w:space="0" w:color="${colorHex}"`;
 
   if (borderStyle === 'none') {
     return `
@@ -317,19 +372,65 @@ function buildTableBordersXml(borderStyle = 'grid') {
   if (borderStyle === 'sppd') {
     return `
       <w:tblBorders>
-        <w:top ${b('single', '6')}/><w:bottom ${b('single', '6')}/>
+        <w:top ${b(lineVal, thickSz)}/><w:bottom ${b(lineVal, thickSz)}/>
         <w:left ${b('none')}/><w:right ${b('none')}/>
-        <w:insideH ${b('single', '4')}/><w:insideV ${b('single', '4')}/>
+        <w:insideH ${b(lineVal, baseSz)}/><w:insideV ${b(lineVal, baseSz)}/>
+      </w:tblBorders>
+    `.trim();
+  }
+  if (borderStyle === 'box') {
+    return `
+      <w:tblBorders>
+        <w:top ${b(lineVal, baseSz)}/><w:bottom ${b(lineVal, baseSz)}/>
+        <w:left ${b(lineVal, baseSz)}/><w:right ${b(lineVal, baseSz)}/>
+        <w:insideH ${b('none')}/><w:insideV ${b('none')}/>
+      </w:tblBorders>
+    `.trim();
+  }
+  if (borderStyle === 'horizontal') {
+    return `
+      <w:tblBorders>
+        <w:top ${b(lineVal, baseSz)}/><w:bottom ${b(lineVal, baseSz)}/>
+        <w:left ${b('none')}/><w:right ${b('none')}/>
+        <w:insideH ${b(lineVal, baseSz)}/><w:insideV ${b('none')}/>
+      </w:tblBorders>
+    `.trim();
+  }
+  if (borderStyle === 'header-only') {
+    return `
+      <w:tblBorders>
+        <w:top ${b(lineVal, thickSz)}/><w:bottom ${b(lineVal, thickSz)}/>
+        <w:left ${b('none')}/><w:right ${b('none')}/>
+        <w:insideH ${b('none')}/><w:insideV ${b('none')}/>
       </w:tblBorders>
     `.trim();
   }
   return `
     <w:tblBorders>
-      <w:top ${b('single', '4')}/><w:bottom ${b('single', '4')}/>
-      <w:left ${b('single', '4')}/><w:right ${b('single', '4')}/>
-      <w:insideH ${b('single', '4')}/><w:insideV ${b('single', '4')}/>
+      <w:top ${b(lineVal, baseSz)}/><w:bottom ${b(lineVal, baseSz)}/>
+      <w:left ${b(lineVal, baseSz)}/><w:right ${b(lineVal, baseSz)}/>
+      <w:insideH ${b(lineVal, baseSz)}/><w:insideV ${b(lineVal, baseSz)}/>
     </w:tblBorders>
   `.trim();
+}
+
+function buildCellBordersXml(borders, { isHeader = false, borderStyle = 'grid', borderLine = 'solid', borderWidthPx = 1, borderColor = '#000000' } = {}) {
+  const colorHex = normalizeOoxmlHex(borderColor, '000000') || '000000';
+  const sideTags = [];
+  const sideOrder = ['top', 'left', 'bottom', 'right'];
+  for (const side of sideOrder) {
+    let attr = '';
+    if (borders && borders[side]) {
+      attr = parseCssBorderSideToOoxml(borders[side], colorHex);
+    } else if (side === 'bottom' && borderStyle === 'header-only' && isHeader) {
+      const lineVal = mapLineStyleToOoxml(borderLine);
+      const sz = pxToOoxmlBorderSz(borderWidthPx, 6, lineVal === 'double');
+      attr = `w:val="${lineVal}" w:sz="${sz}" w:space="0" w:color="${colorHex}"`;
+    }
+    if (attr) sideTags.push(`<w:${side} ${attr}/>`);
+  }
+  if (sideTags.length === 0) return '';
+  return `<w:tcBorders>${sideTags.join('')}</w:tcBorders>`;
 }
 
 function normalizeTableRowEntry(rowEntry) {
@@ -373,7 +474,8 @@ function normalizeTableCellEntry(cell, fallbackAlign = 'left', fallbackBold = fa
       colspan,
       rowspan,
       vAlign: cell.vAlign || '',
-      shade: cell.shade || '',
+      shade: normalizeOoxmlHex(cell.shade, ''),
+      borders: cell.borders && typeof cell.borders === 'object' ? cell.borders : null,
       qrSlot: Boolean(cell.qrSlot),
       qrCaption: cell.qrCaption || ''
     };
@@ -385,14 +487,22 @@ function normalizeTableCellEntry(cell, fallbackAlign = 'left', fallbackBold = fa
     rowspan: 1,
     vAlign: '',
     shade: '',
+    borders: null,
     qrSlot: false,
     qrCaption: ''
   };
 }
 
-function renderRichTableCellParagraphs(cellObj, { hasQrImage = false, borderStyle = 'grid' } = {}) {
-  const marTop = borderStyle === 'none' ? 30 : 75;
-  const marSide = borderStyle === 'none' ? 60 : 110;
+function renderRichTableCellParagraphs(cellObj, { hasQrImage = false, borderStyle = 'grid', cellPadding = 'normal' } = {}) {
+  let marTop = borderStyle === 'none' ? 30 : 75;
+  let marSide = borderStyle === 'none' ? 60 : 110;
+  if (cellPadding === 'compact') {
+    marTop = 36;
+    marSide = 70;
+  } else if (cellPadding === 'relaxed') {
+    marTop = 120;
+    marSide = 160;
+  }
   const pXml = (cellObj.paragraphs || []).map((p) => {
     if (p.qrSlot && hasQrImage) {
       return `
@@ -441,17 +551,87 @@ function renderRichTableCellParagraphs(cellObj, { hasQrImage = false, borderStyl
   };
 }
 
+function inferSmartTableColWidthsPct(rawRows = [], numCols = 1, borderStyle = 'grid') {
+  if (numCols <= 1) return [100];
+  const colMaxLen = Array.from({ length: numCols }, () => 0);
+  const colSampleFirst = Array.from({ length: numCols }, () => '');
+
+  for (let rIdx = 0; rIdx < rawRows.length; rIdx++) {
+    const cells = rawRows[rIdx]?.cells || [];
+    let cPtr = 0;
+    for (const rawCell of cells) {
+      const cs = Math.max(1, Number(rawCell?.colspan) || 1);
+      if (cs === 1 && cPtr < numCols) {
+        const txt = typeof rawCell === 'string'
+          ? rawCell.trim()
+          : (Array.isArray(rawCell?.paragraphs)
+              ? rawCell.paragraphs.map(p => p?.text || (p?.runs || []).map(r => r.text).join('')).join(' ').trim()
+              : String(rawCell?.text || (rawCell?.runs || []).map(r => r.text).join('') || '').trim());
+        if (txt.length > colMaxLen[cPtr]) colMaxLen[cPtr] = txt.length;
+        if (rIdx === 0 && !colSampleFirst[cPtr]) colSampleFirst[cPtr] = txt;
+      }
+      cPtr += cs;
+    }
+  }
+
+  // Pola 1: 2 kolom label pendek + isi paragraf panjang (mis. "Catatan :" | "Penting: Bagi orang tua...")
+  if (numCols === 2 && colMaxLen[0] > 0 && colMaxLen[0] <= 18 && colMaxLen[1] >= Math.max(32, colMaxLen[0] * 2.4)) {
+    const p0 = Math.max(12, Math.min(22, Math.round(colMaxLen[0] * 1.45)));
+    return [p0, 100 - p0];
+  }
+
+  // Pola 2: 3 kolom Identitas / Key : Value (kolom tengah hanya ":")
+  if (numCols === 3 && colMaxLen[1] <= 2 && colMaxLen[0] <= 26) {
+    const p0 = Math.max(16, Math.min(30, Math.round(colMaxLen[0] * 1.35) + 4));
+    const p1 = 4;
+    return [p0, p1, 100 - p0 - p1];
+  }
+
+  // Pola 3: Tabel bernomor (kolom 0 "No" / "#")
+  const hasNoCol = /^(no\.?|#)$/i.test(colSampleFirst[0] || '') || (colMaxLen[0] > 0 && colMaxLen[0] <= 3 && numCols >= 3);
+  if (hasNoCol && numCols >= 3) {
+    const noPct = 7;
+    const weights = colMaxLen.slice(1).map((len, idx) => {
+      const hdr = String(colSampleFirst[idx + 1] || '');
+      if (/nominal|jumlah|total|nilai|harga|biaya/i.test(hdr) && len <= 22) return 2.8;
+      return Math.max(1.5, Math.sqrt(Math.max(4, len)));
+    });
+    const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+    const rest = weights.map(w => Math.max(12, Math.round((w / wSum) * (100 - noPct))));
+    const adjSum = rest.reduce((a, b) => a + b, 0);
+    rest[0] = Math.max(12, rest[0] + (100 - noPct - adjSum));
+    return [noPct, ...rest];
+  }
+
+  // Pola umum: bobot proporsional akar panjang teks (agar kolom pendek tidak mengembang 50%)
+  const hasStrongAsymmetry = Math.max(...colMaxLen) >= Math.max(24, Math.min(...colMaxLen.map(n => Math.max(1, n))) * 2.5);
+  if (borderStyle === 'none' || hasStrongAsymmetry) {
+    const weights = colMaxLen.map(len => Math.max(1.2, Math.sqrt(Math.max(3, len))));
+    const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+    return weights.map(w => Math.max(8, Math.round((w / wSum) * 100)));
+  }
+
+  return Array.from({ length: numCols }, () => 100 / numCols);
+}
+
 export function renderRichTableXml(block, profile, { hasQrImage = false } = {}) {
   const rawRows = (block.rows || []).map(normalizeTableRowEntry);
   if (rawRows.length === 0) return '';
 
   const borderStyle = block.borderStyle || 'grid';
+  const borderLine = block.borderLine || 'solid';
+  const borderWidthPx = Number(block.borderWidthPx) || 1;
+  const borderColor = block.borderColor || '#000000';
+  const cellPadding = block.cellPadding || 'normal';
   const useHeaderShading = block.headerShading !== undefined ? Boolean(block.headerShading) : (borderStyle === 'grid' && block.headerRow !== false);
   const baseTwips = Math.max(4000, (profile.page?.width || 11906) - (profile.margins?.left || 1418) - (profile.margins?.right || 1134));
   const widthPctFactor = (block.tableWidthPct && Number(block.tableWidthPct) >= 30 && Number(block.tableWidthPct) < 100)
     ? (Number(block.tableWidthPct) / 100)
     : 1;
   const printableTwips = Math.max(3000, Math.round(baseTwips * widthPctFactor));
+  const tableJc = ['left', 'center', 'right'].includes(block.tableAlign)
+    ? block.tableAlign
+    : (widthPctFactor < 1 ? 'left' : 'center');
 
   // Hitung jumlah kolom maksimal dengan memperhitungkan colspan & rowspan
   let numCols = Array.isArray(block.colWidthsPct) && block.colWidthsPct.length > 0 ? block.colWidthsPct.length : 0;
@@ -478,7 +658,7 @@ export function renderRichTableXml(block, profile, { hasQrImage = false } = {}) 
 
   const rawPcts = Array.isArray(block.colWidthsPct) && block.colWidthsPct.length === numCols
     ? block.colWidthsPct.map(n => Math.max(1, Number(n) || 1))
-    : Array.from({ length: numCols }, () => 100 / numCols);
+    : inferSmartTableColWidthsPct(rawRows, numCols, borderStyle);
   const pctSum = rawPcts.reduce((a, b) => a + b, 0) || 100;
   const colWidthsTwips = rawPcts.map(p => Math.round((p / pctSum) * printableTwips));
 
@@ -532,12 +712,14 @@ export function renderRichTableXml(block, profile, { hasQrImage = false } = {}) 
         }
       }
 
-      const { contentXml, marTop, marSide } = renderRichTableCellParagraphs(cell, { hasQrImage, borderStyle });
+      const { contentXml, marTop, marSide } = renderRichTableCellParagraphs(cell, { hasQrImage, borderStyle, cellPadding });
+      const tcBordersXml = buildCellBordersXml(cell.borders, { isHeader, borderStyle, borderLine, borderWidthPx, borderColor });
       const shadeColor = cell.shade || (isHeader && useHeaderShading ? 'F2F2F2' : '');
       const tcPrParts = [
         `<w:tcW w:w="${spanWidth}" w:type="dxa"/>`,
         spanCols > 1 ? `<w:gridSpan w:val="${spanCols}"/>` : '',
         cell.rowspan > 1 ? '<w:vMerge w:val="restart"/>' : '',
+        tcBordersXml,
         shadeColor ? `<w:shd w:val="clear" w:color="auto" w:fill="${escapeXml(shadeColor)}"/>` : '',
         `<w:tcMar><w:top w:w="${marTop}" w:type="dxa"/><w:bottom w:w="${marTop}" w:type="dxa"/><w:left w:w="${marSide}" w:type="dxa"/><w:right w:w="${marSide}" w:type="dxa"/></w:tcMar>`,
         cell.vAlign ? `<w:vAlign w:val="${cell.vAlign === 'middle' ? 'center' : cell.vAlign}"/>` : ''
@@ -561,9 +743,9 @@ export function renderRichTableXml(block, profile, { hasQrImage = false } = {}) 
       <w:tblPr>
         <w:tblStyle w:val="TableNormal"/>
         <w:tblW w:w="${printableTwips}" w:type="dxa"/>
-        ${Array.isArray(block.colWidthsPct) && block.colWidthsPct.length > 0 ? '<w:tblLayout w:type="fixed"/>' : ''}
-        <w:jc w:val="${widthPctFactor < 1 ? 'left' : 'center'}"/>
-        ${buildTableBordersXml(borderStyle)}
+        <w:tblLayout w:type="fixed"/>
+        <w:jc w:val="${tableJc}"/>
+        ${buildTableBordersXml(borderStyle, { borderLine, borderWidthPx, borderColor })}
       </w:tblPr>
       ${tblGridXml}
       ${rowsXml}
@@ -655,11 +837,13 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
       // 4. BLOK TANDA TANGAN RESMI
       case 'letterSignature': {
         const sigRel = dynamicImages?._sigRelMap?.get(i) || {};
+        const sigPrintableTwips = Math.max(7200, (profile.page?.width || 11906) - (profile.margins?.left || 1418) - (profile.margins?.right || 1134));
         bodyXmlParts.push(buildLetterSignatureXml(block, {
           hasQrImage: hasQrImage || Boolean(sigRel.qrRelId),
           qrRelId: sigRel.qrRelId || (hasQrImage ? 'rIdQr' : ''),
           leftSigRelId: sigRel.leftSigRelId || '',
-          rightSigRelId: sigRel.rightSigRelId || ''
+          rightSigRelId: sigRel.rightSigRelId || '',
+          printableTwips: sigPrintableTwips
         }));
         break;
       }

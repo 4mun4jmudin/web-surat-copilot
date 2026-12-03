@@ -15,7 +15,7 @@ import { uiIcon } from './icons.js';
 import { showToast } from './notification.js';
 import { renderDocx } from '../docx/render.js';
 import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
-import { exportPaperSheetsToPdf } from '../utils/pdfExport.js';
+import { exportPaperSheetsToPdf, exportBatchDocModelsToVectorPdf } from '../utils/pdfExport.js';
 import { attachInteractiveImages, attachInteractiveSignatureElements } from './imageCanvasHelper.js';
 import {
   attachPanelResizer,
@@ -51,6 +51,17 @@ import {
 } from '../sync/workspaceClient.js';
 import { downloadFile } from '../utils/download.js';
 import { createZipPackage } from '../utils/zip.js';
+import { sanitizeDocumentHtml, sanitizePastedHtml } from '../utils/htmlSanitizer.js';
+import {
+  runRenderDocxInWorker,
+  runBatchDocxZipInWorker,
+  runBatchPdfZipInWorker,
+  runParseSpreadsheetInWorker
+} from '../workers/workerClient.js';
+import {
+  createAutoRecoverController,
+  openAutoRecoverModal
+} from './unifiedEditorBridge.js';
 import { renderReadOnlyDocumentHtml } from './outgoingLettersView.js';
 import { runSafeWindowPrint, createSahkanProgressController } from './printChoiceModal.js';
 import {
@@ -96,7 +107,9 @@ import {
   adaptMailMergeSessionToUnit,
   compactCombinedMailMergeMedia,
   cleanMailMergePerihal,
-  buildMailMergeVerificationSummaryList
+  buildMailMergeVerificationSummaryList,
+  inspectCanvasTablesForAi,
+  stripUnauthorizedQrFromHtml
 } from '../letters/mailMerge.js';
 
 let cachedPreviewSampleQr = '';
@@ -166,10 +179,16 @@ function syncMasterCanvasSignature(session, { preserveLayout = true, allowAppend
   const sheet = getActiveSheet(session);
   const activeUnits = buildRecipientUnits(getAliasedRecords(session, sheet), tpl);
   const isAuthorized = isCurrentBatchAuthorized(session, activeUnits);
+  const firstAuthEntry = (isAuthorized && activeUnits.length > 0)
+    ? getCachedVerificationForRecipient(session, activeUnits[0], 0, { startSequence: session.startSequence })?.entry
+    : null;
   tpl.masterPages = syncSignatureInCanvasPages(tpl.masterPages, tpl, resolvedSchool, {
     renderSignatureTableHtmlFn: renderSignatureTableHtml,
     formattedDate: session.letterDateText || '{{Tanggal_Surat}}',
-    previewQrDataUrl: (sigCfg.showRightKepsekSig && sigCfg.rightQrMode === 'qr' && isAuthorized) ? getSampleCanvasQrDataUrl() : '',
+    // QR Code TIDAK pernah tampil di kanvas maupun pratinjau sebelum batch disahkan secara resmi!
+    previewQrDataUrl: (sigCfg.showRightKepsekSig && sigCfg.rightQrMode === 'qr' && isAuthorized)
+      ? (firstAuthEntry?.qrDataUrl || getSampleCanvasQrDataUrl())
+      : '',
     preserveLayout,
     allowAppend
   });
@@ -472,7 +491,10 @@ function materializeStructuredPresetToCanvas(session) {
       kopGallery: st.kopGallery || [],
       fallbackUnitId: store.getActiveUnitId?.() || 'smk',
       startSequence: session.startSequence,
-      letterDateText: '{{Tanggal_Surat}}'
+      letterDateText: '{{Tanggal_Surat}}',
+      // Wajib kunci QR sebelum disahkan: jangan pernah mencetak QR sementara ke kanvas awal!
+      requireExplicitVerification: true,
+      verificationEntry: null
     }
   );
   const tb = (placeholderModel.blocks || []).find(b => b?.type === 'letterTitle');
@@ -492,7 +514,7 @@ function materializeStructuredPresetToCanvas(session) {
   tpl.masterMode = 'canvas_html';
   tpl.masterPages = converted.pages.map((p, i) => ({
     id: p?.id || `mm-canvas-p-${i + 1}`,
-    html: stripEditorPlaceholderSpans(p?.html || '<p><br></p>')
+    html: stripUnauthorizedQrFromHtml(stripEditorPlaceholderSpans(p?.html || '<p><br></p>'))
   }));
   tpl.pageSetup = setup;
   tpl.paperSize = setup.paperSize;
@@ -579,6 +601,8 @@ function buildRecipientPreviewEnvelope(session, unitObj, rowIndex, opts) {
         recipientName: merged.recipientName,
         signerRole: tpl.signerRole || 'kepala_sekolah'
       }),
+      mergedPages: merged.pages,
+      resolvedSchool: merged.resolvedSchool,
       targetUnitId: merged.targetUnitId,
       nomorSurat: merged.nomorSurat,
       pageSetup: merged.pageSetup
@@ -850,8 +874,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         ...opts,
         ...(isAuthorized && verificationEntries.length > 0 ? { verificationEntries } : {})
       });
-      const exportCombinedDoc = await prepareDocModelForDocxExport(combinedDoc);
-      const blob = await renderDocx(exportCombinedDoc, 'blob');
+      const { blob } = await runRenderDocxInWorker({ docModel: combinedDoc });
       const safeTitle = sanitizeFilenamePart(customFileName || session.template.letterTitle || 'Mail_Merge', 'Mail_Merge');
       const outName = safeTitle.toLowerCase().endsWith('.docx') ? safeTitle : `${safeTitle}_${units.length}_Surat.docx`;
       downloadFile(blob, outName);
@@ -874,13 +897,12 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       completeTitle: 'Paket ZIP Selesai (100%)',
       failTitle: 'Ekspor ZIP Gagal',
       subtitle: `${units.length} berkas Word terpisah • Pola: ${filenamePattern || 'Default'}`,
-      steps: ['Menyiapkan dokumen per penerima', 'Merender berkas .docx', 'Mengompresi & mengunduh .zip']
+      steps: ['Menyiapkan dokumen per penerima', 'Merender berkas .docx (Worker)', 'Mengompresi & mengunduh .zip']
     });
     try {
       const isAuthorized = isCurrentBatchAuthorized(session, units);
       const opts = buildMergeOptions(session, { isAuthorized });
       const verificationEntries = getAuthorizedEntriesForUnits(session, units);
-      const zipFiles = {};
       const usedNames = new Map();
       const safeTitle = sanitizeFilenamePart(session.template.letterTitle || 'Surat', 'Surat');
       const cleanTpl = {
@@ -888,13 +910,13 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         masterPages: (session.template.masterPages || []).map(p => ({ ...p, html: stripEditorPlaceholderSpans(p.html || '') }))
       };
 
-      progress.update(5, `Memproses ${units.length} penerima...`, 0);
+      progress.update(5, `Menyiapkan ${units.length} dokumen penerima...`, 0);
+      const workerItems = [];
       for (let idx = 0; idx < units.length; idx++) {
         const docModel = buildRecipientDocModel(cleanTpl, units[idx], idx, {
           ...opts,
           verificationEntry: isAuthorized ? (verificationEntries[idx] || null) : null
         });
-        const exportDoc = await prepareDocModelForDocxExport(docModel);
         const recipient = docModel.letterData?.formData?.recipientName || `Penerima_${idx + 1}`;
         let fileNameNoExt = formatDynamicOutputFilename(filenamePattern, {
           row: units[idx]?.primaryRow || {},
@@ -905,18 +927,26 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         const dupCount = usedNames.get(fileNameNoExt) || 0;
         usedNames.set(fileNameNoExt, dupCount + 1);
         if (dupCount > 0) fileNameNoExt = `${fileNameNoExt}_${dupCount + 1}`;
-        zipFiles[`${fileNameNoExt}.docx`] = await renderDocx(exportDoc, 'uint8array');
-
-        if (idx % 5 === 4 || idx === units.length - 1) {
-          const pct = 10 + Math.round(((idx + 1) / units.length) * 75);
-          progress.update(pct, `Menyusun dokumen ${idx + 1} dari ${units.length}...`, 1);
+        workerItems.push({ fileName: `${fileNameNoExt}.docx`, docModel });
+        if (idx % 30 === 29) {
+          progress.update(5 + Math.round(((idx + 1) / units.length) * 15), `Menyiapkan data ${idx + 1}/${units.length}...`, 0);
           await new Promise(r => setTimeout(r, 0));
         }
       }
 
-      progress.update(90, 'Mengompresi arsip ZIP...', 2);
-      const zipBlob = await createZipPackage(zipFiles, 'blob');
-      downloadFile(zipBlob, `${safeTitle}_${units.length}_Dokumen.zip`);
+      progress.update(20, `Merender ${units.length} berkas Word di background...`, 1);
+      const zipRes = await runBatchDocxZipInWorker({
+        items: workerItems,
+        onProgress: ({ done, total, stage, detail }) => {
+          if (stage === 'compress') {
+            progress.update(92, detail || 'Mengompresi arsip ZIP...', 2);
+          } else {
+            const pct = 20 + Math.round((done / Math.max(1, total)) * 70);
+            progress.update(pct, detail || `Menyusun berkas Word ${done} dari ${total}...`, 1);
+          }
+        }
+      });
+      downloadFile(zipRes.blob, `${safeTitle}_${units.length}_Dokumen.zip`);
       await progress.complete(`Paket ZIP berisi ${units.length} file Word selesai diunduh.`);
       showToast(`Paket ZIP berisi ${units.length} file Word berhasil diunduh.`, 'success');
     } catch (err) {
@@ -951,44 +981,170 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       ]
     });
     try {
-      progress.update(5, `Menyusun ${units.length} halaman surat...`, 0);
-      const parser = document.createElement('div');
-      const sheetHtmlList = [];
+      progress.update(5, `Menyusun ${units.length} dokumen PDF Vektor...`, 0);
+      const vectorEntries = [];
       for (let idx = 0; idx < units.length; idx++) {
         const built = buildRecipientPreviewEnvelope(session, units[idx], idx, {
           ...opts,
           isAuthorized,
           verificationEntry: isAuthorized ? (verificationEntries[idx] || null) : null
         });
-        parser.innerHTML = renderReadOnlyDocumentHtml(built.envelope, { signatureMode: 'manual', isForPrint: true });
-        parser.querySelectorAll('.smart-paper-sheet').forEach((shEl) => {
-          sheetHtmlList.push({
-            html: shEl.outerHTML,
-            paperSize: built.pageSetup?.paperSize || pageSetup.paperSize,
-            orientation: built.pageSetup?.orientation || pageSetup.orientation
+        const effSetup = built.pageSetup || pageSetup;
+        let model = built.docModel || null;
+        if (!model && Array.isArray(built.mergedPages) && built.mergedPages.length > 0) {
+          model = buildDocModelFromSmartPagesData({
+            pages: built.mergedPages,
+            schoolProfile: built.resolvedSchool || opts.schoolProfile || {},
+            letterOptions: effSetup
           });
-        });
+        }
+        if (model && Array.isArray(model.blocks) && model.blocks.length > 0) {
+          const qrEntry = isAuthorized ? (verificationEntries[idx] || null) : null;
+          const sigCfgPdf = normalizeSignatureConfig(session.template?.signatureConfig);
+          const effectiveSigMode = (isAuthorized && qrEntry?.qrDataUrl)
+            ? 'qr'
+            : (sigCfgPdf.rightQrMode === 'digital' ? 'digital' : 'manual');
+          vectorEntries.push({
+            docModel: model,
+            options: {
+              paperSize: effSetup.paperSize || pageSetup.paperSize,
+              orientation: effSetup.orientation || pageSetup.orientation,
+              margins: effSetup.margins || pageSetup.margins,
+              fontFamily: effSetup.fontFamily || pageSetup.fontFamily,
+              fontSize: effSetup.fontSize || pageSetup.fontSize,
+              lineHeight: effSetup.lineHeight || pageSetup.lineHeight,
+              qrDataUrl: (isAuthorized && qrEntry?.qrDataUrl) ? qrEntry.qrDataUrl : '',
+              signatureMode: effectiveSigMode,
+              schoolProfile: built.resolvedSchool || model.letterData?.schoolProfile || opts.schoolProfile || {}
+            }
+          });
+        }
         if (idx % 20 === 19) {
-          progress.update(5 + Math.round(((idx + 1) / units.length) * 20), `Mempersiapkan data ${idx + 1}/${units.length}...`, 0);
+          progress.update(5 + Math.round(((idx + 1) / units.length) * 35), `Mempersiapkan data ${idx + 1}/${units.length}...`, 0);
           await new Promise(r => setTimeout(r, 0));
         }
       }
-      const res = await exportPaperSheetsToPdf({
-        sheetHtmlList,
-        paperSize: pageSetup.paperSize,
-        orientation: pageSetup.orientation,
+      if (vectorEntries.length === 0) {
+        throw new Error('Tidak ada dokumen valid untuk diekspor ke PDF.');
+      }
+      const res = await exportBatchDocModelsToVectorPdf({
+        entries: vectorEntries,
         fileName: outPdfName,
-        scale: units.length > 50 ? 1.35 : 1.5,
         onProgress: ({ done, total }) => {
-          const pct = 25 + Math.round((done / Math.max(1, total)) * 70);
-          progress.update(pct, `Merender halaman ${done} dari ${total} ke PDF...`, done >= total ? 2 : 1);
+          const pct = 40 + Math.round((done / Math.max(1, total)) * 55);
+          progress.update(pct, `Menyusun PDF Vektor ${done} dari ${total} surat...`, done >= total ? 2 : 1);
         }
       });
-      await progress.complete(`PDF ${res.pageCount} halaman selesai diunduh.`);
-      showToast(`Berhasil mengunduh ${outPdfName} (${res.pageCount} halaman).`, 'success');
+      const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+      await progress.complete(`PDF Vektor ${res.pageCount} halaman (${kb} KB) selesai diunduh.`);
+      showToast(`Berhasil mengunduh PDF Vektor ${outPdfName} (${res.pageCount} halaman, ${kb} KB).`, 'success');
     } catch (err) {
       await progress.fail(`Gagal membuat PDF: ${err.message || 'kesalahan tidak diketahui'}`);
       showToast(`Gagal mengekspor PDF: ${err.message}`, 'error');
+    }
+  };
+
+  const runExportZipPdf = async ({ filenamePattern = session.filenamePattern } = {}) => {
+    if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
+    const sheet = getActiveSheet(session);
+    const units = buildRecipientUnits(getAliasedRecords(session, sheet), session.template);
+    if (units.length === 0) {
+      showToast('Pilih minimal 1 penerima terlebih dahulu.', 'warning');
+      return;
+    }
+    const pageSetup = normalizeTemplatePageSetup(session.template.pageSetup, store.getLetterOptions?.() || {});
+    const isAuthorized = isCurrentBatchAuthorized(session, units);
+    const opts = buildMergeOptions(session, { isAuthorized });
+    const verificationEntries = getAuthorizedEntriesForUnits(session, units);
+    const safeTitle = sanitizeFilenamePart(session.template.letterTitle || 'Surat', 'Surat');
+    const sigCfgPdf = normalizeSignatureConfig(session.template?.signatureConfig);
+
+    const progress = createSahkanProgressController({
+      title: 'Membuat Paket ZIP (.pdf Terpisah)',
+      completeTitle: 'Paket ZIP PDF Selesai (100%)',
+      failTitle: 'Ekspor ZIP PDF Gagal',
+      subtitle: `${units.length} berkas PDF Vektor terpisah • Pola: ${filenamePattern || 'Default'}`,
+      steps: ['Menyiapkan dokumen per penerima', 'Merender berkas PDF Vektor (Worker)', 'Mengompresi & mengunduh .zip']
+    });
+    try {
+      progress.update(5, `Menyiapkan ${units.length} dokumen penerima...`, 0);
+      const usedNames = new Map();
+      const workerItems = [];
+      for (let idx = 0; idx < units.length; idx++) {
+        const built = buildRecipientPreviewEnvelope(session, units[idx], idx, {
+          ...opts,
+          isAuthorized,
+          verificationEntry: isAuthorized ? (verificationEntries[idx] || null) : null
+        });
+        const effSetup = built.pageSetup || pageSetup;
+        let model = built.docModel || null;
+        if (!model && Array.isArray(built.mergedPages) && built.mergedPages.length > 0) {
+          model = buildDocModelFromSmartPagesData({
+            pages: built.mergedPages,
+            schoolProfile: built.resolvedSchool || opts.schoolProfile || {},
+            letterOptions: effSetup
+          });
+        }
+        if (model && Array.isArray(model.blocks) && model.blocks.length > 0) {
+          const qrEntry = isAuthorized ? (verificationEntries[idx] || null) : null;
+          const effectiveSigMode = (isAuthorized && qrEntry?.qrDataUrl)
+            ? 'qr'
+            : (sigCfgPdf.rightQrMode === 'digital' ? 'digital' : 'manual');
+          const recipient = model.letterData?.formData?.recipientName || units[idx]?.key || `Penerima_${idx + 1}`;
+          let fileNameNoExt = formatDynamicOutputFilename(filenamePattern, {
+            row: units[idx]?.primaryRow || {},
+            fallbackRecipient: recipient,
+            index: idx,
+            ext: ''
+          });
+          const dupCount = usedNames.get(fileNameNoExt) || 0;
+          usedNames.set(fileNameNoExt, dupCount + 1);
+          if (dupCount > 0) fileNameNoExt = `${fileNameNoExt}_${dupCount + 1}`;
+
+          workerItems.push({
+            fileName: `${fileNameNoExt}.pdf`,
+            docModel: model,
+            options: {
+              paperSize: effSetup.paperSize || pageSetup.paperSize,
+              orientation: effSetup.orientation || pageSetup.orientation,
+              margins: effSetup.margins || pageSetup.margins,
+              fontFamily: effSetup.fontFamily || pageSetup.fontFamily,
+              fontSize: effSetup.fontSize || pageSetup.fontSize,
+              lineHeight: effSetup.lineHeight || pageSetup.lineHeight,
+              qrDataUrl: (isAuthorized && qrEntry?.qrDataUrl) ? qrEntry.qrDataUrl : '',
+              signatureMode: effectiveSigMode,
+              schoolProfile: built.resolvedSchool || model.letterData?.schoolProfile || opts.schoolProfile || {}
+            }
+          });
+        }
+        if (idx % 25 === 24) {
+          progress.update(5 + Math.round(((idx + 1) / units.length) * 15), `Menyiapkan data ${idx + 1}/${units.length}...`, 0);
+          await new Promise(r => setTimeout(r, 0));
+        }
+      }
+      if (workerItems.length === 0) {
+        throw new Error('Tidak ada dokumen valid untuk diekspor ke ZIP PDF.');
+      }
+
+      progress.update(20, `Merender ${workerItems.length} berkas PDF Vektor di background...`, 1);
+      const zipRes = await runBatchPdfZipInWorker({
+        items: workerItems,
+        onProgress: ({ done, total, stage, detail }) => {
+          if (stage === 'compress') {
+            progress.update(92, detail || 'Mengompresi arsip ZIP PDF...', 2);
+          } else {
+            const pct = 20 + Math.round((done / Math.max(1, total)) * 70);
+            progress.update(pct, detail || `Menyusun PDF Vektor ${done} dari ${total}...`, 1);
+          }
+        }
+      });
+      const kb = Math.max(1, Math.round(zipRes.sizeBytes / 1024));
+      downloadFile(zipRes.blob, `${safeTitle}_${workerItems.length}_PDF.zip`);
+      await progress.complete(`Paket ZIP berisi ${workerItems.length} file PDF Vektor (${kb} KB) selesai diunduh.`);
+      showToast(`Paket ZIP berisi ${workerItems.length} file PDF Vektor berhasil diunduh.`, 'success');
+    } catch (err) {
+      await progress.fail(`Gagal membuat paket ZIP PDF: ${err.message || 'kesalahan tidak diketahui'}`);
+      showToast(`Gagal membuat paket ZIP PDF: ${err.message}`, 'error');
     }
   };
 
@@ -1715,7 +1871,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         return;
       }
       try {
-        const parsed = await parseSpreadsheetInput(text, 'Tempelan_Excel.tsv');
+        const { parsed } = await runParseSpreadsheetInWorker({ text, fileName: 'Tempelan_Excel.tsv' });
         applyNewSpreadsheet(parsed, { autoAnalyze: true });
         showToast(`${getActiveSheet(session).records.length} baris berhasil dimuat.`, 'success');
         close();
@@ -1956,7 +2112,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       const pat = overlay.querySelector('#mm-oc-pattern')?.value || session.filenamePattern;
       const sampleEl = overlay.querySelector('#mm-oc-sample-name');
       if (sampleEl) {
-        const ext = selectedFormat === 'pdf' ? 'pdf' : 'docx';
+        const ext = (selectedFormat === 'pdf' || selectedFormat === 'zip-pdf') ? 'pdf' : 'docx';
         sampleEl.textContent = formatDynamicOutputFilename(pat, {
           row: firstRow,
           fallbackRecipient: units[0]?.key || 'Ahmad_Fauzi',
@@ -2014,7 +2170,11 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
               </label>
               <label class="mm-format-opt" data-fmt="pdf">
                 <input type="radio" name="mm-oc-fmt" value="pdf" />
-                <div><strong>1 File PDF Gabungan</strong><small>Langsung siap kirim WhatsApp/email atau cetak.</small></div>
+                <div><strong>1 File PDF Gabungan</strong><small>Seluruh ${units.length} surat dalam 1 berkas PDF Vektor siap cetak.</small></div>
+              </label>
+              <label class="mm-format-opt" data-fmt="zip-pdf">
+                <input type="radio" name="mm-oc-fmt" value="zip-pdf" />
+                <div><strong>Arsip ZIP (.pdf Terpisah)</strong><small>${units.length} berkas PDF Vektor individual siap kirim per siswa.</small></div>
               </label>
               <label class="mm-format-opt" data-fmt="print">
                 <input type="radio" name="mm-oc-fmt" value="print" />
@@ -2076,6 +2236,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       if (selectedFormat === 'combined-docx') await runExportCombinedDocx();
       else if (selectedFormat === 'zip-docx') await runExportZipDocx({ filenamePattern: pat });
       else if (selectedFormat === 'pdf') await runExportPdf();
+      else if (selectedFormat === 'zip-pdf') await runExportZipPdf({ filenamePattern: pat });
       else if (selectedFormat === 'print') runPrintAll();
     });
     updateFilenameSample();
@@ -2131,6 +2292,15 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     const sheet = getActiveSheet(session);
     if (!sheet.headers || sheet.headers.length === 0 || sheet.records.length === 0) {
       showToast('Unggah atau muat data Excel terlebih dahulu.', 'warning');
+      return;
+    }
+    if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
+    // Jika pengguna SUDAH memiliki contoh tabel di kanvas, timpa langsung tabel yang ada (in-place)
+    // agar AI tidak pernah membuat/mengganti dengan tabel baru!
+    const currentCanvasHtml = (session.template?.masterPages || []).map(p => p?.html || '').join('\n');
+    const existingDataTables = inspectCanvasTablesForAi(currentCanvasHtml);
+    if (session.template?.masterMode === 'canvas_html' && existingDataTables.length > 0 && !/\[\[TABEL_MAIL_MERGE\]\]/i.test(currentCanvasHtml)) {
+      await runAiMapPlaceholders();
       return;
     }
     session.aiBusy = true;
@@ -2806,7 +2976,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
                 <img src="${esc(kopUrl)}" class="sheet-kop-image" alt="Kop Surat" style="width:100%;max-width:100%;height:auto;display:block;" />
               </div>
             ` : ''}
-            <div class="smart-editable-page mm-canvas-editable mm-master-body" contenteditable="true" spellcheck="false" data-page-idx="${idx}">${decoratePlaceholdersForEditorHtml(p.html || '<p><br></p>', validation.unmappedSet)}</div>
+            <div class="smart-editable-page mm-canvas-editable mm-master-body" contenteditable="true" spellcheck="false" data-page-idx="${idx}">${decoratePlaceholdersForEditorHtml(sanitizeDocumentHtml(p.html || '<p><br></p>') || '<p><br></p>', validation.unmappedSet)}</div>
           </div>
         </div>
       `;
@@ -2815,7 +2985,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
       paperStackEl.style.transform = `scale(${zoomVal.toFixed(3)})`;
       syncZoomedPaperBox({ zoomBoxEl, stackEl: paperStackEl, paperSize: setup.paperSize, orientation: setup.orientation, zoom: zoomVal });
 
-      // Bind contenteditable events + drag-and-drop placeholder drop target
+      // Bind contenteditable events + paste sanitizer + drag-and-drop placeholder drop target
       paperStackEl.querySelectorAll('.mm-canvas-editable').forEach(el => {
         el.addEventListener('mouseup', () => saveSelectionRange(el));
         el.addEventListener('keyup', () => saveSelectionRange(el));
@@ -2825,6 +2995,20 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         });
         el.addEventListener('input', () => {
           syncMasterPagesFromDom();
+        });
+        el.addEventListener('paste', (e) => {
+          const html = e.clipboardData?.getData('text/html');
+          const plain = e.clipboardData?.getData('text/plain');
+          if (html) {
+            e.preventDefault();
+            const cleanHtml = e.shiftKey && plain ? '' : sanitizePastedHtml(html);
+            if (cleanHtml) {
+              document.execCommand('insertHTML', false, cleanHtml);
+            } else if (plain) {
+              document.execCommand('insertText', false, plain);
+            }
+            syncMasterPagesFromDom();
+          }
         });
         el.addEventListener('dragover', (e) => {
           if (e.dataTransfer?.types?.includes('text/x-mm-token')) {
@@ -2959,7 +3143,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     const isQrActive = navSigCfg.showRightKepsekSig && navSigCfg.rightQrMode === 'qr';
     const isDigitalActive = navSigCfg.showRightKepsekSig && navSigCfg.rightQrMode === 'digital';
     const modeLabel = isQrActive
-      ? (isAuthorized ? `SAH (${totalUnits} QR)` : 'Belum Disahkan')
+      ? (isAuthorized ? `SAH (${totalUnits} QR)` : 'Belum Disahkan (QR Terkunci)')
       : (isDigitalActive ? (isAuthorized ? 'SAH (TTD Digital)' : 'TTD Digital') : 'TTD Manual');
     const modeCls = isQrActive
       ? (isAuthorized ? 'is-success' : 'is-warn')
@@ -2971,7 +3155,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         <span class="mm-status-pill ${modeCls}">${modeLabel}</span>
         <span class="mm-status-pill" style="font-family:Consolas,monospace;color:#111827;">${esc(built.nomorSurat)}</span>
         <span style="font-size:11.5px;color:#64748B;font-weight:600;">${session.previewIndex + 1} / ${totalUnits}</span>
-        ${isQrActive && !isAuthorized ? `<button type="button" class="mm-btn mm-btn-xs mm-btn-primary" id="mm-pnav-quick-sahkan">${uiIcon('qrCode', 12)} <span>Sahkan &amp; Buat QR</span></button>` : ''}
+        ${isQrActive && !isAuthorized ? `<button type="button" class="mm-btn mm-btn-xs mm-btn-primary" id="mm-pnav-quick-sahkan">${uiIcon('qrCode', 12)} <span>Sahkan &amp; Terbitkan QR</span></button>` : ''}
       `;
       previewMeta.querySelector('#mm-pnav-quick-sahkan')?.addEventListener('click', runAuthorizeBatch);
     }
@@ -3083,6 +3267,10 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
           </div>
 
           <div class="mm-wf-actions">
+            <button type="button" class="mm-btn mm-btn-preview-toggle ${session.rightViewMode === 'preview' ? 'is-active' : ''}" id="mm-btn-quick-preview" title="${session.rightViewMode === 'preview' ? 'Kembali ke Desain Template Master' : 'Lihat Pratinjau Hasil Penggabungan Per Penerima'}">
+              ${uiIcon(session.rightViewMode === 'preview' ? 'fileEdit' : 'eye', 14)}
+              <span>${session.rightViewMode === 'preview' ? 'Edit Template' : `Pratinjau Hasil (${units.length})`}</span>
+            </button>
             <button type="button" class="mm-btn" id="mm-btn-save-template" title="Simpan template surat aktif ke Gudang Surat (Ctrl+S)">
               ${uiIcon('save', 14)} <span>Simpan Template</span>
             </button>
@@ -3109,6 +3297,10 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
                 <button type="button" class="mm-dd-item" id="mm-btn-export-pdf">
                   ${uiIcon('filePdf', 14)} <span>Unduh 1 File PDF Gabungan</span>
                   <span class="mm-dd-item-meta">.pdf</span>
+                </button>
+                <button type="button" class="mm-dd-item" id="mm-btn-export-zip-pdf">
+                  ${uiIcon('packageZip', 14)} <span>Unduh ZIP (.pdf Terpisah)</span>
+                  <span class="mm-dd-item-meta">.zip</span>
                 </button>
                 <button type="button" class="mm-dd-item" id="mm-btn-print-all">
                   ${uiIcon('printer', 14)} <span>Cetak Langsung (1 Hal/Siswa)</span>
@@ -3595,6 +3787,8 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
                   ${uiIcon(validation.isComplete ? 'checkCircle' : 'alertTriangle', 12)}
                   <span>${validation.isComplete ? 'Pemetaan Lengkap' : `${validation.unmappedPlaceholders.length} Belum Dipetakan`}</span>
                 </span>
+                <span class="mm-sb-sep"></span>
+                <button type="button" class="mm-sb-btn" id="mm-btn-autorecover" title="Buka AutoRecover &amp; Riwayat Versi Template Mail Merge (IndexedDB)">AutoRecover</button>
               </div>
               <div class="mm-sb-right">
                 <button type="button" class="mm-sb-btn ${session.rightViewMode === 'canvas' ? 'is-active' : ''}" data-mm-rmode="canvas" title="Mode Desain Template" aria-label="Mode Desain Template">${uiIcon('fileEdit', 13)}</button>
@@ -3716,7 +3910,51 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     });
 
     // Workflow Bar Buttons
+    container.querySelector('#mm-btn-quick-preview')?.addEventListener('click', () => {
+      if (session.rightViewMode === 'canvas') {
+        syncMasterPagesFromDom();
+        session.rightViewMode = 'preview';
+      } else {
+        session.rightViewMode = 'canvas';
+      }
+      renderFull();
+    });
     container.querySelector('#mm-btn-save-template')?.addEventListener('click', openSaveTemplateModal);
+    if (typeof window !== 'undefined') {
+      window.__mmAutoRecoverCtrl?.dispose?.();
+      const mmAutoRecoverCtrl = createAutoRecoverController({
+        docKey: 'mail-merge-active',
+        intervalMs: 30000,
+        captureSnapshot: () => {
+          if (!container.isConnected) return null;
+          if (session.rightViewMode === 'canvas') syncMasterPagesFromDom();
+          const pages = Array.isArray(session.template?.masterPages) ? session.template.masterPages : [];
+          if (pages.length === 0) return null;
+          return {
+            title: session.template?.letterTitle || session.template?.sourceLabel || 'Template Mail Merge',
+            wordCount: countWordsInTemplate(session.template),
+            pageCount: pages.length,
+            pages: pages.map(p => ({ id: p.id, html: stripEditorPlaceholderSpans(p.html || ''), isManualBreak: Boolean(p.isManualBreak) }))
+          };
+        }
+      });
+      window.__mmAutoRecoverCtrl = mmAutoRecoverCtrl;
+      container.querySelector('#mm-btn-autorecover')?.addEventListener('click', () => {
+        openAutoRecoverModal({
+          docKey: 'mail-merge-active',
+          docLabel: 'Mail Merge',
+          onCaptureNow: () => mmAutoRecoverCtrl.saveNow('manual', true),
+          onRestore: (snap) => {
+            if (Array.isArray(snap?.pages) && snap.pages.length > 0) {
+              session.template.masterMode = 'canvas_html';
+              session.template.masterPages = snap.pages;
+              session.authorizedBatchKey = '';
+              renderFull();
+            }
+          }
+        });
+      });
+    }
     container.querySelector('#mm-btn-open-template')?.addEventListener('click', openTemplatePickerModal);
     container.querySelector('#mm-btn-run-dialog')?.addEventListener('click', openOutputConfigModal);
     container.querySelector('#mm-btn-run-caret')?.addEventListener('click', (e) => {
@@ -3734,6 +3972,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     container.querySelector('#mm-btn-export-combined-docx')?.addEventListener('click', () => { closeAllPopovers(); runExportCombinedDocx(); });
     container.querySelector('#mm-btn-export-zip')?.addEventListener('click', () => { closeAllPopovers(); runExportZipDocx(); });
     container.querySelector('#mm-btn-export-pdf')?.addEventListener('click', () => { closeAllPopovers(); runExportPdf(); });
+    container.querySelector('#mm-btn-export-zip-pdf')?.addEventListener('click', () => { closeAllPopovers(); runExportZipPdf(); });
     container.querySelector('#mm-btn-print-all')?.addEventListener('click', () => { closeAllPopovers(); runPrintAll(); });
     container.querySelector('#mm-btn-sahkan')?.addEventListener('click', () => { closeAllPopovers(); runAuthorizeBatch(); });
     container.querySelector('#mm-btn-save-outgoing')?.addEventListener('click', () => { closeAllPopovers(); runSaveToOutgoing(); });
@@ -3777,7 +4016,7 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
     const handleSpreadsheetFile = async (file) => {
       if (!file) return;
       try {
-        const parsed = await parseSpreadsheetInput(file, file.name);
+        const { parsed } = await runParseSpreadsheetInWorker({ file, fileName: file.name });
         applyNewSpreadsheet(parsed, { autoAnalyze: true });
         const loaded = getActiveSheet(session);
         showToast(`File "${file.name}" terbaca (${loaded.records.length} baris, ${loaded.headers.length} kolom).`, 'success');
@@ -4582,7 +4821,9 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         session.pendingAiPreview = null;
         session.fieldMappings = syncFieldMappings(session.fieldMappings, session.template, sheet.headers || []);
         session.previewIndex = 0;
-        showToast('Perubahan AI berhasil diterapkan ke template.', 'success');
+        // Langsung tampilkan Pratinjau Hasil agar pengguna bisa mengecek hasil pemetaan tiap siswa
+        session.rightViewMode = 'preview';
+        showToast('Pemetaan AI diterapkan langsung ke tabel & membuka Pratinjau Hasil.', 'success');
         renderFull();
       });
     } else if (active === 'settings') {

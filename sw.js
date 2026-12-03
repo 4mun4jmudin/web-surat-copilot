@@ -3,7 +3,7 @@
  * Menyediakan caching offline untuk antarmuka, aset Word (.docx) generator, dan pustaka lokal.
  */
 
-const CACHE_NAME = 'ai-docbuilder-pwa-v71-20261202';
+const CACHE_NAME = 'ai-docbuilder-pwa-v79-20261203';
 
 const PRECACHE_ASSETS = [
   './',
@@ -101,12 +101,19 @@ const PRECACHE_ASSETS = [
   './js/ui/wordCanvas.js',
   './js/ui/smartWordCanvas.js',
   './js/ui/tableInteraction.js',
+  './js/ui/tableToolsEngine.js',
+  './js/ui/unifiedEditorBridge.js',
   './js/ui/workspaceShellHelper.js',
+  './js/editor/unifiedEditor.bundle.js',
   './js/utils/download.js',
   './js/utils/htmlAst.js',
+  './js/utils/htmlSanitizer.js',
   './js/utils/pdfExport.js',
+  './js/utils/vectorPdfEngine.js',
   './js/utils/xml.js',
-  './js/utils/zip.js'
+  './js/utils/zip.js',
+  './js/workers/docWorker.js',
+  './js/workers/workerClient.js'
 ];
 
 self.addEventListener('install', (event) => {

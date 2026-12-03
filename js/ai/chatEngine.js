@@ -309,13 +309,14 @@ SKEMA JSON WAJIB:
     "editScope": "surgical",
     "summaryOfChanges": "Ringkasan singkat perubahan",
     "patches": [
+      { "op": "replaceAll", "replacements": [{ "find": "teks/lokasi/alamat/kegiatan lama", "replace": "teks/lokasi/alamat/kegiatan baru" }] },
       { "op": "setField", "target": "title" | "nomor", "text": "..." },
       { "op": "setMetaRecipient", "blockId": "p0_meta0", "sifat": "...", "hal": "...", "tujuanLines": ["Kepada", "Yth. ...", "Di Tempat"] },
       { "op": "setParagraph", "blockId": "p0_b0", "text": "..." },
       { "op": "setParagraphFormat", "blockId": "p0_b0" | "*", "alignment": "left"|"center"|"right"|"both", "firstLineIndentCm": 1.25, "leftIndentCm": 0, "spacingBeforePt": 0, "spacingAfterPt": 6, "lineSpacing": "1.5", "fontSizePt": 12, "fontFamily": "Arial" },
       { "op": "setPageFormat", "paperSize": "a4"|"f4"|"letter"|"legal", "orientation": "portrait"|"landscape", "margins": { "top": 2.0, "bottom": 2.0, "left": 2.5, "right": 2.0 }, "fontFamily": "Times New Roman", "fontSize": "12", "lineSpacing": "1.15", "paragraphSpacing": "6", "showKop": true, "pageNumbering": { "enabled": true, "position": "bottom-center"|"bottom-right"|"top-right", "format": "decimal"|"lowerRoman"|"upperRoman", "startAt": 1 } },
       { "op": "setIdentityRow", "blockId": "p0_id0", "row": 0, "label": "...", "value": ": ..." },
-      { "op": "setTableCell", "blockId": "p0_t0", "row": 1, "col": 1, "text": "..." },
+      { "op": "setTableCell", "blockId": "p1_t0", "row": 3, "col": 1, "text": "..." },
       { "op": "addTableRow", "blockId": "p0_t0", "cells": ["..."] },
       { "op": "setTableFormat", "blockId": "p0_t0", "borderStyle": "grid"|"sppd"|"none", "headerShading": true|false },
       { "op": "setList", "blockId": "p0_list0", "listStyle": "decimal"|"lower-alpha"|"upper-alpha"|"lower-roman"|"upper-roman"|"bullet", "startAt": 1 },
@@ -327,6 +328,14 @@ SKEMA JSON WAJIB:
 
 ATURAN KETAT:
 - JIKA intent === "edit_letter" & mode kunci aktif: WAJIB pakai "editScope": "surgical" dengan "patches" tepat di "blockId" / "(row, col)" dokumen terbuka. DILARANG membuat ulang tabel SPPD atau menghapus "[QR_SLOT_TERKUNCI]".
+- AUDIT MENYELURUH LINTAS SEMUA HALAMAN (MULTI-PAGE EXHAUSTIVE EDITING — WAJIB!):
+  Jika dokumen terbuka memiliki lebih dari 1 halaman (totalPages > 1) atau merupakan paket Surat Tugas + SPPD (3-4 halaman), saat pengguna meminta mengganti alamat, lokasi, tujuan, nama kegiatan/acara, judul, tanggal, nomor, pegawai, atau menyesuaikan isi dengan lampiran/surat rujukan:
+  1. WAJIB pindai SELURUH halaman dari pages[0] sampai pages[N-1] dan perbarui SEMUA kemunculan terkait secara menyeluruh! DILARANG KERAS hanya mengedit 1 paragraf di Halaman 1 lalu berhenti sementara halaman 2/3/4 masih memuat data lama!
+  2. Gunakan op "replaceAll" (dengan array "replacements") untuk mengganti frasa berulang (seperti alamat lama, nama tempat/kantor lama, nama kegiatan lama) di SELURUH halaman sekaligus (termasuk paragraf, tabel, header, dan lembar Keterangan), LALU lengkapi dengan patch presisi "setParagraph" / "setTableCell" / "setSignature" untuk setiap bagian terstruktur berikut:
+     - Halaman 1 (Surat Tugas): paragraf maksud/kegiatan & tempat, tabel daftar pegawai, blok tanda tangan, DAN baris "Tiba di ..."!
+     - Halaman 2 (SPPD Lembar I): tabel SPPD 8 poin (borderStyle "sppd") — terutama Poin 1 (Pejabat), Poin 2 (Pegawai), Poin 3 (Jabatan), Poin 4 (Dari/Ke/Kendaraan), Poin 5 (Lamanya/Tanggal berangkat & kembali), Poin 6 (Maksud mengadakan perjalanan), Poin 7 (Pengikut) — serta tabel footer SPPD (tanggal, jabatan, nama Kepsek TANPA menyentuh "[QR_SLOT_TERKUNCI]")!
+     - Halaman 3/4 (SPPD Lembar II / Keterangan): Tabel Keterangan I (Tempat kedudukan, Tgl Berangkat, Kendaraan, Tgl Tiba Kembali) DAN Tabel Keterangan II (Kantor yang dikunjungi / lokasi tujuan, Tgl Datang, Tgl Berangkat lagi, Kendaraan)!
+  3. Selalu ambil "blockId" PERSIS seperti tertulis di "pages[i].blocks" pada JSON DOKUMEN TERBUKA SAAT INI (contoh: p0_b4, p1_t0, p1_t1, p2_t0, p2_t1).
 - Selalu gunakan Nama Sekolah, Nama Kepala Sekolah, dan Kode Unit pada KONTEKS SEKOLAH yang diberikan (mis. SMK IT Al-Hawari / SMKITA atau SMP IT Al-Hawari - Cibiuk / SMPITA). Jangan mengarang data siswa jika belum disebut pengguna (gunakan placeholder [Nama Siswa], dll.).
 - PENCOCOKAN PINTAR DATA GURU: Selalu periksa DAFTAR RESMI GURU & PENDIDIK SEKOLAH pada pesan pengguna. Walau pengguna hanya menyebut nama panggilan, satu potongan nama, tanpa gelar, atau typo ringan (mis. "pak cecep", "pa arkan", "bu yola", "taupik", "taofik", "nadip", "bu desy", "bu ajeng"), identifikasi guru yang tepat, sebutkan hasil pengecekan nama resminya di "reply"/"checklist", dan tuliskan NAMA LENGKAP + GELAR RESMI di dalam isi surat / tabel / identitas!
 - Jika dokumen terbuka masih kosong tetapi pengguna menyuruh membuat surat, gunakan intent "create_letter" dan isi "letterDraft".
@@ -370,13 +379,103 @@ export function isExplicitDraftNowCommand(message = '') {
 export function isDirectExecutionCommand(message = '') {
   const txt = String(message || '').trim().toLowerCase();
   if (!txt) return false;
-  const actionRe = /\b(buat(?:kan)?|bikin(?:kan)?|susun(?:kan)?|tulis(?:kan)?|cetak|rancang|ubah|ganti|revisi|perbaiki|rapikan|rapihkan|koreksi|sunting|edit|tambah(?:kan)?|sisipkan|hapus|hilangkan|atur|sesuaikan|jadikan|terapkan|perbesar|perkecil|spasi|margin|numbering|penomoran|kertas|f4|a4|lanskap|landscape|potret|portrait|kop)\b/i;
+  const actionRe = /\b(buat(?:kan)?|bikin(?:kan)?|susun(?:kan)?|tulis(?:kan)?|cetak|rancang|ubah|ganti|revisi|perbaiki|rapikan|rapihkan|koreksi|sunting|edit|tambah(?:kan)?|sisipkan|hapus|hilangkan|atur|sesuaikan|samakan|cocokkan|sinkronkan|selaraskan|seragamkan|perbarui|update|lengkapi|isi|jadikan|terapkan|perbesar|perkecil|spasi|margin|numbering|penomoran|kertas|f4|a4|lanskap|landscape|potret|portrait|kop)\b/i;
   if (!actionRe.test(txt)) return false;
   const pureQuestionRe = /^(apa|apakah|bagaimana|gimana|kenapa|mengapa|kapan|dimana|siapa|bolehkah|bisakah|tolong jelaskan|jelaskan)\b/i;
-  if (pureQuestionRe.test(txt) && !/\b(buat(?:kan)?|bikin|tulis|ubah|ganti|perbaiki|rapikan|rapihkan|atur|tambah(?:kan)?|hapus|revisi)\b/i.test(txt)) {
+  if (pureQuestionRe.test(txt) && !/\b(buat(?:kan)?|bikin|tulis|ubah|ganti|perbaiki|rapikan|rapihkan|atur|sesuaikan|samakan|perbarui|update|tambah(?:kan)?|hapus|revisi)\b/i.test(txt)) {
     return false;
   }
   return true;
+}
+
+/**
+ * Menyusun peta ringkas halaman & daftar blockId untuk dokumen multi-halaman
+ * agar AI mengaudit seluruh halaman (khususnya Surat Tugas + SPPD 3-4 halaman) tanpa melewatkan halaman 2..N.
+ */
+export function summarizeMultiPageSnapshotForPrompt(snapshot = null) {
+  const pages = Array.isArray(snapshot?.pages) ? snapshot.pages : [];
+  if (pages.length <= 1) return '';
+  const hasSppdTable = pages.some((p) =>
+    (p.blocks || []).some((b) =>
+      b.borderStyle === 'sppd'
+      || /surat perintah perjalanan dinas|kantor yang dikunjungi|tempat kedudukan/i.test(JSON.stringify(b))
+    )
+  );
+  const pageLines = pages.map((p, idx) => {
+    const blocks = Array.isArray(p.blocks) ? p.blocks : [];
+    const ids = blocks.map((b) => {
+      if (b.type === 'table') return `${b.blockId} [tabel ${b.borderStyle || 'grid'}, ${b.rowCount || (b.rows || []).length} brs]`;
+      return `${b.blockId} (${b.type})`;
+    });
+    return `- Halaman ${p.pageNumber || (idx + 1)}: ${ids.length > 0 ? ids.join(', ') : '(kosong)'}`;
+  });
+  return [
+    `PERINGATAN DOKUMEN MULTI-HALAMAN (${pages.length} HALAMAN${hasSppdTable ? ' — PAKET SURAT TUGAS + SPPD' : ''}):`,
+    ...pageLines,
+    'WAJIB periksa dan perbarui SEMUA halaman di atas secara menyeluruh! Gunakan "replaceAll" untuk mengganti alamat/lokasi/nama kegiatan/instansi yang muncul berulang di seluruh halaman, serta sertakan patch "setTableCell" / "setParagraph" / "setSignature" untuk setiap sel SPPD & Keterangan di halaman 2 s.d. akhir yang terdampak. DILARANG hanya mengedit 1 blok di Halaman 1 saja!'
+  ].join('\n');
+}
+
+/**
+ * Memvalidasi apakah respons edit AI pada dokumen multi-halaman sudah cukup menyeluruh
+ * (tidak berhenti secara malas pada 1 paragraf Halaman 1 saat user meminta update seluruh halaman / SPPD).
+ */
+export function validateMultiPageEditCompleteness(data = {}, {
+  userMessage = '',
+  activeDocumentSnapshot = null,
+  hasAttachments = false
+} = {}) {
+  const pages = Array.isArray(activeDocumentSnapshot?.pages) ? activeDocumentSnapshot.pages : [];
+  if (pages.length < 2) return { valid: true, errors: [] };
+
+  const intent = String(data?.intent || '').trim().toLowerCase();
+  const patches = Array.isArray(data?.editPlan?.patches)
+    ? data.editPlan.patches
+    : (Array.isArray(data?.patches) ? data.patches : []);
+  if (intent !== 'edit_letter' && patches.length === 0) {
+    return { valid: true, errors: [] };
+  }
+  if (patches.length === 0) {
+    return { valid: true, errors: [] };
+  }
+
+  const msg = String(userMessage || '').toLowerCase();
+  const isComprehensiveCue = /\b(seluruh\s+halaman|semua\s+halaman|tiap\s+halaman|setiap\s+halaman|semuanya|keseluruhan|sppd|surat\s+tugas|sesuaikan|samakan|sinkronkan|selaraskan|alamat|lokasi|tempat\s+tujuan|kantor\s+yang\s+dikunjungi)\b/i.test(msg)
+    || (hasAttachments && /\b(sesuaikan|samakan|ubah|ganti|update|perbarui|revisi|ikut|berdasarkan|lampiran|surat\s+ini)\b/i.test(msg));
+
+  if (!isComprehensiveCue) {
+    return { valid: true, errors: [] };
+  }
+
+  const hasGlobalOp = patches.some((p) => {
+    const op = String(p?.op || '').trim().toLowerCase();
+    return op === 'replaceall' || op === 'findreplace' || op === 'replaceeverywhere' || op === 'globalreplace' || op === 'setpageformat';
+  });
+  if (hasGlobalOp) {
+    return { valid: true, errors: [] };
+  }
+
+  const touchedPages = new Set();
+  for (const p of patches) {
+    const m = String(p?.blockId || '').match(/^p(\d+)_/i);
+    if (m) touchedPages.add(Number(m[1]));
+  }
+
+  if (touchedPages.size >= 2) {
+    return { valid: true, errors: [] };
+  }
+
+  // Jika hanya menyentuh 1 halaman (khususnya hanya Halaman 1) dengan ≤ 2 patch pada permintaan lintas-halaman/SPPD
+  if (patches.length <= 2 && (touchedPages.size === 0 || (touchedPages.size === 1 && touchedPages.has(0)))) {
+    return {
+      valid: false,
+      errors: [
+        `Dokumen terbuka terdiri dari ${pages.length} halaman (termasuk tabel di halaman 2 s.d. ${pages.length}), tetapi editPlan.patches Anda hanya mengubah ${patches.length} bagian di Halaman 1 saja! WAJIB audit seluruh halaman 1..${pages.length}, tambahkan op "replaceAll" untuk mengganti alamat/lokasi/kegiatan/instansi di semua halaman sekaligus, dan sertakan patch "setTableCell"/"setParagraph" pada halaman 2 s.d. ${pages.length} (termasuk SPPD Poin 4, 5, 6 & Tabel Keterangan I/II).`
+      ]
+    };
+  }
+
+  return { valid: true, errors: [] };
 }
 
 export function buildChatCopilotUserPrompt({
@@ -411,8 +510,9 @@ export function buildChatCopilotUserPrompt({
   });
 
   const hasOpenDoc = Boolean(activeDocumentSnapshot && targetWorkspace !== 'none');
+  const multiPageGuide = hasOpenDoc ? summarizeMultiPageSnapshotForPrompt(activeDocumentSnapshot) : '';
   const openDocSection = hasOpenDoc
-    ? `DOKUMEN TERBUKA SAAT INI (Editor: ${targetWorkspace === 'canvas' ? 'Lembar Kerja Standar' : 'Word Pro Multi-Halaman'}):\n${JSON.stringify(activeDocumentSnapshot, null, 2)}`
+    ? `${multiPageGuide ? `${multiPageGuide}\n\n` : ''}DOKUMEN TERBUKA SAAT INI (Editor: ${targetWorkspace === 'canvas' ? 'Lembar Kerja Standar' : 'Word Pro Multi-Halaman'}):\n${JSON.stringify(activeDocumentSnapshot, null, 2)}`
     : 'DOKUMEN TERBUKA SAAT INI: Kosong / Belum ada draf aktif.';
 
   const modeDirective = allowLayoutRestructure

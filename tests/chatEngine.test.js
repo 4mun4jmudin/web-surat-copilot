@@ -16,7 +16,9 @@ import {
   filterChatSessions,
   buildConversationHistoryForAi,
   buildChatCopilotUserPrompt,
-  normalizeAiChatResponse
+  normalizeAiChatResponse,
+  summarizeMultiPageSnapshotForPrompt,
+  validateMultiPageEditCompleteness
 } from '../js/ai/chatEngine.js';
 import { store } from '../js/state.js';
 
@@ -218,4 +220,65 @@ test('chatEngine: mode konsultasi, rencana kerangka (letterOutline), & tombol ce
   }, { userMessage: 'Silakan langsung buatkan draf lengkap sekarang', executionMode: 'consult' });
   assert.equal(explicitDraft.intent, 'create_letter');
   assert.ok(explicitDraft.letterDraft);
+});
+
+test('chatEngine: panduan multi-halaman & validator kelengkapan edit Surat Tugas + SPPD menolak edit malas 1 blok Hal. 1', () => {
+  const multiPageSnap = {
+    surgicalMode: 'doc_model',
+    totalPages: 3,
+    letterTitle: 'SURAT TUGAS',
+    pages: [
+      { pageNumber: 1, blocks: [{ blockId: 'p0_b0', type: 'paragraph', text: 'Untuk kegiatan...' }, { blockId: 'p0_t0', type: 'table', borderStyle: 'grid', rowCount: 2 }] },
+      { pageNumber: 2, blocks: [{ blockId: 'p1_t0', type: 'table', borderStyle: 'sppd', rowCount: 8 }, { blockId: 'p1_t1', type: 'table', borderStyle: 'none', rowCount: 1 }] },
+      { pageNumber: 3, blocks: [{ blockId: 'p2_t0', type: 'table', borderStyle: 'grid', rowCount: 3 }, { blockId: 'p2_t1', type: 'table', borderStyle: 'grid', rowCount: 3 }] }
+    ]
+  };
+
+  assert.equal(isDirectExecutionCommand('surat tugas dan SPPD sesuaikan lagi sesuai judul nama tempat sesuai surat ini'), true);
+  assert.equal(isDirectExecutionCommand('samakan alamat lokasi di seluruh halaman'), true);
+
+  const guide = summarizeMultiPageSnapshotForPrompt(multiPageSnap);
+  assert.ok(guide.includes('3 HALAMAN'));
+  assert.ok(guide.includes('p1_t0'));
+  assert.ok(guide.includes('replaceAll'));
+
+  const prompt = buildChatCopilotUserPrompt({
+    userMessage: 'ubah alamat lokasi seluruh halaman',
+    activeDocumentSnapshot: multiPageSnap,
+    executionMode: 'direct_apply'
+  });
+  assert.ok(prompt.includes('PERINGATAN DOKUMEN MULTI-HALAMAN'));
+
+  // Edit malas yang hanya menyentuh 1 paragraf di Halaman 1 harus ditolak agar AI retry menyeluruh
+  const lazyRes = validateMultiPageEditCompleteness({
+    intent: 'edit_letter',
+    editPlan: {
+      editScope: 'surgical',
+      patches: [{ op: 'setParagraph', blockId: 'p0_b0', text: 'Baru' }]
+    }
+  }, { userMessage: 'ubah alamat lokasi seluruh halaman', activeDocumentSnapshot: multiPageSnap });
+  assert.equal(lazyRes.valid, false);
+
+  // Edit yang memakai replaceAll atau menyentuh multi-halaman harus lolos validasi
+  const goodGlobalRes = validateMultiPageEditCompleteness({
+    intent: 'edit_letter',
+    editPlan: {
+      editScope: 'surgical',
+      patches: [{ op: 'replaceAll', find: 'Alamat Lama', replace: 'Alamat Baru' }]
+    }
+  }, { userMessage: 'ubah alamat lokasi seluruh halaman', activeDocumentSnapshot: multiPageSnap });
+  assert.equal(goodGlobalRes.valid, true);
+
+  const goodMultiPageRes = validateMultiPageEditCompleteness({
+    intent: 'edit_letter',
+    editPlan: {
+      editScope: 'surgical',
+      patches: [
+        { op: 'setParagraph', blockId: 'p0_b0', text: 'Baru' },
+        { op: 'setTableCell', blockId: 'p1_t0', row: 3, col: 1, text: 'Ke: Lokasi Baru' },
+        { op: 'setTableCell', blockId: 'p2_t1', row: 2, col: 0, text: 'Lokasi Baru' }
+      ]
+    }
+  }, { userMessage: 'surat tugas dan SPPD sesuaikan lagi sesuai judul nama tempat sesuai surat ini', activeDocumentSnapshot: multiPageSnap, hasAttachments: true });
+  assert.equal(goodMultiPageRes.valid, true);
 });

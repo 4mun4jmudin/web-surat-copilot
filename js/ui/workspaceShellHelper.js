@@ -423,6 +423,173 @@ export function dispatchHeaderDocMeta({
 }
 
 /**
+ * Portal + Fixed-Position Ribbon Popover Manager
+ * Mengatasi clipping dari overflow-x: auto pada .ws-ribbon-body dan z-index stacking context
+ * sehingga menu Margin, Inden/Spasi Paragraf, maupun menu sisip selalu tampil di depan kanvas.
+ */
+let activeFixedPopoverState = null;
+
+function positionFixedRibbonPopover(anchorBtn, menuEl, options = {}) {
+  if (!anchorBtn || !menuEl || !anchorBtn.isConnected || !menuEl.isConnected) return;
+  const gap = Number(options.gap ?? 6);
+  const pad = Number(options.viewportPadding ?? 10);
+  const anchorRect = anchorBtn.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+
+  menuEl.style.position = 'fixed';
+  menuEl.style.zIndex = '9600';
+  menuEl.style.right = 'auto';
+  menuEl.style.bottom = 'auto';
+  menuEl.style.maxWidth = `${Math.max(220, vw - pad * 2)}px`;
+  menuEl.style.maxHeight = `${Math.max(180, vh - pad * 2)}px`;
+
+  // Ukur dimensi alami popover setelah terlihat
+  const menuRect = menuEl.getBoundingClientRect();
+  const menuW = menuRect.width || 260;
+  const menuH = menuRect.height || 240;
+
+  let left = options.align === 'right'
+    ? (anchorRect.right - menuW)
+    : anchorRect.left;
+  left = Math.max(pad, Math.min(vw - menuW - pad, left));
+
+  const spaceBelow = vh - anchorRect.bottom - gap - pad;
+  const spaceAbove = anchorRect.top - gap - pad;
+  let top = anchorRect.bottom + gap;
+  let maxH = Math.max(160, spaceBelow);
+
+  if (spaceBelow < menuH && spaceAbove > spaceBelow) {
+    top = Math.max(pad, anchorRect.top - Math.min(menuH, spaceAbove) - gap);
+    maxH = Math.max(160, spaceAbove);
+  }
+
+  menuEl.style.left = `${Math.round(left)}px`;
+  menuEl.style.top = `${Math.round(top)}px`;
+  menuEl.style.maxHeight = `${Math.round(maxH)}px`;
+}
+
+export function closeFixedRibbonPopover(menuEl = null) {
+  const st = activeFixedPopoverState;
+  if (!st) return;
+  if (menuEl && st.menuEl !== menuEl) {
+    menuEl.classList.add('hidden');
+    menuEl.classList.remove('ws-fixed-popover');
+    return;
+  }
+
+  activeFixedPopoverState = null;
+  document.removeEventListener('click', st.onDocClick, true);
+  document.removeEventListener('keydown', st.onKeyDown, true);
+  window.removeEventListener('resize', st.onViewportChange);
+  window.removeEventListener('scroll', st.onViewportChange, true);
+
+  st.menuEl.classList.add('hidden');
+  st.menuEl.classList.remove('ws-fixed-popover');
+  st.menuEl.style.position = '';
+  st.menuEl.style.top = '';
+  st.menuEl.style.left = '';
+  st.menuEl.style.right = '';
+  st.menuEl.style.bottom = '';
+  st.menuEl.style.zIndex = '';
+  st.menuEl.style.maxWidth = '';
+  st.menuEl.style.maxHeight = '';
+
+  if (st.anchorBtn?.isConnected) {
+    st.anchorBtn.setAttribute('aria-expanded', 'false');
+    st.anchorBtn.classList.remove('is-popover-open');
+  }
+
+  // Kembalikan ke induk asli bila induk masih terpasang di DOM; jika tidak, hapus agar tidak yatim
+  if (st.origParent && st.origParent.isConnected) {
+    if (st.origNextSibling && st.origNextSibling.parentNode === st.origParent) {
+      st.origParent.insertBefore(st.menuEl, st.origNextSibling);
+    } else {
+      st.origParent.appendChild(st.menuEl);
+    }
+  } else if (st.menuEl.parentNode === document.body) {
+    st.menuEl.remove();
+  }
+}
+
+export function closeAllFixedRibbonPopovers() {
+  closeFixedRibbonPopover();
+}
+
+export function toggleFixedRibbonPopover(anchorBtn, menuEl, options = {}) {
+  if (!anchorBtn || !menuEl) return false;
+  const alreadyOpen = Boolean(
+    activeFixedPopoverState &&
+    activeFixedPopoverState.menuEl === menuEl &&
+    !menuEl.classList.contains('hidden')
+  );
+  closeFixedRibbonPopover();
+  if (alreadyOpen) return false;
+
+  const origParent = menuEl.parentNode;
+  const origNextSibling = menuEl.nextSibling;
+
+  if (typeof document !== 'undefined' && document.body && menuEl.parentNode !== document.body) {
+    document.body.appendChild(menuEl);
+  }
+
+  menuEl.classList.add('ws-fixed-popover');
+  menuEl.classList.remove('hidden');
+  anchorBtn.setAttribute('aria-expanded', 'true');
+  anchorBtn.classList.add('is-popover-open');
+
+  positionFixedRibbonPopover(anchorBtn, menuEl, options);
+
+  const onDocClick = (e) => {
+    if (!anchorBtn.isConnected) {
+      closeFixedRibbonPopover(menuEl);
+      return;
+    }
+    if (menuEl.contains(e.target) || anchorBtn.contains(e.target)) return;
+    closeFixedRibbonPopover(menuEl);
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      closeFixedRibbonPopover(menuEl);
+      try { anchorBtn.focus(); } catch {}
+    }
+  };
+
+  const onViewportChange = (e) => {
+    if (!anchorBtn.isConnected) {
+      closeFixedRibbonPopover(menuEl);
+      return;
+    }
+    if (e?.type === 'scroll' && e.target && menuEl.contains(e.target)) {
+      return;
+    }
+    positionFixedRibbonPopover(anchorBtn, menuEl, options);
+  };
+
+  activeFixedPopoverState = {
+    anchorBtn,
+    menuEl,
+    origParent,
+    origNextSibling,
+    onDocClick,
+    onKeyDown,
+    onViewportChange
+  };
+
+  setTimeout(() => {
+    if (activeFixedPopoverState?.menuEl === menuEl) {
+      document.addEventListener('click', onDocClick, true);
+      document.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('resize', onViewportChange);
+      window.addEventListener('scroll', onViewportChange, true);
+    }
+  }, 0);
+
+  return true;
+}
+
+/**
  * Toggle layar penuh browser dengan aman
  */
 export async function toggleAppFullscreen() {

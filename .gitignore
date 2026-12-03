@@ -3,6 +3,7 @@ node_modules/
 dist/
 API/
 akunlogin.txt
+akun.md
 apps-script/.clasp.json
 .env
 .env.*

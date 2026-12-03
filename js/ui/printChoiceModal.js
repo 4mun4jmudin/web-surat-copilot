@@ -33,6 +33,7 @@ import {
   recordOutgoingCloud
 } from '../sync/workspaceClient.js';
 import { setLastKnownSyncRev } from '../sync/liveSync.js';
+import { renderDocModelToVectorPdf } from '../utils/vectorPdfEngine.js';
 import { renderDocx } from '../docx/render.js';
 import {
   computePrintableDimsMm,
@@ -585,12 +586,33 @@ export function runSafeWindowPrint({
     el.scrollLeft = 0;
   });
 
+  // Lepaskan sementara lebar/skala inline dari wrapper zoom agar browser mencetak 1:1 (tanpa shrink-to-fit & border drop)
+  const zoomResetRecords = [];
+  document.querySelectorAll('.ws-paper-zoom-box, .smart-pages-stack, .word-sheet-wrapper').forEach(el => {
+    zoomResetRecords.push({
+      el,
+      width: el.style.width,
+      minHeight: el.style.minHeight,
+      transform: el.style.transform
+    });
+    el.style.width = '100%';
+    el.style.minHeight = '0';
+    el.style.transform = 'none';
+  });
+
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     window.removeEventListener('afterprint', cleanup);
     pageStyleEl.remove();
+    zoomResetRecords.forEach(({ el, width, minHeight, transform }) => {
+      if (el && document.body.contains(el)) {
+        el.style.width = width;
+        el.style.minHeight = minHeight;
+        el.style.transform = transform;
+      }
+    });
     savedScrolls.forEach(({ el, top, left }) => {
       if (el && document.body.contains(el)) {
         el.scrollTop = top;
@@ -637,11 +659,148 @@ export function buildPrintQrBoxHtml({
 }
 
 /**
+ * Mencetak berkas Blob PDF Vektor melalui hidden iframe (langsung memicu dialog cetak printer native
+ * dengan pratinjau PDF vektor tajam 1:1 tanpa bug CSS/scrollbar browser).
+ * Mengembalikan `true` jika berhasil dipicu; `false` agar pemanggil dapat fallback aman ke window.print().
+ */
+export function printVectorPdfBlob(pdfBlob, { onAfterPrint = null } = {}) {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !pdfBlob) {
+    return Promise.resolve(false);
+  }
+  const ua = navigator.userAgent || '';
+  const isMobileOrSafari = /Android|iPhone|iPad|iPod/i.test(ua) || (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR/i.test(ua));
+  if (isMobileOrSafari) {
+    return Promise.resolve(false);
+  }
+
+  return new Promise((resolve) => {
+    const blobUrl = URL.createObjectURL(pdfBlob);
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;';
+
+    let settled = false;
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      setTimeout(() => {
+        iframe.remove();
+        try { URL.revokeObjectURL(blobUrl); } catch {}
+      }, 1500);
+      if (typeof onAfterPrint === 'function') onAfterPrint();
+    };
+
+    const failTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        iframe.remove();
+        try { URL.revokeObjectURL(blobUrl); } catch {}
+        resolve(false);
+      }
+    }, 3500);
+
+    iframe.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(failTimer);
+      try {
+        const win = iframe.contentWindow;
+        if (!win || typeof win.print !== 'function') {
+          iframe.remove();
+          try { URL.revokeObjectURL(blobUrl); } catch {}
+          resolve(false);
+          return;
+        }
+        win.addEventListener('afterprint', cleanup, { once: true });
+        setTimeout(() => {
+          try {
+            win.focus();
+            win.print();
+            resolve(true);
+            setTimeout(cleanup, 60000);
+          } catch {
+            iframe.remove();
+            try { URL.revokeObjectURL(blobUrl); } catch {}
+            resolve(false);
+          }
+        }, 120);
+      } catch {
+        iframe.remove();
+        try { URL.revokeObjectURL(blobUrl); } catch {}
+        resolve(false);
+      }
+    };
+
+    iframe.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(failTimer);
+      iframe.remove();
+      try { URL.revokeObjectURL(blobUrl); } catch {}
+      resolve(false);
+    };
+
+    iframe.src = blobUrl;
+    document.body.appendChild(iframe);
+  });
+}
+
+/**
+ * Menyusun `DocumentModel` menjadi PDF Vektor Murni lalu langsung mengirimnya ke dialog cetak printer.
+ */
+export async function printDocModelAsVectorPdf({
+  docModel,
+  mode = 'manual',
+  qrDataUrl = '',
+  qrPlacement = null,
+  signerRole = 'kepala_sekolah',
+  signerName = '',
+  school = null,
+  paperSize,
+  orientation,
+  margins,
+  fontFamily,
+  fontSize,
+  lineHeight,
+  pageNumberPosition,
+  onAfterPrint = null
+} = {}) {
+  if (!docModel || !Array.isArray(docModel.blocks) || docModel.blocks.length === 0) {
+    return false;
+  }
+  try {
+    const res = await renderDocModelToVectorPdf(docModel, {
+      outputType: 'blob',
+      paperSize,
+      orientation,
+      margins,
+      fontFamily,
+      fontSize,
+      lineHeight,
+      pageNumberPosition,
+      qrDataUrl: mode === 'qr' ? qrDataUrl : '',
+      qrPlacement: mode === 'qr' ? qrPlacement : null,
+      signatureMode: mode,
+      signerRole,
+      signerName,
+      schoolProfile: school
+    });
+    return await printVectorPdfBlob(res.data, { onAfterPrint });
+  } catch (err) {
+    console.warn('[VectorPDF Print] Gagal merender PDF vektor, beralih ke cetak browser:', err);
+    return false;
+  }
+}
+
+/**
  * Temporarily inject floating QR code onto the live canvas paper sheet(s) right before window.print(),
  * without reflowing text/tables or causing blank overflow pages, and restore exact canvas state after printing.
+ * Mendukung mode `useVectorPdf: true` untuk mencetak melalui PDF Vektor Murni (presisi setara MS Word).
  */
 export function printWithTemporaryQrOverlay({
   mode = 'manual', // 'qr' | 'manual'
+  useVectorPdf = false,
   pageSheetEls = null,
   qrPlacement = null,
   docModel = null,
@@ -654,11 +813,69 @@ export function printWithTemporaryQrOverlay({
   paperSize,
   orientation,
   margins,
+  fontFamily,
+  fontSize,
+  lineHeight,
+  pageNumberPosition,
   onAfterPrint = null
 } = {}) {
+  const opts = typeof store?.getLetterOptions === 'function' ? store.getLetterOptions() : {};
+
+  if (useVectorPdf && docModel && Array.isArray(docModel.blocks) && docModel.blocks.length > 0) {
+    const pageCountHint = Array.isArray(pageSheetEls) && pageSheetEls.length > 0 ? pageSheetEls.length : 1;
+    let effectivePlacement = null;
+    if (mode === 'qr' && qrDataUrl) {
+      effectivePlacement = qrPlacement
+        ? normalizeQrPlacement(qrPlacement, pageCountHint)
+        : findPreferredSignatureQrPlacement(docModel, pageCountHint);
+    }
+    printDocModelAsVectorPdf({
+      docModel,
+      mode,
+      qrDataUrl,
+      qrPlacement: effectivePlacement,
+      signerRole,
+      signerName,
+      school,
+      paperSize: paperSize || opts?.paperSize || 'a4',
+      orientation: orientation || opts?.orientation || 'portrait',
+      margins: margins || opts?.margins,
+      fontFamily: fontFamily || opts?.fontFamily,
+      fontSize: fontSize || opts?.fontSize,
+      lineHeight: lineHeight || opts?.lineHeight,
+      pageNumberPosition: pageNumberPosition || opts?.pageNumberPosition,
+      onAfterPrint
+    }).then((ok) => {
+      if (!ok) {
+        // Fallback otomatis ke window.print() yang sudah aman (SVG vector strokes)
+        printWithTemporaryQrOverlay({
+          mode,
+          useVectorPdf: false,
+          pageSheetEls,
+          qrPlacement,
+          docModel,
+          standardHolderEl,
+          qrDataUrl,
+          signerRole,
+          principalName,
+          signerName,
+          school,
+          paperSize,
+          orientation,
+          margins,
+          fontFamily,
+          fontSize,
+          lineHeight,
+          pageNumberPosition,
+          onAfterPrint
+        });
+      }
+    });
+    return;
+  }
+
   const restoreCallbacks = [];
   const sheets = Array.isArray(pageSheetEls) ? pageSheetEls.filter(Boolean) : [];
-  const opts = typeof store?.getLetterOptions === 'function' ? store.getLetterOptions() : {};
   const dims = computePrintableDimsMm({
     paperSize: paperSize || opts?.paperSize || 'a4',
     orientation: orientation || opts?.orientation || 'portrait',

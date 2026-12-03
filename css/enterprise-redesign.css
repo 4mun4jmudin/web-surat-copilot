@@ -2017,6 +2017,135 @@ textarea:focus-visible {
   color: #DC2626 !important;
 }
 
+.smart-tbl-btn.is-active {
+  background: #E8F0FF !important;
+  border-color: #93C5FD !important;
+  color: #2563EB !important;
+  font-weight: 600 !important;
+}
+
+.ws-tbl-popover {
+  background: #FFFFFF;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #111827;
+}
+
+.ws-tbl-pop-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  margin-bottom: 5px;
+}
+
+.ws-tbl-side-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ws-tbl-swatch {
+  width: 22px;
+  height: 22px;
+  border: 1px solid #CBD5E1;
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ws-tbl-swatch:hover {
+  border-color: #2563EB;
+  transform: scale(1.06);
+}
+
+/* Custom Table Combo Builder Modal */
+.ws-tbuilder-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 680px) {
+  .ws-tbuilder-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ws-tgrid-matrix {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 3px;
+  padding: 6px;
+  background: #F8FAFC;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+}
+
+.ws-tgrid-cell {
+  aspect-ratio: 1 / 1;
+  min-width: 18px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  border-radius: 2px;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 80ms ease, border-color 80ms ease;
+}
+
+.ws-tgrid-cell.is-lit {
+  background: #DBEAFE;
+  border-color: #2563EB;
+}
+
+.ws-tcombo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ws-tcombo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 7px 10px;
+  border: 1px solid #DDE2E8;
+  border-radius: 6px;
+  background: #FFFFFF;
+  cursor: pointer;
+  transition: border-color 110ms ease, background-color 110ms ease;
+}
+
+.ws-tcombo-card strong {
+  font-size: 12px;
+  color: #111827;
+}
+
+.ws-tcombo-card span {
+  font-size: 11px;
+  color: #64748B;
+  line-height: 1.3;
+}
+
+.ws-tcombo-card:hover {
+  background: #F8FAFC;
+  border-color: #93C5FD;
+}
+
+.ws-tcombo-card.is-active {
+  background: #E8F0FF;
+  border-color: #2563EB;
+}
+
+.ws-tcombo-card.is-active strong {
+  color: #1D4ED8;
+}
+
 /* Right-click Context Menu (Tabel & Gambar) */
 .ws-context-menu {
   position: fixed;
@@ -3086,10 +3215,128 @@ textarea:focus-visible {
   }
 }
 
+/* Fixed-Position Ribbon Popovers (Margin, Inden/Spasi Paragraf, Sisip Cepat)
+   Dipindahkan ke document.body saat terbuka agar tidak pernah terpotong overflow ribbon
+   atau tertutup kanvas kertas */
+.ws-fixed-popover {
+  position: fixed !important;
+  z-index: 9600 !important;
+  background: #FFFFFF !important;
+  border: 1px solid #DDE2E8 !important;
+  border-radius: 6px !important;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+}
+
+.ws-fixed-popover.hidden {
+  display: none !important;
+}
+
+.ws-ribbon-body .is-popover-open,
+.ribbon-btn-compact.is-popover-open {
+  background: #E8F0FF !important;
+  border-color: #BFDBFE !important;
+  color: #2563EB !important;
+}
+
+.smart-margin-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.smart-margin-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: #475569;
+  font-weight: 500;
+}
+
+.smart-margin-custom-field input {
+  width: 100%;
+  height: 28px;
+  padding: 2px 7px;
+  border: 1px solid #DDE2E8;
+  border-radius: 5px;
+  font-size: 12px;
+  color: #111827;
+  background: #FFFFFF;
+  box-sizing: border-box;
+}
+
+.smart-margin-custom-field input:focus {
+  outline: none;
+  border-color: #2563EB;
+}
+
+.cp-nochanges-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #FEF3C7;
+  border: 1px solid #FDE68A;
+  color: #92400E;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cp-warning-note {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #92400E;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
 /* ============================================================================
-   9. PRINT SAFETY (JANGAN MENGUBAH OUTPUT CETAK DOKUMEN)
+   9. PRINT SAFETY (WAJIB MENANG ATAS FLEX/OVERFLOW SCREEN LAYOUT AGAR PAGE BREAK
+      & GARIS TABEL 100% UTUH SAAT CETAK / PRINT TO PDF)
    ============================================================================ */
 @media print {
+  * {
+    scrollbar-width: none !important;
+  }
+
+  *::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
+
+  html,
+  body {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    background-image: none !important;
+    color: #000000 !important;
+  }
+
+  header.app-header,
+  .app-header,
+  .no-print,
+  #mobile-bottom-nav,
+  #live-acc-tray,
+  #toast-container,
+  .smart-page-label,
+  .word-page-header-bar,
   .ws-ribbon-shell,
   .ws-nav-panel,
   .ws-nav-reopen-rail,
@@ -3097,32 +3344,304 @@ textarea:focus-visible {
   .ws-hruler-row,
   .ws-vruler-col,
   .ws-float-sel-bar,
+  .ws-fixed-popover,
   .ws-context-menu,
   .ws-inline-insert-wrap,
+  .smart-table-context-bar,
+  .word-table-context-bar,
+  .word-table-overlay-root,
   .copilot-drawer,
   .word-status-bar {
     display: none !important;
   }
 
+  #app,
+  #app.app-layout,
+  .app-layout,
+  #main-content-view,
+  .word-workspace,
+  .smart-word-workspace,
+  .word-main-stage,
+  .word-main-left,
+  .word-desk,
+  .smart-word-workspace .word-desk,
   .ws-paper-with-vruler,
   .ws-paper-zoom-box,
-  .ws-canvas-ruler-stage {
+  .ws-canvas-ruler-stage,
+  .smart-pages-stack,
+  .word-sheet-wrapper {
+    position: static !important;
+    inset: auto !important;
     display: block !important;
     width: 100% !important;
+    max-width: none !important;
+    min-width: 0 !important;
+    height: auto !important;
     min-height: 0 !important;
+    max-height: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    gap: 0 !important;
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+    transform: none !important;
+    background: #FFFFFF !important;
+    background-image: none !important;
+  }
+
+  .sheet-content-editable,
+  .sheet-dynamic-blocks,
+  .canvas-block-item,
+  .sheet-custom-table-wrapper,
+  .smart-editable-page {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
   }
 
   .ws-paper-zoom-box > .smart-pages-stack,
   .ws-paper-zoom-box > .word-sheet-wrapper {
+    display: block !important;
     width: 100% !important;
     transform: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .smart-page-wrapper,
+  .word-page-wrapper {
+    display: block !important;
+    position: relative !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+
+  .smart-page-wrapper + .smart-page-wrapper,
+  .word-page-wrapper + .word-page-wrapper {
+    page-break-before: always !important;
+    break-before: page !important;
   }
 
   .smart-paper-sheet,
   .word-paper-sheet {
+    display: block !important;
+    position: relative !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
     border: none !important;
     box-shadow: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    overflow-x: visible !important;
+    overflow-y: visible !important;
+    background: #FFFFFF !important;
+  }
+
+  /* ==========================================================================
+     GARIS TABEL VEKTOR PDF (TRUE PDF VECTOR STROKE `m l S`, SETARA MS WORD)
+     Chromium/Blink mengecilkan border CSS < 2px menjadi persegi panjang isi 1px
+     (`re f`) yang hilang/berkedip di Print Preview zoom kecil (40%–75%).
+     Dengan SVG `vector-effect="non-scaling-stroke"`, Chromium mengekspor garis
+     sebagai PDF Vector Stroke (`S`) sejati sehingga 100% garis tetap tajam dan
+     TIDAK PERNAH hilang/berkedip pada level zoom apa pun (25%–400%) maupun cetak!
+     ========================================================================== */
+  .smart-editable-page table.smart-word-table,
+  .word-custom-grid-table {
+    --print-svg-tl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cpath d='M0 100 V0 H100' fill='none' stroke='%23000000' stroke-width='2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --print-svg-br: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cpath d='M0 100 H100 V0' fill='none' stroke='%23000000' stroke-width='2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --print-svg-t: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cpath d='M0 0 H100' fill='none' stroke='%23000000' stroke-width='2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --print-svg-b: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cpath d='M0 100 H100' fill='none' stroke='%23000000' stroke-width='2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --print-svg-tb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cpath d='M0 0 H100 M0 100 H100' fill='none' stroke='%23000000' stroke-width='2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --print-svg-box: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Crect x='0' y='0' width='100' height='100' fill='none' stroke='%23000000' stroke-width='2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .smart-editable-page table.smart-word-table th,
+  .smart-editable-page table.smart-word-table td,
+  .word-custom-grid-table th,
+  .word-custom-grid-table td {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* 1. MODE VEKTOR STROKE (Default solid hitam tanpa override warna/gaya/tebal/per-sel) */
+  .smart-editable-page table.smart-word-table:not(.smart-table-none):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])),
+  .word-custom-grid-table:not(.grid-border-none):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) {
+    border-collapse: separate !important;
+    border-spacing: 0 !important;
+    border: none !important;
+    background-size: 100% 100% !important;
+    background-repeat: no-repeat !important;
+    background-position: 0 0 !important;
+  }
+
+  .smart-editable-page table.smart-word-table:not(.smart-table-none):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .smart-editable-page table.smart-word-table:not(.smart-table-none):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td,
+  .word-custom-grid-table:not(.grid-border-none):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .word-custom-grid-table:not(.grid-border-none):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td {
+    border: none !important;
+    background-size: 100% 100% !important;
+    background-repeat: no-repeat !important;
+    background-position: 0 0 !important;
+  }
+
+  /* Preset Grid Penuh (Surat Tugas, Keterangan I/II, tabel standar) */
+  .smart-editable-page table.smart-word-table:not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-box):not(.smart-table-horizontal):not(.smart-table-header-only):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])),
+  .word-custom-grid-table:not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-box):not(.grid-border-horizontal):not(.grid-border-header-only):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) {
+    background-image: var(--print-svg-tl) !important;
+  }
+
+  .smart-editable-page table.smart-word-table:not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-box):not(.smart-table-horizontal):not(.smart-table-header-only):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .smart-editable-page table.smart-word-table:not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-box):not(.smart-table-horizontal):not(.smart-table-header-only):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td,
+  .word-custom-grid-table:not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-box):not(.grid-border-horizontal):not(.grid-border-header-only):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .word-custom-grid-table:not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-box):not(.grid-border-horizontal):not(.grid-border-header-only):not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td {
+    background-image: var(--print-svg-br) !important;
+  }
+
+  /* Preset SPPD (Atas, bawah, garis dalam H & V, tanpa garis luar kiri/kanan) */
+  .smart-editable-page table.smart-word-table.smart-table-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])),
+  .word-custom-grid-table.grid-border-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) {
+    background-image: var(--print-svg-t) !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .smart-editable-page table.smart-word-table.smart-table-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td,
+  .word-custom-grid-table.grid-border-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .word-custom-grid-table.grid-border-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td {
+    background-image: var(--print-svg-br) !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr > th:last-child,
+  .smart-editable-page table.smart-word-table.smart-table-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr > td:last-child,
+  .word-custom-grid-table.grid-border-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr > th:last-child,
+  .word-custom-grid-table.grid-border-sppd:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr > td:last-child {
+    background-image: var(--print-svg-b) !important;
+  }
+
+  /* Preset Box (Bingkai luar saja) */
+  .smart-editable-page table.smart-word-table.smart-table-box:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])),
+  .word-custom-grid-table.grid-border-box:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) {
+    background-image: var(--print-svg-box) !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-box:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .smart-editable-page table.smart-word-table.smart-table-box:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td,
+  .word-custom-grid-table.grid-border-box:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .word-custom-grid-table.grid-border-box:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td {
+    background-image: none !important;
+  }
+
+  /* Preset Horizontal */
+  .smart-editable-page table.smart-word-table.smart-table-horizontal:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])),
+  .word-custom-grid-table.grid-border-horizontal:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) {
+    background-image: var(--print-svg-t) !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-horizontal:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .smart-editable-page table.smart-word-table.smart-table-horizontal:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td,
+  .word-custom-grid-table.grid-border-horizontal:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .word-custom-grid-table.grid-border-horizontal:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td {
+    background-image: var(--print-svg-b) !important;
+  }
+
+  /* Preset Header & Bawah */
+  .smart-editable-page table.smart-word-table.smart-table-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])),
+  .word-custom-grid-table.grid-border-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) {
+    background-image: var(--print-svg-tb) !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .smart-editable-page table.smart-word-table.smart-table-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td,
+  .word-custom-grid-table.grid-border-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) th,
+  .word-custom-grid-table.grid-border-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) td {
+    background-image: none !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) thead tr:last-child th,
+  .smart-editable-page table.smart-word-table.smart-table-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr[data-header="true"] th,
+  .smart-editable-page table.smart-word-table.smart-table-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr[data-header="true"] td,
+  .word-custom-grid-table.grid-border-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) thead tr:last-child th,
+  .word-custom-grid-table.grid-border-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr[data-header="true"] th,
+  .word-custom-grid-table.grid-border-header-only:not([data-border-color]):not([data-border-line]):not([data-border-width]):not(:has([data-cell-borders])) tr[data-header="true"] td {
+    background-image: var(--print-svg-b) !important;
+  }
+
+  /* 2. MODE KUSTOM (Tabel dengan warna/gaya/tebal garis kustom atau border per-sel)
+     Gunakan border-width >= 1.5pt (2 CSS px) agar tidak di-floor ke 1px oleh Blink */
+  .smart-editable-page table.smart-word-table[data-border-color],
+  .smart-editable-page table.smart-word-table[data-border-line],
+  .smart-editable-page table.smart-word-table[data-border-width],
+  .smart-editable-page table.smart-word-table:has([data-cell-borders]),
+  .word-custom-grid-table[data-border-color],
+  .word-custom-grid-table[data-border-line],
+  .word-custom-grid-table[data-border-width],
+  .word-custom-grid-table:has([data-cell-borders]) {
+    border-collapse: collapse !important;
+  }
+
+  .smart-editable-page table.smart-word-table[data-border-color]:not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-horizontal):not(.smart-table-header-only),
+  .smart-editable-page table.smart-word-table[data-border-line]:not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-horizontal):not(.smart-table-header-only),
+  .smart-editable-page table.smart-word-table[data-border-width]:not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-horizontal):not(.smart-table-header-only),
+  .smart-editable-page table.smart-word-table:has([data-cell-borders]):not(.smart-table-none):not(.smart-table-sppd):not(.smart-table-horizontal):not(.smart-table-header-only),
+  .word-custom-grid-table[data-border-color]:not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-horizontal):not(.grid-border-header-only),
+  .word-custom-grid-table[data-border-line]:not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-horizontal):not(.grid-border-header-only),
+  .word-custom-grid-table[data-border-width]:not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-horizontal):not(.grid-border-header-only),
+  .word-custom-grid-table:has([data-cell-borders]):not(.grid-border-none):not(.grid-border-sppd):not(.grid-border-horizontal):not(.grid-border-header-only) {
+    border-style: var(--tbl-bs, solid);
+    border-width: max(1.5pt, var(--tbl-bw, 1.5pt));
+    border-color: var(--tbl-bc, #000000);
+  }
+
+  .smart-editable-page table.smart-word-table[data-border-color]:not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) th:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table[data-border-color]:not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) td:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table[data-border-line]:not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) th:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table[data-border-line]:not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) td:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table[data-border-width]:not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) th:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table[data-border-width]:not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) td:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table:has([data-cell-borders]):not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) th:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table:has([data-cell-borders]):not(.smart-table-none):not(.smart-table-box):not(.smart-table-header-only) td:not([data-cell-borders]),
+  .word-custom-grid-table[data-border-color]:not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) th:not([data-cell-borders]),
+  .word-custom-grid-table[data-border-color]:not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) td:not([data-cell-borders]),
+  .word-custom-grid-table[data-border-line]:not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) th:not([data-cell-borders]),
+  .word-custom-grid-table[data-border-line]:not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) td:not([data-cell-borders]),
+  .word-custom-grid-table[data-border-width]:not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) th:not([data-cell-borders]),
+  .word-custom-grid-table[data-border-width]:not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) td:not([data-cell-borders]),
+  .word-custom-grid-table:has([data-cell-borders]):not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) th:not([data-cell-borders]),
+  .word-custom-grid-table:has([data-cell-borders]):not(.grid-border-none):not(.grid-border-box):not(.grid-border-header-only) td:not([data-cell-borders]) {
+    border-width: max(1.5pt, var(--tbl-bw, 1.5pt));
+  }
+
+  /* Preset Tanpa Garis (Layout Bebas) */
+  .smart-editable-page table.smart-word-table.smart-table-none,
+  .word-custom-grid-table.grid-border-none {
+    border: none !important;
+    background-image: none !important;
+  }
+
+  .smart-editable-page table.smart-word-table.smart-table-none th:not([data-cell-borders]),
+  .smart-editable-page table.smart-word-table.smart-table-none td:not([data-cell-borders]),
+  .word-custom-grid-table.grid-border-none th:not([data-cell-borders]),
+  .word-custom-grid-table.grid-border-none td:not([data-cell-borders]) {
+    border: none !important;
+    background-image: none !important;
+  }
+
+  .smart-cell-selected,
+  .word-cell-selected {
+    background-color: transparent !important;
+    outline: none !important;
   }
 }

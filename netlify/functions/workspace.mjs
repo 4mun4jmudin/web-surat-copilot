@@ -13,7 +13,10 @@ import {
   callGasBridge,
   canUserRevokeLetter,
   canUserUseSignerRole,
+  checkLoginRateLimit,
   claimNextOutgoingSequence,
+  clearLoginFailures,
+  computeVerificationSeal,
   defaultVerificationStoreFactory,
   defaultWorkspaceStoreFactory,
   deleteUnitBlob,
@@ -32,6 +35,7 @@ import {
   mergeCollectionById,
   mergeCollectionByNewest,
   normalizeUserUnitScope,
+  recordLoginFailure,
   resolveRequestUnit,
   resolveServerHmacSecret,
   sanitizePublicUser,
@@ -184,16 +188,35 @@ function buildPublicVerificationRecord(payload = {}, actorUser = null, delegated
 
 function stripVerificationSecrets(record) {
   if (!record || typeof record !== 'object') return null;
-  const { manageHash, ...rest } = record;
+  const { manageHash, signatureMac, ...rest } = record;
+  if (signatureMac) {
+    rest.cryptoVerified = true;
+    rest.integrityStatus = 'verified';
+  }
   return rest;
 }
 
-async function handleLogin(body, wsStore, env, fetchImpl = globalThis.fetch) {
+async function handleLogin(body, wsStore, env, fetchImpl = globalThis.fetch, req = null) {
   const rawIdentifier = String(body?.username || body?.identifier || '').trim();
   const usernameLower = rawIdentifier.toLowerCase();
   const password = String(body?.password || '');
   if (!usernameLower || !password) {
     return jsonResponse({ ok: false, error: 'Username dan password/PIN wajib diisi.' }, 400);
+  }
+
+  const clientIp = String(
+    req?.headers?.get?.('x-nf-client-connection-ip') ||
+    req?.headers?.get?.('x-forwarded-for')?.split(',')?.[0] ||
+    'local'
+  ).trim().slice(0, 64);
+  const rateKey = `${clientIp}:${usernameLower}`;
+  const rateCheck = checkLoginRateLimit(rateKey);
+  if (!rateCheck.allowed) {
+    const mins = Math.max(1, Math.ceil(rateCheck.retryAfterSec / 60));
+    return jsonResponse({
+      ok: false,
+      error: `Terlalu banyak percobaan login gagal untuk akun ini. Coba lagi dalam ${mins} menit.`
+    }, 429);
   }
 
   const users = await ensureInitialUsers(wsStore, env);
@@ -233,17 +256,20 @@ async function handleLogin(body, wsStore, env, fetchImpl = globalThis.fetch) {
     // 3. Proteksi Mutlak Akun Bawaan Sistem (admin / kepsek / tu / kepsek_smp / tu_smp) & Akun Lokal Murni:
     //    Tidak pernah di-override oleh SSO eksternal agar Super Admin memegang kendali penuh password.
     if (isProtectedBuiltInAccount(usernameLower) || (matchedLocal && matchedLocal.authSource !== 'simdik_sso')) {
+      recordLoginFailure(rateKey);
       return jsonResponse({ ok: false, error: 'Username atau password salah.' }, 401);
     }
 
     // 4. Fallback Login SSO SIMDIK (khusus Guru / Staf TU / Kepala Sekolah dari SIMDIK Core)
     const { internal: simdikInternal } = await getSimdikConfigSafe(wsStore, env);
     if (!simdikInternal.configured || !simdikInternal.ssoEnabled) {
+      recordLoginFailure(rateKey);
       return jsonResponse({ ok: false, error: 'Username atau password salah.' }, 401);
     }
 
     const ssoRes = await authenticateViaSimdikSso(wsStore, env, { identifier: rawIdentifier, password }, fetchImpl);
     if (!ssoRes.ok) {
+      recordLoginFailure(rateKey);
       const code = ssoRes.status === 403 ? 403 : 401;
       return jsonResponse({ ok: false, error: ssoRes.error || 'Username atau password salah.' }, code);
     }
@@ -319,6 +345,7 @@ async function handleLogin(body, wsStore, env, fetchImpl = globalThis.fetch) {
     await wsStore.setJSON(BLOB_KEYS.USERS, users);
   }
 
+  clearLoginFailures(rateKey);
   const secret = await resolveServerHmacSecret(wsStore, env);
   const token = signSessionToken(authenticatedUser, secret);
   const unitInfo = resolveRequestUnit(authenticatedUser, body?.unit || body?.unitId || '');
@@ -832,6 +859,12 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     }
     const pubRec = buildPublicVerificationRecord(payload, user, authorizeSah ? roleCheck.delegated : Boolean(entry.delegatedByKepsek));
     pubRec.unitId = letterUnitId;
+    try {
+      const hmacSecret = await resolveServerHmacSecret(wsStore, env);
+      const seal = computeVerificationSeal(pubRec, hmacSecret);
+      pubRec.docFingerprint = seal.docFingerprint;
+      if (seal.signatureMac) pubRec.signatureMac = seal.signatureMac;
+    } catch {}
     await verifyStore.setJSON(pubRec.verificationId, pubRec, { onlyIfNew: true });
     verificationRecord = stripVerificationSecrets(pubRec);
     cloudSynced = true;
@@ -1655,6 +1688,12 @@ async function handleApproveAcc(user, unitId, body, wsStore, verifyStore, env, f
   const qrDataUrl = body.qrDataUrl || generateQrPngDataUrl(payload.verificationUrl);
   const pubRec = buildPublicVerificationRecord(payload, user, false);
   pubRec.unitId = letterUnitId;
+  try {
+    const hmacSecret = await resolveServerHmacSecret(wsStore, env);
+    const seal = computeVerificationSeal(pubRec, hmacSecret);
+    pubRec.docFingerprint = seal.docFingerprint;
+    if (seal.signatureMac) pubRec.signatureMac = seal.signatureMac;
+  } catch {}
   await verifyStore.setJSON(pubRec.verificationId, pubRec);
 
   let updatedSnapshot = target.documentSnapshot ? JSON.parse(JSON.stringify(target.documentSnapshot)) : null;
@@ -2442,7 +2481,7 @@ export async function handleWorkspaceRequest(req, options = {}) {
   if (method === 'POST' && action === 'login') {
     let body = {};
     try { body = await req.json(); } catch { return jsonResponse({ ok: false, error: 'Payload JSON login tidak valid.' }, 400); }
-    return handleLogin(body, wsStore, env, fetchImpl);
+    return handleLogin(body, wsStore, env, fetchImpl, req);
   }
 
   const user = await authenticateRequest(req, wsStore, env);

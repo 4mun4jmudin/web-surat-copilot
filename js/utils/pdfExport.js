@@ -5,6 +5,11 @@
 
 import { ensureRasterImageDataUrl } from '../letters/imageMedia.js';
 import { downloadFile } from './download.js';
+import {
+  renderDocModelToVectorPdf,
+  renderBatchDocModelsToVectorPdf
+} from './vectorPdfEngine.js';
+import { runBatchVectorPdfInWorker } from '../workers/workerClient.js';
 
 const PDF_PAPER_PT = {
   a4: { w: 595.28, h: 841.89, mmW: 210, mmH: 297 },
@@ -153,17 +158,40 @@ html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; }
 }
 .smart-doc-title { font-size: 13pt; font-weight: 700; text-decoration: underline; text-align: center; }
 .smart-doc-nomor { text-align: center; margin: 0 0 8pt 0; font-size: 11.5pt; }
-table.smart-word-table, table.smart-identity-table, table.smart-meta-recipient-table {
+table.smart-word-table, table.word-custom-grid-table, table.smart-identity-table, table.smart-meta-recipient-table {
+  --tbl-bw: 1px; --tbl-bs: solid; --tbl-bc: #000000; --tbl-pad-v: 4px; --tbl-pad-h: 7px;
   width: 100%; border-collapse: collapse; margin: 4pt 0 8pt 0; font-family: inherit; font-size: inherit; color: #000000;
 }
-table.smart-word-table th, table.smart-word-table td { border: 1px solid #000000; padding: 4px 7px; vertical-align: top; }
-table.smart-word-table thead th, table.smart-word-table tr.is-header td { background: #f2f2f2; font-weight: 700; }
-table.smart-word-table.no-header-bg thead th, table.smart-word-table.no-header-bg tr.is-header td { background: transparent; }
-table.smart-word-table.smart-table-none th, table.smart-word-table.smart-table-none td,
-table.smart-identity-table td, table.smart-meta-recipient-table td { border: none; padding: 2px 4px; }
-table.smart-word-table.smart-table-sppd th, table.smart-word-table.smart-table-sppd td {
-  border-top: 1px solid #000000; border-bottom: 1px solid #000000; border-left: none; border-right: none;
+table.smart-word-table[data-table-align="center"], table.word-custom-grid-table[data-table-align="center"] { margin-left: auto; margin-right: auto; }
+table.smart-word-table[data-table-align="right"], table.word-custom-grid-table[data-table-align="right"] { margin-left: auto; margin-right: 0; }
+table.smart-word-table[data-table-align="left"], table.word-custom-grid-table[data-table-align="left"] { margin-left: 0; margin-right: auto; }
+table.smart-word-table[data-cell-padding="compact"], table.word-custom-grid-table[data-cell-padding="compact"] { --tbl-pad-v: 3px; --tbl-pad-h: 5px; }
+table.smart-word-table[data-cell-padding="relaxed"], table.word-custom-grid-table[data-cell-padding="relaxed"] { --tbl-pad-v: 8px; --tbl-pad-h: 11px; }
+table.smart-word-table, table.word-custom-grid-table { border: var(--tbl-bw) var(--tbl-bs) var(--tbl-bc); }
+table.smart-word-table th, table.smart-word-table td, table.word-custom-grid-table th, table.word-custom-grid-table td {
+  border: var(--tbl-bw) var(--tbl-bs) var(--tbl-bc); padding: var(--tbl-pad-v) var(--tbl-pad-h); vertical-align: top;
 }
+table.smart-word-table thead th, table.smart-word-table tr.is-header td, table.word-custom-grid-table th { background: #f2f2f2; font-weight: 700; }
+table.smart-word-table.no-header-bg thead th, table.smart-word-table.no-header-bg tr.is-header td, table.word-custom-grid-table.grid-no-header-bg th { background: transparent; }
+table.smart-word-table.no-header-bold th, table.word-custom-grid-table.grid-no-header-bold th { font-weight: 400; }
+table.smart-word-table.smart-table-none, table.word-custom-grid-table.grid-border-none,
+table.smart-word-table.smart-table-none th, table.smart-word-table.smart-table-none td,
+table.word-custom-grid-table.grid-border-none th, table.word-custom-grid-table.grid-border-none td,
+table.smart-identity-table td, table.smart-meta-recipient-table td { border: none; padding: 2px 4px; }
+table.smart-word-table.smart-table-sppd, table.word-custom-grid-table.grid-border-sppd { border-left: none; border-right: none; }
+table.smart-word-table.smart-table-sppd tr > th:first-child, table.smart-word-table.smart-table-sppd tr > td:first-child,
+table.word-custom-grid-table.grid-border-sppd tr > th:first-child, table.word-custom-grid-table.grid-border-sppd tr > td:first-child { border-left: none; }
+table.smart-word-table.smart-table-sppd tr > th:last-child, table.smart-word-table.smart-table-sppd tr > td:last-child,
+table.word-custom-grid-table.grid-border-sppd tr > th:last-child, table.word-custom-grid-table.grid-border-sppd tr > td:last-child { border-right: none; }
+table.smart-word-table.smart-table-box th, table.smart-word-table.smart-table-box td,
+table.word-custom-grid-table.grid-border-box th, table.word-custom-grid-table.grid-border-box td { border: none; }
+table.smart-word-table.smart-table-horizontal, table.smart-word-table.smart-table-horizontal th, table.smart-word-table.smart-table-horizontal td,
+table.word-custom-grid-table.grid-border-horizontal, table.word-custom-grid-table.grid-border-horizontal th, table.word-custom-grid-table.grid-border-horizontal td { border-left: none; border-right: none; }
+table.smart-word-table.smart-table-header-only, table.word-custom-grid-table.grid-border-header-only { border-left: none; border-right: none; }
+table.smart-word-table.smart-table-header-only th, table.smart-word-table.smart-table-header-only td,
+table.word-custom-grid-table.grid-border-header-only th, table.word-custom-grid-table.grid-border-header-only td { border: none; }
+table.smart-word-table.smart-table-header-only thead tr:last-child th, table.smart-word-table.smart-table-header-only tr[data-header="true"] th,
+table.word-custom-grid-table.grid-border-header-only thead tr:last-child th, table.word-custom-grid-table.grid-border-header-only tr[data-header="true"] th { border-bottom: var(--tbl-bw) var(--tbl-bs) var(--tbl-bc); }
 table.smart-sig-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-family: inherit; font-size: inherit; color: #000000; }
 table.smart-sig-table td { border: none; padding: 2px 4px; vertical-align: top; }
 .smart-sig-left { text-align: center; }
@@ -470,5 +498,89 @@ export async function exportPaperSheetsToPdf({
 
   const pdfBlob = buildPdfFromJpegPages(renderedJpegPages, 'blob');
   downloadFile(pdfBlob, fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);
-  return { pageCount: renderedJpegPages.length, sizeBytes: pdfBlob.size };
+  return { pageCount: renderedJpegPages.length, sizeBytes: pdfBlob.size, vector: false };
+}
+
+/**
+ * Mengekspor satu `DocumentModel` menjadi berkas **PDF Vektor Murni** (teks dapat diseleksi,
+ * garis tabel vektor sejati `m l S`, ukuran ringan, presisi setara MS Word) dan langsung mengunduhnya.
+ */
+export async function exportDocModelToVectorPdf({
+  docModel,
+  fileName = 'dokumen.pdf',
+  paperSize,
+  orientation,
+  margins,
+  fontFamily,
+  fontSize,
+  lineHeight,
+  pageNumberPosition,
+  qrDataUrl = '',
+  qrPlacement = null,
+  signatureMode = 'manual',
+  signerRole,
+  signerName,
+  schoolProfile = null,
+  autoDownload = true
+} = {}) {
+  if (!docModel || !Array.isArray(docModel.blocks) || docModel.blocks.length === 0) {
+    throw new Error('Model dokumen kosong sehingga tidak dapat diekspor ke PDF vektor.');
+  }
+  const res = await renderDocModelToVectorPdf(docModel, {
+    outputType: 'blob',
+    paperSize,
+    orientation,
+    margins,
+    fontFamily,
+    fontSize,
+    lineHeight,
+    pageNumberPosition,
+    qrDataUrl,
+    qrPlacement,
+    signatureMode,
+    signerRole,
+    signerName,
+    schoolProfile
+  });
+  const cleanName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+  if (autoDownload && typeof document !== 'undefined') {
+    downloadFile(res.data, cleanName);
+  }
+  return {
+    pageCount: res.pageCount,
+    sizeBytes: res.sizeBytes,
+    blob: res.data,
+    bytes: res.bytes,
+    vector: true
+  };
+}
+
+/**
+ * Mengekspor banyak `DocumentModel` (Mail Merge massal) menjadi SATU berkas **PDF Vektor Murni**
+ * dengan deduplikasi gambar Kop & TTD sehingga ratusan halaman tetap super ringan & cepat.
+ */
+export async function exportBatchDocModelsToVectorPdf({
+  entries = [],
+  fileName = 'mail_merge.pdf',
+  onProgress = null,
+  signal = null,
+  useWorker = true,
+  autoDownload = true
+} = {}) {
+  const res = useWorker
+    ? await runBatchVectorPdfInWorker({ entries, onProgress, signal })
+    : await renderBatchDocModelsToVectorPdf(entries, { outputType: 'blob', onProgress });
+  const blobOut = res.blob || res.data || (typeof Blob !== 'undefined' ? new Blob([res.bytes], { type: 'application/pdf' }) : null);
+  const cleanName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+  if (autoDownload && typeof document !== 'undefined' && blobOut) {
+    downloadFile(blobOut, cleanName);
+  }
+  return {
+    pageCount: res.pageCount,
+    sizeBytes: res.sizeBytes,
+    blob: blobOut,
+    bytes: res.bytes,
+    vector: true,
+    usedWorker: Boolean(res.usedWorker)
+  };
 }

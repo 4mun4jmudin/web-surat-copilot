@@ -179,3 +179,95 @@ test('Surgical Patch pada DocumentModel (Lembar Kerja) menjaga tabel & pageBreak
   assert.equal(tables[1].borderStyle, 'sppd');
   assert.equal(tables[3].rows[2].minHeightCm, 4.5);
 });
+
+test('Multi-page buildSurgicalIndexFromDocModel & replaceAll memperbarui lokasi/kegiatan di SELURUH 3 halaman Surat Tugas + SPPD sambil mengunci QR & tabel', () => {
+  const docModel = buildSuratTugasSppdDocModel({
+    nomorSurat: '421.3/031/ST.SMKITA/XII/2026',
+    assignees: [{ nama: 'Dian Nurhamdani, S.Pd.', jabatan: 'Kepala Sekolah' }],
+    tujuanLokasi: 'PEMDA KABUPATEN GARUT',
+    tempatTiba: 'Pemda Kabupaten Garut',
+    maksudTugas: 'Sosialisasi Program SMK Go Global',
+    maksudSppd: 'Sosialisasi Program SMK Go Global di Pemda Kabupaten Garut',
+    tglBerangkat: '2 Desember 2026',
+    tglKembali: '2 Desember 2026',
+    tanggalSurat: 'Garut, 2 Desember 2026'
+  }, DEFAULT_SCHOOL_PROFILE, { paperSize: 'f4' });
+
+  const idx = buildSurgicalIndexFromDocModel(docModel);
+  assert.equal(idx.snapshot.totalPages, 3, 'DocumentModel Surat Tugas + SPPD harus terindeks jadi 3 halaman nyata');
+  assert.equal(idx.snapshot.pages.length, 3);
+  assert.ok(idx.snapshot.pages[1].blocks.some((b) => b.blockId === 'p1_t0' && b.borderStyle === 'sppd'), 'Tabel SPPD Hal. 2 terindeks sebagai p1_t0');
+  assert.ok(idx.snapshot.pages[2].blocks.some((b) => b.blockId === 'p2_t1'), 'Tabel Keterangan II Hal. 3 terindeks sebagai p2_t1');
+
+  // Uji replaceAll lintas seluruh halaman + setParagraph "Tiba di" + alias fallback blockId
+  const res = applySurgicalPatchesToDocModel(docModel, {
+    editScope: 'surgical',
+    patches: [
+      {
+        op: 'replaceAll',
+        replacements: [
+          { find: 'Pemda Kabupaten Garut', replace: 'Hotel Harmoni Garut Jl. Cipanas Baru No. 78' },
+          { find: 'Sosialisasi Program SMK Go Global', replace: 'Sosialisasi Program Jabar Sakola Tahun 2026' }
+        ]
+      }
+    ]
+  }, { allowLayoutRestructure: false });
+
+  assert.equal(res.mode, 'surgical');
+  assert.ok(res.appliedCount >= 5, `Harus memperbarui semua kemunculan lintas 3 halaman (aktual: ${res.appliedCount})`);
+
+  const serialized = JSON.stringify(res.docModel);
+  assert.ok(!/pemda kabupaten garut/i.test(serialized), 'Lokasi lama tidak boleh tersisa di halaman mana pun');
+  assert.ok(!/smk go global/i.test(serialized), 'Nama kegiatan lama tidak boleh tersisa di halaman mana pun');
+  assert.ok(serialized.includes('Hotel Harmoni Garut Jl. Cipanas Baru No. 78'));
+  assert.ok(serialized.includes('Sosialisasi Program Jabar Sakola Tahun 2026'));
+
+  // Pastikan underline pada "Tiba di <u>...</u>" dan slot QR pada footer SPPD tetap utuh
+  const tibaBlock = res.docModel.blocks.find((b) => b.type === 'paragraph' && /^Tiba di/i.test(b.text || ''));
+  assert.ok(tibaBlock, 'Blok Tiba di tetap ada');
+  assert.equal(tibaBlock.runs?.[1]?.underline, true, 'Garis bawah lokasi pada Tiba di tetap terjaga');
+  assert.equal(tibaBlock.runs?.[1]?.text, 'Hotel Harmoni Garut Jl. Cipanas Baru No. 78');
+
+  const tables = res.docModel.blocks.filter((b) => b.type === 'table');
+  const sppdFooter = tables[2];
+  const qrCell = sppdFooter.rows[0].cells ? sppdFooter.rows[0].cells[1] : sppdFooter.rows[0][1];
+  assert.ok(qrCell.paragraphs.some((p) => p.qrSlot === true), 'Slot QR di footer SPPD tidak boleh terhapus');
+
+  // Pastikan tabel Keterangan II (Halaman 3) Kantor yang dikunjungi ikut berubah
+  const ket2 = tables[4];
+  const ket2Row = ket2.rows[2].cells || ket2.rows[2];
+  assert.ok(JSON.stringify(ket2Row[0]).includes('Hotel Harmoni Garut Jl. Cipanas Baru No. 78'), 'Halaman 3 Keterangan II Kantor yang dikunjungi harus ikut diperbarui');
+});
+
+test('replaceAll pada Word Pro Smart Pages memperbarui seluruh 3 halaman Surat Tugas + SPPD & menjaga slot QR serta underline', () => {
+  const sppdModel = buildSuratTugasSppdDocModel({
+    nomorSurat: '421.3/031/ST.SMKITA/XII/2026',
+    assignees: [{ nama: 'Dian Nurhamdani, S.Pd.', jabatan: 'Kepala Sekolah' }],
+    tujuanLokasi: 'PEMDA KABUPATEN GARUT',
+    tempatTiba: 'Pemda Kabupaten Garut',
+    maksudTugas: 'Sosialisasi Program SMK Go Global',
+    maksudSppd: 'Sosialisasi Program SMK Go Global di Pemda Kabupaten Garut'
+  }, DEFAULT_SCHOOL_PROFILE, { paperSize: 'f4' });
+
+  const converted = docModelToSmartPages(sppdModel, DEFAULT_SCHOOL_PROFILE);
+  const res = applySurgicalPatchesToSmartPages(converted.pages, {
+    editScope: 'surgical',
+    patches: [
+      {
+        op: 'replaceAll',
+        replacements: [
+          { find: 'Pemda Kabupaten Garut', replace: 'Balai Diklat Provinsi Jawa Barat' },
+          { find: 'Sosialisasi Program SMK Go Global', replace: 'Sosialisasi Program Jabar Sakola 2026' }
+        ]
+      }
+    ]
+  }, { schoolProfile: DEFAULT_SCHOOL_PROFILE, allowLayoutRestructure: false });
+
+  assert.equal(res.mode, 'surgical');
+  assert.ok(res.appliedCount >= 5, `Smart Pages harus memperbarui semua halaman (aktual: ${res.appliedCount})`);
+  assert.ok(res.pages[0].html.includes('Tiba di <u>Balai Diklat Provinsi Jawa Barat</u>'), 'Halaman 1 Tiba di tetap bergaris bawah');
+  assert.ok(res.pages[1].html.includes('Balai Diklat Provinsi Jawa Barat'), 'Halaman 2 SPPD Poin 4 & 6 ikut berubah');
+  assert.ok(res.pages[1].html.includes('data-qr-slot="true"'), 'Slot QR Halaman 2 tetap utuh');
+  assert.ok(res.pages[2].html.includes('Balai Diklat Provinsi Jawa Barat'), 'Halaman 3 Keterangan II ikut berubah');
+  assert.ok(!/pemda kabupaten garut/i.test(res.pages.map(p => p.html).join('\n')), 'Tidak ada sisa alamat lama di seluruh halaman');
+});
