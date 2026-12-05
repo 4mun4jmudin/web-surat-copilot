@@ -24,10 +24,12 @@ export const BLOB_KEYS = Object.freeze({
   SCHOOL_PROFILE: 'data_school_profile',
   KOP_GALLERY: 'data_kop_gallery',
   LETTER_VAULT: 'data_letter_vault',
+  VAULT_DETAIL_PREFIX: 'vault_detail_',
   API_VAULT: 'data_api_vault',
   AGENDA_BOOK: 'data_agenda_book',
   OUTGOING_LIST: 'data_outgoing_list',
   OUTGOING_SNAPSHOT_PREFIX: 'out_snap_',
+  OUTGOING_PDF_PREFIX: 'out_pdf_',
   INCOMING_LIST: 'data_incoming_list',
   INCOMING_FILE_PREFIX: 'incoming_file_',
   DOC_DRAFTS: 'data_doc_drafts',
@@ -77,6 +79,91 @@ export function privateWorkspaceBlobKey(unitId = 'smk', userId = '') {
   return `priv_u_${unit}__${safeUid}__ws`;
 }
 
+export function stripRedundantSchoolMediaFromProfile(sp = null) {
+  if (!sp || typeof sp !== 'object') return sp;
+  const out = { ...sp };
+  if (typeof out.kopImage === 'string' && out.kopImage.length > 512) out.kopImage = '';
+  if (typeof out.logo === 'string' && out.logo.length > 512) out.logo = '';
+  if (typeof out.principalSignatureImage === 'string' && out.principalSignatureImage.length > 512) out.principalSignatureImage = '';
+  if (typeof out.adminFinanceSignatureImage === 'string' && out.adminFinanceSignatureImage.length > 512) out.adminFinanceSignatureImage = '';
+  if (typeof out.smpPrincipalSignatureImage === 'string' && out.smpPrincipalSignatureImage.length > 512) out.smpPrincipalSignatureImage = '';
+  if (out.smpProfile && typeof out.smpProfile === 'object') {
+    out.smpProfile = stripRedundantSchoolMediaFromProfile(out.smpProfile);
+  }
+  if (Array.isArray(out.kopGallery)) delete out.kopGallery;
+  return out;
+}
+
+export function stripRedundantSchoolMediaFromDoc(doc = null) {
+  if (!doc || typeof doc !== 'object') return doc;
+  const out = { ...doc };
+  if (out.letterData && typeof out.letterData === 'object') {
+    const ld = { ...out.letterData };
+    if (typeof ld.kopImage === 'string' && ld.kopImage.length > 512) ld.kopImage = '';
+    if (ld.schoolProfile && typeof ld.schoolProfile === 'object') {
+      ld.schoolProfile = stripRedundantSchoolMediaFromProfile(ld.schoolProfile);
+    }
+    out.letterData = ld;
+  }
+  if (Array.isArray(out.blocks)) {
+    out.blocks = out.blocks.map((blk) => {
+      if (!blk || typeof blk !== 'object') return blk;
+      if (blk.type === 'letterKop' && blk.school && typeof blk.school === 'object') {
+        return { ...blk, school: stripRedundantSchoolMediaFromProfile(blk.school) };
+      }
+      return blk;
+    });
+  }
+  return out;
+}
+
+export function compactPrivateWorkspacePayload(payload = {}) {
+  if (!payload || typeof payload !== 'object') return {};
+  const out = { ...payload };
+  if (out.document && typeof out.document === 'object') {
+    out.document = stripRedundantSchoolMediaFromDoc(out.document);
+  }
+  if (out.smartDocument && typeof out.smartDocument === 'object') {
+    const sd = { ...out.smartDocument };
+    if (sd.schoolProfile && typeof sd.schoolProfile === 'object') {
+      sd.schoolProfile = stripRedundantSchoolMediaFromProfile(sd.schoolProfile);
+    }
+    if (sd.pendingDocModel && typeof sd.pendingDocModel === 'object') {
+      sd.pendingDocModel = stripRedundantSchoolMediaFromDoc(sd.pendingDocModel);
+    }
+    if (sd.verification && typeof sd.verification === 'object') {
+      const v = { ...sd.verification };
+      if (typeof v.signerSignatureImage === 'string' && v.signerSignatureImage.length > 512) v.signerSignatureImage = '';
+      sd.verification = v;
+    }
+    out.smartDocument = sd;
+  }
+  if (Array.isArray(out.chatSessions)) {
+    out.chatSessions = out.chatSessions.slice(0, 40).map((s) => {
+      if (!s || typeof s !== 'object') return s;
+      const msgs = Array.isArray(s.messages) ? s.messages.slice(-30) : [];
+      return {
+        ...s,
+        messages: msgs.map((m) => {
+          if (!m || typeof m !== 'object') return m;
+          const cleanM = { ...m };
+          delete cleanM.appliedModel;
+          delete cleanM.rawDocModel;
+          delete cleanM.planSnapshot;
+          if (Array.isArray(cleanM.attachments)) {
+            cleanM.attachments = cleanM.attachments.map(({ base64Data, dataUrl, ...meta }) => meta);
+          }
+          if (typeof cleanM.text === 'string' && cleanM.text.length > 24000) {
+            cleanM.text = `${cleanM.text.slice(0, 24000)}…`;
+          }
+          return cleanM;
+        })
+      };
+    });
+  }
+  return out;
+}
+
 export async function getPrivateWorkspace(wsStore, unitId = 'smk', userId = '') {
   if (!userId) return null;
   const data = await wsStore.get(privateWorkspaceBlobKey(unitId, userId), { type: 'json' });
@@ -87,19 +174,20 @@ export async function savePrivateWorkspace(wsStore, unitId = 'smk', userId = '',
   if (!userId) return null;
   const key = privateWorkspaceBlobKey(unitId, userId);
   const existing = (await wsStore.get(key, { type: 'json' })) || {};
+  const compacted = compactPrivateWorkspacePayload(payload);
   const next = {
     ...existing,
     unitId: normalizeUnitId(unitId),
     ownerUserId: userId,
-    ...(payload.document !== undefined ? { document: payload.document } : {}),
-    ...(payload.smartDocument !== undefined ? { smartDocument: payload.smartDocument } : {}),
-    ...(payload.currentLetterForm !== undefined ? { currentLetterForm: payload.currentLetterForm } : {}),
-    ...(payload.letterOptions !== undefined ? { letterOptions: payload.letterOptions } : {}),
-    ...(payload.activeVaultId !== undefined ? { activeVaultId: payload.activeVaultId } : {}),
-    ...(payload.activeSmartVaultId !== undefined ? { activeSmartVaultId: payload.activeSmartVaultId } : {}),
-    ...(Array.isArray(payload.chatSessions) ? { chatSessions: payload.chatSessions.slice(0, 60) } : {}),
-    ...(payload.activeChatId !== undefined ? { activeChatId: String(payload.activeChatId || '') } : {}),
-    ...(payload.chatAutoApply !== undefined ? { chatAutoApply: Boolean(payload.chatAutoApply) } : {}),
+    ...(compacted.document !== undefined ? { document: compacted.document } : {}),
+    ...(compacted.smartDocument !== undefined ? { smartDocument: compacted.smartDocument } : {}),
+    ...(compacted.currentLetterForm !== undefined ? { currentLetterForm: compacted.currentLetterForm } : {}),
+    ...(compacted.letterOptions !== undefined ? { letterOptions: compacted.letterOptions } : {}),
+    ...(compacted.activeVaultId !== undefined ? { activeVaultId: compacted.activeVaultId } : {}),
+    ...(compacted.activeSmartVaultId !== undefined ? { activeSmartVaultId: compacted.activeSmartVaultId } : {}),
+    ...(Array.isArray(compacted.chatSessions) ? { chatSessions: compacted.chatSessions } : {}),
+    ...(compacted.activeChatId !== undefined ? { activeChatId: String(compacted.activeChatId || '') } : {}),
+    ...(compacted.chatAutoApply !== undefined ? { chatAutoApply: Boolean(compacted.chatAutoApply) } : {}),
     updatedAt: new Date().toISOString()
   };
   await wsStore.setJSON(key, next);

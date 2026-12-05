@@ -4,6 +4,7 @@ import { renderDocx, getProfile } from '../js/docx/render.js';
 import { readZipPackage } from '../js/utils/zip.js';
 import { samplePklDocument } from '../js/model/sample.js';
 import { parseSmartPageHtmlToBlocks, docModelToSmartPages } from '../js/ui/smartWordCanvas.js';
+import { normalizePageSetupOptions } from '../js/letters/wordFormat.js';
 
 test('Renderer DOCX: Profil PKL, Skripsi, Jurnal terdefinisi dengan ukuran A4', () => {
   const pkl = getProfile('pkl');
@@ -98,5 +99,48 @@ test('Word Pro HTML <-> DocModel <-> DOCX: menyematkan gambar, garis, kotak cata
   assert.match(docXml, /w:fill="FEF08A"/);
   assert.match(docXml, /<w:pBdr>\s*<w:bottom w:val="double"/);
   assert.match(docXml, /Lampiran Foto Kegiatan/);
+});
+
+test('Renderer DOCX & PageSetup: menyematkan Header Kustom, Footer Kustom & Watermark VML diagonal ke OOXML', async () => {
+  const norm = normalizePageSetupOptions({
+    headerFooter: {
+      headerText: 'DOKUMEN MUTU SEKOLAH',
+      headerAlign: 'right',
+      footerText: 'RAHASIA TATA USAHA',
+      footerAlign: 'left',
+      showOnFirstPage: true
+    },
+    watermark: {
+      enabled: true,
+      text: 'DRAFT',
+      color: '#64748B',
+      opacity: 0.2
+    }
+  });
+  assert.equal(norm.headerFooter.headerText, 'DOKUMEN MUTU SEKOLAH');
+  assert.equal(norm.watermark.enabled, true);
+  assert.equal(norm.watermark.text, 'DRAFT');
+
+  const docxBytes = await renderDocx({
+    profile: 'suratDinas',
+    meta: { title: 'Uji Header Footer Watermark DOCX' },
+    headerFooter: norm.headerFooter,
+    watermark: norm.watermark,
+    blocks: [
+      { type: 'paragraph', runs: [{ text: 'Isi surat uji header footer dan watermark.' }] }
+    ]
+  }, 'uint8array');
+
+  const zip = await readZipPackage(docxBytes);
+  const header1 = await zip.file('word/header1.xml').async('text');
+  const footer1 = await zip.file('word/footer1.xml').async('text');
+  const footer2 = await zip.file('word/footer2.xml').async('text');
+  const docXml = await zip.file('word/document.xml').async('text');
+  assert.match(header1, /DOKUMEN MUTU SEKOLAH/);
+  assert.match(header1, /PowerPlusWaterMarkObject1/);
+  assert.match(header1, /string="DRAFT"/);
+  assert.match(footer1, /RAHASIA TATA USAHA/);
+  assert.match(footer2, /RAHASIA TATA USAHA/);
+  assert.match(docXml, /w:headerReference/);
 });
 

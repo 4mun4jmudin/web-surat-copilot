@@ -820,12 +820,12 @@ function bindVaultEvents(container) {
     };
   });
 
-  // 5. Tombol Buat Surat Baru -> Switch ke tab canvas
+  // 5. Tombol Buat Surat Baru -> Switch ke Word Pro
   const btnCreate = container.querySelector('#btn-create-new-from-vault');
   if (btnCreate) {
     btnCreate.onclick = () => {
-      const canvasTab = document.querySelector('.nav-tab[data-tab="canvas"]');
-      if (canvasTab) canvasTab.click();
+      const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
+      if (smartTab) smartTab.click();
     };
   }
 
@@ -972,7 +972,7 @@ function promptOpenVaultChoiceModal(letter, container, onPicked) {
         </div>
 
         <div>
-          <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:7px;">1. Pilih Sekolah &amp; Pejabat Penanda Tangan:</div>
+          <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:7px;">Pilih Sekolah &amp; Pejabat Penanda Tangan:</div>
           <div class="vault-unit-modal-grid">
             ${units.map(u => {
               const isSelected = u.unitId === chosenUnit;
@@ -1001,35 +1001,10 @@ function promptOpenVaultChoiceModal(letter, container, onPicked) {
             <span>Ingat pilihan sekolah ini selama di halaman Gudang Surat</span>
           </label>
         </div>
-
-        <div style="border-top:1px dashed #cbd5e1; padding-top:12px;">
-          <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:7px;">2. Pilih Editor untuk Membuka Dokumen:</div>
-          <div class="vault-unit-modal-grid">
-            <button type="button" class="vault-unit-choice-card" data-pick-editor="canvas" style="border-color:${!hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
-                <span class="status-chip status-chip-green" style="font-size:10.5px;">Halaman Kerja</span>
-                ${!hasSmartOrigin ? '<span class="status-chip status-chip-blue" style="font-size:10px;">Disarankan</span>' : ''}
-              </div>
-              <strong style="font-size:13.5px;color:#0f172a;display:block;margin-bottom:3px;">Buka di Halaman Kerja →</strong>
-              <div style="font-size:11.8px;color:#475569;line-height:1.45;">
-                Editor blok standar (judul, isi, tabel, TTD) &amp; mendukung mode berkas impor <code>.docx</code>.
-              </div>
-            </button>
-            <button type="button" class="vault-unit-choice-card" data-pick-editor="smart" style="border-color:${hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
-                <span class="status-chip status-chip-blue" style="font-size:10.5px;">Word Pro</span>
-                ${hasSmartOrigin ? '<span class="status-chip status-chip-green" style="font-size:10px;">Disarankan</span>' : ''}
-              </div>
-              <strong style="font-size:13.5px;color:#0f172a;display:block;margin-bottom:3px;">Buka di Word Pro →</strong>
-              <div style="font-size:11.8px;color:#475569;line-height:1.45;">
-                Editor MS Word 1:1 bebas lintas halaman, ideal untuk SPPD, tabel merger &amp; tata letak kompleks.
-              </div>
-            </button>
-          </div>
-        </div>
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer" style="justify-content:flex-end;gap:8px;">
         <button type="button" class="btn btn-secondary" id="btn-cancel-vault-unit">Batal</button>
+        <button type="button" class="btn btn-primary" data-pick-editor="smart" style="font-weight:700;">Buka di Editor Word Pro &rarr;</button>
       </div>
     </div>
   `;
@@ -1093,19 +1068,13 @@ function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor =
 
   const success = store.loadLetterToCanvas(letter.id, {
     targetUnitId: unitId,
-    targetEditor: isSmartTarget ? 'smart' : 'canvas',
+    targetEditor: 'smart',
     fallbackDocModel
   });
   if (success) {
-    if (isSmartTarget) {
-      showToast(`✓ Dimuat ke Word Pro untuk ${unitInfo.unitLabel} (Kepsek: ${unitInfo.principalName})!`, 'success');
-      const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
-      if (smartTab) smartTab.click();
-    } else {
-      showToast(`✓ Dimuat ke Halaman Kerja untuk ${unitInfo.unitLabel} (Kepsek: ${unitInfo.principalName})!`, 'success');
-      const canvasTab = document.querySelector('.nav-tab[data-tab="canvas"]');
-      if (canvasTab) canvasTab.click();
-    }
+    showToast(`✓ Dimuat ke Word Pro untuk ${unitInfo.unitLabel} (Kepsek: ${unitInfo.principalName})!`, 'success');
+    const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
+    if (smartTab) smartTab.click();
   } else {
     showToast('Gagal memuat dokumen.', 'error');
   }
@@ -1113,10 +1082,13 @@ function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor =
 
   // 8. Buka di Halaman Kerja / Word Pro (Pilih Unit SMP/SMK & Editor tujuan)
   container.querySelectorAll('.btn-load-letter').forEach(btn => {
-    btn.onclick = () => {
+    btn.onclick = async () => {
       const id = btn.dataset.id;
-      const letter = store.getLetterVault().find(l => l.id === id);
-      if (!letter) return;
+      const base = store.getLetterVault().find(l => l.id === id);
+      if (!base) return;
+      const letter = (base.hasExternalDetail && !base.document && !base.smartPagesSnapshot?.pages?.length)
+        ? ((await store.hydrateVaultItemDetail(id)) || base)
+        : base;
       promptOpenVaultChoiceModal(letter, container, (pickedUnit, pickedEditor) => {
         openVaultLetterWithUnit(letter, container, pickedUnit, pickedEditor);
       });
@@ -1127,8 +1099,11 @@ function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor =
   container.querySelectorAll('.btn-vault-mail-merge').forEach(btn => {
     btn.onclick = async () => {
       const id = btn.dataset.id;
-      const letter = store.getLetterVault().find(l => l.id === id);
-      if (!letter) return;
+      const base = store.getLetterVault().find(l => l.id === id);
+      if (!base) return;
+      const letter = (base.hasExternalDetail && !base.document && !base.smartPagesSnapshot?.pages?.length)
+        ? ((await store.hydrateVaultItemDetail(id)) || base)
+        : base;
       try {
         const { importDocumentToMailMergeSession } = await import('./mailMergeView.js');
         importDocumentToMailMergeSession({ sourceType: 'vault', vaultLetter: letter });
@@ -1144,8 +1119,11 @@ function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor =
   container.querySelectorAll('.btn-download-vault-letter').forEach(btn => {
     btn.onclick = async () => {
       const id = btn.dataset.id;
-      const letter = store.getLetterVault().find(l => l.id === id);
-      if (!letter) return;
+      const base = store.getLetterVault().find(l => l.id === id);
+      if (!base) return;
+      const letter = (base.hasExternalDetail && !base.document && !base.smartPagesSnapshot?.pages?.length)
+        ? ((await store.hydrateVaultItemDetail(id)) || base)
+        : base;
 
       const unitToUse = (selectedVaultTargetMode === 'smp' || selectedVaultTargetMode === 'smk')
         ? selectedVaultTargetMode
@@ -1275,10 +1253,11 @@ function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor =
 
   // 9B. Riwayat Versi Dokumen Gudang (Version History)
   container.querySelectorAll('.btn-vault-history').forEach(btn => {
-    btn.onclick = () => {
+    btn.onclick = async () => {
       const id = btn.dataset.id;
-      const letter = store.getLetterVault().find(l => l.id === id);
-      if (!letter) return;
+      const base = store.getLetterVault().find(l => l.id === id);
+      if (!base) return;
+      const letter = (base.hasExternalDetail ? ((await store.hydrateVaultItemDetail(id)) || base) : base);
       const versions = Array.isArray(letter.versionHistory) ? letter.versionHistory : [];
 
       container.querySelector('#vault-version-modal')?.remove();
@@ -1351,10 +1330,11 @@ function openVaultLetterWithUnit(letter, container, targetUnitId, targetEditor =
 
   // 10. Duplikasi Surat (salinan baru tidak dikunci sebagai Master agar bebas diedit)
   container.querySelectorAll('.btn-duplicate-letter').forEach(btn => {
-    btn.onclick = () => {
+    btn.onclick = async () => {
       const id = btn.dataset.id;
-      const letter = store.getLetterVault().find(l => l.id === id);
-      if (!letter) return;
+      const base = store.getLetterVault().find(l => l.id === id);
+      if (!base) return;
+      const letter = (base.hasExternalDetail ? ((await store.hydrateVaultItemDetail(id)) || base) : base);
 
       const duplicated = {
         ...JSON.parse(JSON.stringify(letter)),
@@ -1437,19 +1417,19 @@ async function processUploadedDocx(file, container) {
       uploadedDocx: uploadedPayload
     });
 
-    // Otomatis muat berkas baru ini ke Lembar Kerja Word dan bersihkan state SPPD/dokumen sebelumnya
+    // Otomatis muat berkas baru ini ke Word Pro dan bersihkan state dokumen sebelumnya
     store.loadLetterToCanvas(newEntry.id, {
       targetUnitId: newEntry.unitId || store.getActiveUnitId(),
-      targetEditor: 'canvas'
+      targetEditor: 'smart'
     });
     const refreshedVault = store.getLetterVault();
     selectedIds = [newEntry.id];
     renderVaultView(container);
 
-    // Tanya pengguna apakah ingin langsung membukanya di Word
-    if (confirm(`Berkas "${file.name}" telah tersimpan di Gudang Surat.\n\nApakah Anda ingin langsung membukanya di Lembar Kerja Word untuk mengedit?`)) {
-      const canvasTab = document.querySelector('.nav-tab[data-tab="canvas"]');
-      if (canvasTab) canvasTab.click();
+    // Tanya pengguna apakah ingin langsung membukanya di Word Pro
+    if (confirm(`Berkas "${file.name}" telah tersimpan di Gudang Surat.\n\nApakah Anda ingin langsung membukanya di Editor Word Pro?`)) {
+      const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
+      if (smartTab) smartTab.click();
     }
   } catch (err) {
     showToast(`Gagal memproses berkas .docx: ${err.message}`, 'error');

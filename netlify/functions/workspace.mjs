@@ -43,6 +43,8 @@ import {
   setUnitBlob,
   sha256Hex,
   signSessionToken,
+  stripRedundantSchoolMediaFromDoc,
+  stripRedundantSchoolMediaFromProfile,
   verifyPasswordHash
 } from './_lib/workspaceStore.mjs';
 import {
@@ -370,6 +372,113 @@ async function handleLogin(body, wsStore, env, fetchImpl = globalThis.fetch, req
   }, 200);
 }
 
+const VAULT_EXTERNAL_DETAIL_THRESHOLD = 22_000;
+
+function compactVaultEntryForIndex(item, fallbackUnitId = 'smk') {
+  if (!item || typeof item !== 'object') return { summary: item, detail: null };
+  const cleanedDoc = item.document ? stripRedundantSchoolMediaFromDoc(item.document) : null;
+  const cleanedVersions = Array.isArray(item.versionHistory)
+    ? item.versionHistory.map((v) => (v && typeof v === 'object'
+        ? { ...v, ...(v.document ? { document: stripRedundantSchoolMediaFromDoc(v.document) } : {}) }
+        : v))
+    : [];
+  const cleanItem = {
+    ...item,
+    ...(cleanedDoc ? { document: cleanedDoc } : {}),
+    ...(cleanedVersions.length > 0 ? { versionHistory: cleanedVersions } : {})
+  };
+  const approxLen = JSON.stringify(cleanItem).length;
+  if (approxLen <= VAULT_EXTERNAL_DETAIL_THRESHOLD && !cleanItem.hasExternalDetail) {
+    return { summary: cleanItem, detail: null };
+  }
+  const hasRealContent = Boolean(cleanItem.document || cleanItem.smartPagesSnapshot?.pages?.length || cleanItem.uploadedDocx?.paragraphs?.length);
+  const summary = {
+    id: cleanItem.id,
+    name: cleanItem.name,
+    category: cleanItem.category,
+    letterType: cleanItem.letterType,
+    typeCode: cleanItem.typeCode,
+    title: cleanItem.title,
+    perihal: cleanItem.perihal,
+    targetPerson: cleanItem.targetPerson,
+    nomorSurat: cleanItem.nomorSurat,
+    tanggalSurat: cleanItem.tanggalSurat,
+    summary: cleanItem.summary,
+    searchText: cleanItem.searchText,
+    aiSummary: cleanItem.aiSummary,
+    tags: cleanItem.tags,
+    unitId: cleanItem.unitId || fallbackUnitId,
+    targetUnitId: cleanItem.targetUnitId,
+    editorKind: cleanItem.editorKind,
+    preferSmartCanvas: Boolean(cleanItem.preferSmartCanvas),
+    isMasterTemplate: Boolean(cleanItem.isMasterTemplate),
+    isLockedTemplate: Boolean(cleanItem.isLockedTemplate),
+    isAiReference: Boolean(cleanItem.isAiReference),
+    createdAt: cleanItem.createdAt,
+    updatedAt: cleanItem.updatedAt,
+    versionCount: cleanedVersions.length || Number(cleanItem.versionCount) || 1,
+    versionHistory: cleanedVersions.slice(-8).map((v) => ({
+      id: v?.id,
+      versionId: v?.versionId,
+      savedAt: v?.savedAt,
+      label: v?.label,
+      note: v?.note
+    })),
+    ...(cleanItem.uploadedDocx ? {
+      uploadedDocx: {
+        fileName: cleanItem.uploadedDocx.fileName,
+        parsedMeta: cleanItem.uploadedDocx.parsedMeta,
+        targetUnitId: cleanItem.uploadedDocx.targetUnitId
+      }
+    } : {}),
+    document: null,
+    smartPagesSnapshot: null,
+    hasExternalDetail: true
+  };
+  const detail = hasRealContent ? {
+    id: cleanItem.id,
+    unitId: cleanItem.unitId || fallbackUnitId,
+    document: cleanedDoc,
+    smartPagesSnapshot: cleanItem.smartPagesSnapshot || null,
+    versionHistory: cleanedVersions,
+    ...(cleanItem.uploadedDocx ? { uploadedDocx: cleanItem.uploadedDocx } : {})
+  } : null;
+  return { summary, detail };
+}
+
+function compactOutgoingEntryForList(item) {
+  if (!item || typeof item !== 'object') return item;
+  const out = { ...item };
+  if (out.documentSnapshot && typeof out.documentSnapshot === 'object') {
+    const cleanSnapDoc = stripRedundantSchoolMediaFromDoc(out.documentSnapshot);
+    if (Array.isArray(cleanSnapDoc.blocks) && out.qrDataUrl) {
+      cleanSnapDoc.blocks = cleanSnapDoc.blocks.map((blk) => {
+        if (blk?.type === 'letterSignature' && typeof blk.qrImage === 'string' && blk.qrImage.length > 512) {
+          return { ...blk, qrImage: '' };
+        }
+        return blk;
+      });
+    }
+    out.documentSnapshot = cleanSnapDoc;
+  }
+  if (out.uploadedDocx && typeof out.uploadedDocx === 'object' && typeof out.uploadedDocx.rawBytesBase64 === 'string' && out.uploadedDocx.rawBytesBase64.length > 1024) {
+    out.uploadedDocx = {
+      ...out.uploadedDocx,
+      rawBytesBase64: '',
+      hasExternalBytes: true
+    };
+  }
+  if (out.smartPagesSnapshot && typeof out.smartPagesSnapshot === 'object') {
+    const snapStrLen = JSON.stringify(out.smartPagesSnapshot).length;
+    if (out.hasExternalSnapshot || snapStrLen > 32_000) {
+      out.snapshotPageCount = out.snapshotPageCount || (Array.isArray(out.smartPagesSnapshot.pages) ? out.smartPagesSnapshot.pages.length : 1);
+      out.hasExternalSnapshot = true;
+      out.smartPagesSnapshot = null;
+    }
+  }
+  return out;
+}
+
 async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' } = {}) {
   const defaults = getUnitDefaultsSnapshot(unitId);
   const shouldMergeLegacySmp = unitId === 'smk' && (!explicitUnit || normalizeUserUnitScope(user.unitId, user.role) === 'all');
@@ -475,9 +584,18 @@ async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' }
       )
     : (Array.isArray(incomingList) ? incomingList : []);
 
-  const sortedOutgoing = sortOutgoingList(rawOutgoing);
+  const sortedOutgoing = sortOutgoingList(rawOutgoing).map(compactOutgoingEntryForList);
   const sortedIncoming = sortIncomingLetters(rawIncoming, 'newest');
   const pendingAccCount = sortedOutgoing.filter(i => i?.verificationStatus === 'pending_acc' || i?.accStatus === 'pending').length;
+  const compactVault = Array.isArray(mergedVault)
+    ? mergedVault.map(v => compactVaultEntryForIndex(v, v?.unitId || unitId).summary)
+    : null;
+  const compactKopGallery = Array.isArray(kopGallery)
+    ? kopGallery
+    : kopGallery;
+  const compactSchoolProfile = schoolProfile && typeof schoolProfile === 'object'
+    ? schoolProfile
+    : schoolProfile;
 
   return jsonResponse({
     ok: true,
@@ -493,9 +611,9 @@ async function handleBootstrap(user, unitId, wsStore, env, { explicitUnit = '' }
     privateWorkspace: privateWorkspace || null,
     workspace: {
       unitId,
-      schoolProfile,
-      kopGallery,
-      letterVault: mergedVault,
+      schoolProfile: compactSchoolProfile,
+      kopGallery: compactKopGallery,
+      letterVault: compactVault,
       apiVault: apiVault?.items ? apiVault : null,
       agendaBook: Array.isArray(agendaBook) ? agendaBook : null,
       outgoingLetters: sortedOutgoing,
@@ -548,10 +666,42 @@ async function handleSaveState(user, unitId, body, wsStore, env, fetchImpl) {
       .filter(v => v && typeof v === 'object')
       .map(({ pendingVaultSync, ...rest }) => rest);
     const existing = (await getUnitBlob(wsStore, unitId, BLOB_KEYS.LETTER_VAULT, { type: 'json' })) || [];
+    const existingById = new Map(existing.filter(v => v?.id).map(v => [v.id, v]));
     const deletedSet = new Set(Array.isArray(body.deletedIds) ? body.deletedIds : []);
-    savedVaultList = body.replaceLetterVault
+    const mergedVault = body.replaceLetterVault
       ? cleanIncoming.filter(v => !deletedSet.has(v.id))
       : mergeCollectionById(existing, cleanIncoming, body.deletedIds || []);
+
+    const compactedVault = [];
+    const detailWrites = [];
+    for (const entry of mergedVault) {
+      if (!entry || !entry.id) continue;
+      // Jika klien mengirim item ringkas (hasExternalDetail tanpa isi dokumen), pertahankan isi dari blob/existing
+      if (entry.hasExternalDetail && !entry.document && !entry.smartPagesSnapshot?.pages?.length && !entry.uploadedDocx?.paragraphs?.length) {
+        const prevFull = existingById.get(entry.id);
+        if (prevFull && (prevFull.document || prevFull.smartPagesSnapshot?.pages?.length)) {
+          const { summary, detail } = compactVaultEntryForIndex({ ...prevFull, ...entry, document: prevFull.document, smartPagesSnapshot: prevFull.smartPagesSnapshot, versionHistory: prevFull.versionHistory, uploadedDocx: prevFull.uploadedDocx }, entry.unitId || unitId);
+          compactedVault.push(summary);
+          if (detail) detailWrites.push(setUnitBlob(wsStore, unitId, `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${entry.id}`, detail));
+        } else {
+          compactedVault.push(entry);
+        }
+        continue;
+      }
+      const { summary, detail } = compactVaultEntryForIndex(entry, entry.unitId || unitId);
+      compactedVault.push(summary);
+      if (detail) {
+        detailWrites.push(setUnitBlob(wsStore, unitId, `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${entry.id}`, detail));
+      }
+    }
+    if (detailWrites.length > 0) {
+      await Promise.all(detailWrites);
+    }
+    for (const delId of deletedSet) {
+      try { await deleteUnitBlob(wsStore, unitId, `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${delId}`); } catch {}
+    }
+
+    savedVaultList = compactedVault;
     await setUnitBlob(wsStore, unitId, BLOB_KEYS.LETTER_VAULT, savedVaultList);
 
     if (unitId === 'smk' && normalizeUserUnitScope(user.unitId, user.role) === 'all') {
@@ -778,14 +928,52 @@ async function handleGetOutgoingDetail(user, unitId, url, wsStore) {
   if (!snap?.pages?.length && target.hasExternalSnapshot) {
     snap = await getUnitBlob(wsStore, targetUnitId, `${BLOB_KEYS.OUTGOING_SNAPSHOT_PREFIX}${target.id}`, { type: 'json' });
   }
+  let archivedPdfRec = null;
+  if (target.hasArchivedPdf) {
+    archivedPdfRec = await getUnitBlob(wsStore, targetUnitId, `${BLOB_KEYS.OUTGOING_PDF_PREFIX}${target.id}`, { type: 'json' });
+  }
   return jsonResponse({
     ok: true,
     unitId: targetUnitId,
     item: {
       ...target,
-      smartPagesSnapshot: snap || target.smartPagesSnapshot || null
+      smartPagesSnapshot: snap || target.smartPagesSnapshot || null,
+      ...(archivedPdfRec?.pdfBase64 ? {
+        archivedPdfBase64: archivedPdfRec.pdfBase64,
+        archivedPdfFileName: archivedPdfRec.fileName || target.archivedPdfFileName || '',
+        archivedPdfPageCount: Number(archivedPdfRec.pageCount || target.archivedPdfPageCount) || 1,
+        archivedPdfSizeBytes: Number(archivedPdfRec.sizeBytes || target.archivedPdfSizeBytes) || 0
+      } : {})
     }
   }, 200);
+}
+
+async function handleGetVaultDetail(user, unitId, url, wsStore) {
+  const itemId = String(url.searchParams.get('id') || '').trim();
+  if (!itemId) {
+    return jsonResponse({ ok: false, error: 'ID dokumen Gudang Surat tidak ditemukan.' }, 400);
+  }
+  const canUnifiedSmp = unitId === 'smk' && normalizeUserUnitScope(user?.unitId, user?.role) === 'all';
+  let detail = await getUnitBlob(wsStore, unitId, `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${itemId}`, { type: 'json' });
+  let resolvedUnit = unitId;
+  if (!detail && canUnifiedSmp) {
+    detail = await getUnitBlob(wsStore, 'smp', `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${itemId}`, { type: 'json' });
+    if (detail) resolvedUnit = 'smp';
+  }
+  if (detail && typeof detail === 'object') {
+    return jsonResponse({ ok: true, unitId: resolvedUnit, item: detail }, 200);
+  }
+  const primaryList = (await getUnitBlob(wsStore, unitId, BLOB_KEYS.LETTER_VAULT, { type: 'json' })) || [];
+  let match = primaryList.find(v => v?.id === itemId) || null;
+  if (!match && canUnifiedSmp) {
+    const smpList = (await getUnitBlob(wsStore, 'smp', BLOB_KEYS.LETTER_VAULT, { type: 'json' })) || [];
+    match = smpList.find(v => v?.id === itemId) || null;
+    if (match) resolvedUnit = 'smp';
+  }
+  if (!match) {
+    return jsonResponse({ ok: false, error: 'Dokumen Gudang Surat tidak ditemukan.' }, 404);
+  }
+  return jsonResponse({ ok: true, unitId: resolvedUnit, item: match }, 200);
 }
 
 async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, env, fetchImpl) {
@@ -824,6 +1012,12 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
   }
 
   const snapshot = entry.documentSnapshot ? JSON.parse(JSON.stringify(entry.documentSnapshot)) : null;
+  const resolvedQrPlacement = (entry.qrPlacement && typeof entry.qrPlacement === 'object')
+    ? entry.qrPlacement
+    : (snapshot?.qrPlacement && typeof snapshot.qrPlacement === 'object' ? snapshot.qrPlacement : null);
+  if (snapshot && resolvedQrPlacement) {
+    snapshot.qrPlacement = resolvedQrPlacement;
+  }
   if (!isCombinedMailMerge && snapshot && Array.isArray(snapshot.blocks)) {
     const titleBlk = snapshot.blocks.find(b => b?.type === 'letterTitle');
     if (titleBlk) titleBlk.nomor = `Nomor: ${finalNomor}`;
@@ -865,7 +1059,15 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
       pubRec.docFingerprint = seal.docFingerprint;
       if (seal.signatureMac) pubRec.signatureMac = seal.signatureMac;
     } catch {}
-    await verifyStore.setJSON(pubRec.verificationId, pubRec, { onlyIfNew: true });
+    const existingVer = await verifyStore.get(pubRec.verificationId, { type: 'json' });
+    if (existingVer && existingVer.manageHash && pubRec.manageHash && existingVer.manageHash === pubRec.manageHash) {
+      await verifyStore.setJSON(pubRec.verificationId, {
+        ...pubRec,
+        issuedAt: existingVer.issuedAt || pubRec.issuedAt
+      });
+    } else {
+      await verifyStore.setJSON(pubRec.verificationId, pubRec, { onlyIfNew: true });
+    }
     verificationRecord = stripVerificationSecrets(pubRec);
     cloudSynced = true;
   }
@@ -880,11 +1082,33 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     ...cleanEntry
   } = entry;
 
+  let resolvedPdfB64 = '';
+  try {
+    resolvedPdfB64 = await resolveIncomingBase64FromBodyOrChunks(unitId, {
+      fileBase64: body.pdfBase64,
+      uploadId: body.pdfUploadId,
+      totalChunks: body.pdfTotalChunks
+    }, wsStore);
+  } catch (pdfErr) {
+    return jsonResponse({ ok: false, error: `Gagal memproses arsip PDF: ${pdfErr?.message || 'corrupt pdf'}` }, 400);
+  }
+  const archiveFormat = (body.archiveFormat === 'pdf' || entry.archiveFormat === 'pdf' || Boolean(resolvedPdfB64)) ? 'pdf' : 'docx';
+  const pdfMeta = body.archivedPdfMeta && typeof body.archivedPdfMeta === 'object' ? body.archivedPdfMeta : {};
+
   const finalItemId = cleanEntry.id || `out-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const snapshotSizeEstimate = resolvedSnapshot ? JSON.stringify(resolvedSnapshot).length : 0;
   const shouldExternalizeSnap = Boolean(resolvedSnapshot && (isCombinedMailMerge || snapshotSizeEstimate > 80_000));
   if (shouldExternalizeSnap) {
     await setUnitBlob(wsStore, unitId, `${BLOB_KEYS.OUTGOING_SNAPSHOT_PREFIX}${finalItemId}`, resolvedSnapshot);
+  }
+  if (resolvedPdfB64) {
+    await setUnitBlob(wsStore, unitId, `${BLOB_KEYS.OUTGOING_PDF_PREFIX}${finalItemId}`, {
+      pdfBase64: resolvedPdfB64,
+      fileName: String(pdfMeta.fileName || cleanEntry.archivedPdfFileName || `${finalItemId}.pdf`).slice(0, 180),
+      pageCount: Number(pdfMeta.pageCount || cleanEntry.archivedPdfPageCount) || 1,
+      sizeBytes: Number(pdfMeta.sizeBytes || cleanEntry.archivedPdfSizeBytes) || 0,
+      updatedAt: nowIso
+    });
   }
 
   const finalItem = {
@@ -894,7 +1118,15 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     sequenceNumber: claimedSeq,
     year,
     nomorSurat: finalNomor,
+    archiveFormat,
+    hasArchivedPdf: Boolean(resolvedPdfB64 || existingById?.hasArchivedPdf),
+    ...(resolvedPdfB64 ? {
+      archivedPdfFileName: String(pdfMeta.fileName || cleanEntry.archivedPdfFileName || `${finalItemId}.pdf`).slice(0, 180),
+      archivedPdfPageCount: Number(pdfMeta.pageCount || cleanEntry.archivedPdfPageCount) || 1,
+      archivedPdfSizeBytes: Number(pdfMeta.sizeBytes || cleanEntry.archivedPdfSizeBytes) || 0
+    } : {}),
     documentSnapshot: snapshot,
+    ...(resolvedQrPlacement ? { qrPlacement: resolvedQrPlacement, qrPlacementUpdatedAt: nowIso } : {}),
     smartPagesSnapshot: shouldExternalizeSnap ? null : (resolvedSnapshot || cleanEntry.smartPagesSnapshot || null),
     hasExternalSnapshot: shouldExternalizeSnap,
     snapshotPageCount: resolvedSnapshot?.pages?.length || Number(cleanEntry.snapshotPageCount) || 0,
@@ -903,6 +1135,14 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     verificationStatus: authorizeSah || combinedAlreadyAuthorized ? 'sah' : (requestAcc ? 'pending_acc' : (entry.verificationStatus || 'unverified')),
     accStatus: authorizeSah || combinedAlreadyAuthorized ? 'approved' : (requestAcc ? 'pending' : (entry.accStatus || '')),
     isVerifiedSah: Boolean(authorizeSah || combinedAlreadyAuthorized),
+    ...((authorizeSah || combinedAlreadyAuthorized) && payload?.verificationId && !cleanEntry.verificationId
+      ? {
+          verificationId: payload.verificationId,
+          verificationUrl: payload.verificationUrl || cleanEntry.verificationUrl || '',
+          manageToken: payload.manageToken || cleanEntry.manageToken || '',
+          verificationStatement: payload.verificationStatement || cleanEntry.verificationStatement || ''
+        }
+      : {}),
     isCombinedMailMerge,
     mergeCount: Number(entry.mergeCount) || 0,
     showKopEachPage: Boolean(entry.showKopEachPage),
@@ -923,6 +1163,8 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     driveSynced: Boolean(existingById?.driveSynced),
     driveDocxFileId: existingById?.driveDocxFileId || '',
     driveDocxUrl: existingById?.driveDocxUrl || '',
+    drivePdfFileId: existingById?.drivePdfFileId || '',
+    drivePdfUrl: existingById?.drivePdfUrl || '',
     driveJsonFileId: existingById?.driveJsonFileId || '',
     driveJsonUrl: existingById?.driveJsonUrl || '',
     recordedAt: entry.recordedAt || nowIso
@@ -947,6 +1189,7 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     schoolName: defaults.schoolProfile.schoolName,
     item: gasItemPayload,
     docxBase64: body.docxBase64 || '',
+    pdfBase64: resolvedPdfB64 || '',
     actorUsername: user.username
   }, fetchImpl, { timeoutMs: 6000 });
 
@@ -954,6 +1197,8 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     finalItem.driveSynced = true;
     finalItem.driveDocxFileId = gasRes.data.driveDocxFileId || '';
     finalItem.driveDocxUrl = gasRes.data.driveDocxUrl || '';
+    finalItem.drivePdfFileId = gasRes.data.drivePdfFileId || '';
+    finalItem.drivePdfUrl = gasRes.data.drivePdfUrl || '';
     finalItem.driveJsonFileId = gasRes.data.driveJsonFileId || '';
     finalItem.driveJsonUrl = gasRes.data.driveJsonUrl || '';
     nextList = sortOutgoingList([finalItem, ...existingList.filter(i => i.id !== finalItem.id)]);
@@ -967,7 +1212,7 @@ async function handleRecordOutgoing(user, unitId, body, wsStore, verifyStore, en
     item: finalItem,
     verification: verificationRecord,
     syncRev: syncMeta.rev,
-    driveSync: gasRes.ok ? { ok: true, url: finalItem.driveDocxUrl || finalItem.driveJsonUrl } : { ok: false, error: gasRes.error || '' }
+    driveSync: gasRes.ok ? { ok: true, url: finalItem.drivePdfUrl || finalItem.driveDocxUrl || finalItem.driveJsonUrl } : { ok: false, error: gasRes.error || '' }
   }, 201);
 }
 
@@ -1063,6 +1308,240 @@ async function handleAuthorizeOutgoing(user, unitId, body, wsStore, verifyStore,
   }, 200);
 }
 
+async function handleUpdateOutgoingQr(user, unitId, body, wsStore) {
+  const itemId = String(body.outgoingId || '').trim();
+  const rawPlacement = body.qrPlacement && typeof body.qrPlacement === 'object' ? body.qrPlacement : null;
+  if (!itemId || !rawPlacement) {
+    return jsonResponse({ ok: false, error: 'Parameter outgoingId dan qrPlacement wajib diisi.' }, 400);
+  }
+  const { target, targetUnitId, list: existingList } = await findOutgoingItemWithUnit(wsStore, user, unitId, itemId);
+  if (!target) {
+    return jsonResponse({ ok: false, error: 'Catatan Surat Keluar tidak ditemukan.' }, 404);
+  }
+  const nowIso = new Date().toISOString();
+  const cleanPlacement = { ...rawPlacement };
+  const nextSnapDoc = target.documentSnapshot && typeof target.documentSnapshot === 'object'
+    ? { ...target.documentSnapshot, qrPlacement: cleanPlacement }
+    : target.documentSnapshot;
+  const updatedItem = {
+    ...target,
+    qrPlacement: cleanPlacement,
+    qrPlacementUpdatedAt: nowIso,
+    ...(nextSnapDoc ? { documentSnapshot: nextSnapDoc } : {})
+  };
+  const nextList = sortOutgoingList(existingList.map(i => (i.id === itemId ? updatedItem : i)));
+  await setUnitBlob(wsStore, targetUnitId, BLOB_KEYS.OUTGOING_LIST, nextList);
+  const syncMeta = await bumpSyncMeta(wsStore, 'outgoing_qr_updated', nextList, targetUnitId);
+  return jsonResponse({
+    ok: true,
+    unitId: targetUnitId,
+    item: updatedItem,
+    syncRev: syncMeta.rev
+  }, 200);
+}
+
+async function handleReplaceOutgoingQr(user, unitId, body, wsStore, verifyStore, env, fetchImpl) {
+  const permissions = await getEffectivePermissions(wsStore, unitId);
+  const defaults = getUnitDefaultsSnapshot(unitId);
+  const itemId = String(body.outgoingId || '').trim();
+  const payload = body.verificationPayload ? { ...body.verificationPayload } : null;
+  if (!itemId || !payload?.verificationId) {
+    return jsonResponse({ ok: false, error: 'Parameter outgoingId dan verificationPayload wajib diisi.' }, 400);
+  }
+
+  const { target, targetUnitId, list: existingList } = await findOutgoingItemWithUnit(wsStore, user, unitId, itemId);
+  if (!target) {
+    return jsonResponse({ ok: false, error: 'Catatan Surat Keluar tidak ditemukan.' }, 404);
+  }
+
+  const resolvedPermissions = targetUnitId === unitId ? permissions : await getEffectivePermissions(wsStore, targetUnitId);
+  const requestedRole = String(body.signerRole || payload.signerRole || target.signerRole || 'kepala_sekolah').trim();
+  const roleCheck = canUserUseSignerRole(user, resolvedPermissions, requestedRole);
+  if (!roleCheck.allowed) {
+    return jsonResponse({ ok: false, error: roleCheck.reason }, 403);
+  }
+
+  const nowIso = new Date().toISOString();
+  const oldVerId = target.verificationId || String(body.oldVerificationId || '').trim();
+  if (oldVerId && oldVerId !== payload.verificationId) {
+    try {
+      const oldRec = await verifyStore.get(oldVerId, { type: 'json' });
+      if (oldRec) {
+        await verifyStore.setJSON(oldVerId, {
+          ...oldRec,
+          status: 'revoked',
+          updatedAt: nowIso,
+          revokedAt: nowIso,
+          revokedBy: user.username,
+          revokedReason: 'Barcode QR diganti dengan versi baru oleh pembuat/pejabat.'
+        });
+      }
+    } catch {}
+  }
+
+  const storedSchool = await getUnitBlob(wsStore, targetUnitId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' });
+  const letterUnitId = target.unitId || targetUnitId;
+  const effectiveUnitSchool = await resolveEffectiveUnitSchool(wsStore, targetUnitId, letterUnitId, storedSchool, body.schoolProfile, defaults);
+
+  payload.unitId = letterUnitId;
+  payload.sequenceNumber = target.sequenceNumber || payload.sequenceNumber;
+  payload.nomorSurat = body.nomorSurat || target.nomorSurat || payload.nomorSurat;
+  if (!payload.schoolName) payload.schoolName = effectiveUnitSchool.schoolName;
+  if (!payload.schoolNpsn && effectiveUnitSchool.npsn) payload.schoolNpsn = effectiveUnitSchool.npsn;
+  if (!payload.principalName) payload.principalName = effectiveUnitSchool.principalName;
+  if (!payload.signerSignatureImage && requestedRole !== 'tata_usaha') {
+    payload.signerSignatureImage = sanitizeSignatureDataUrl(effectiveUnitSchool?.principalSignatureImage || '');
+  }
+
+  const pubRec = buildPublicVerificationRecord(payload, user, roleCheck.delegated);
+  pubRec.unitId = letterUnitId;
+  try {
+    const hmacSecret = await resolveServerHmacSecret(wsStore, env);
+    const seal = computeVerificationSeal(pubRec, hmacSecret);
+    pubRec.docFingerprint = seal.docFingerprint;
+    if (seal.signatureMac) pubRec.signatureMac = seal.signatureMac;
+  } catch {}
+  await verifyStore.setJSON(pubRec.verificationId, pubRec);
+
+  const nextPlacement = (body.qrPlacement && typeof body.qrPlacement === 'object')
+    ? { ...body.qrPlacement }
+    : (target.qrPlacement || null);
+  const nextDocSnap = (body.documentSnapshot && typeof body.documentSnapshot === 'object')
+    ? { ...body.documentSnapshot, ...(nextPlacement ? { qrPlacement: nextPlacement } : {}) }
+    : (target.documentSnapshot ? { ...target.documentSnapshot, ...(nextPlacement ? { qrPlacement: nextPlacement } : {}) } : null);
+
+  let nextSmartSnap = target.smartPagesSnapshot || null;
+  if (body.smartPagesSnapshot && typeof body.smartPagesSnapshot === 'object') {
+    const snapStr = JSON.stringify(body.smartPagesSnapshot);
+    if (target.hasExternalSnapshot || snapStr.length > 80_000) {
+      await setUnitBlob(wsStore, targetUnitId, `${BLOB_KEYS.OUTGOING_SNAPSHOT_PREFIX}${itemId}`, body.smartPagesSnapshot);
+      nextSmartSnap = null;
+    } else {
+      nextSmartSnap = body.smartPagesSnapshot;
+    }
+  }
+
+  const updatedItem = {
+    ...target,
+    ...(body.title ? { title: String(body.title).trim() } : {}),
+    ...(body.perihal ? { perihal: String(body.perihal).trim() } : {}),
+    ...(body.recipientName ? { recipientName: String(body.recipientName).trim() } : {}),
+    ...(body.tanggalSurat ? { tanggalSurat: String(body.tanggalSurat).trim() } : {}),
+    ...(body.nomorSurat ? { nomorSurat: String(body.nomorSurat).trim() } : {}),
+    signerRole: requestedRole,
+    signerTitle: payload.signerTitle || target.signerTitle,
+    signerName: payload.signerName || target.signerName,
+    signerNip: payload.signerNip ?? target.signerNip,
+    verificationStatus: 'sah',
+    accStatus: 'approved',
+    isVerifiedSah: true,
+    verificationId: payload.verificationId,
+    verificationUrl: payload.verificationUrl || target.verificationUrl,
+    qrDataUrl: body.qrDataUrl || target.qrDataUrl,
+    manageToken: payload.manageToken || target.manageToken,
+    verificationStatement: payload.verificationStatement || target.verificationStatement,
+    verificationDetails: payload.details || target.verificationDetails,
+    ...(nextPlacement ? { qrPlacement: nextPlacement, qrPlacementUpdatedAt: nowIso } : {}),
+    ...(nextDocSnap ? { documentSnapshot: nextDocSnap } : {}),
+    smartPagesSnapshot: nextSmartSnap,
+    qrReplacedAt: nowIso,
+    cloudSynced: true
+  };
+
+  const nextList = sortOutgoingList(existingList.map(i => (i.id === itemId ? updatedItem : i)));
+  await setUnitBlob(wsStore, targetUnitId, BLOB_KEYS.OUTGOING_LIST, nextList);
+  const syncMeta = await bumpSyncMeta(wsStore, 'outgoing_qr_replaced', nextList, targetUnitId);
+
+  return jsonResponse({
+    ok: true,
+    unitId: targetUnitId,
+    item: updatedItem,
+    verification: stripVerificationSecrets(pubRec),
+    syncRev: syncMeta.rev
+  }, 200);
+}
+
+async function handleSaveOutgoingPdf(user, unitId, body, wsStore, env, fetchImpl) {
+  const itemId = String(body.outgoingId || '').trim();
+  const { target, targetUnitId, list: existingList } = await findOutgoingItemWithUnit(wsStore, user, unitId, itemId);
+  if (!target) {
+    return jsonResponse({ ok: false, error: 'Catatan Surat Keluar tidak ditemukan.' }, 404);
+  }
+  const permissions = await getEffectivePermissions(wsStore, unitId);
+  const resolvedPermissions = targetUnitId === unitId ? permissions : await getEffectivePermissions(wsStore, targetUnitId);
+  const roleAllowed = user.role === 'admin'
+    || user.role === 'kepsek'
+    || canUserRevokeLetter(user, resolvedPermissions, target)
+    || target.recordedBy === user.username;
+  if (!roleAllowed) {
+    return jsonResponse({ ok: false, error: 'Anda tidak memiliki izin memperbarui arsip PDF surat ini.' }, 403);
+  }
+
+  let resolvedPdfB64 = '';
+  try {
+    resolvedPdfB64 = await resolveIncomingBase64FromBodyOrChunks(targetUnitId, {
+      fileBase64: body.pdfBase64,
+      uploadId: body.pdfUploadId,
+      totalChunks: body.pdfTotalChunks
+    }, wsStore);
+  } catch (pdfErr) {
+    return jsonResponse({ ok: false, error: `Gagal memproses arsip PDF: ${pdfErr?.message || 'corrupt pdf'}` }, 400);
+  }
+  if (!resolvedPdfB64) {
+    return jsonResponse({ ok: false, error: 'Data PDF kosong.' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const pdfMeta = body.archivedPdfMeta && typeof body.archivedPdfMeta === 'object' ? body.archivedPdfMeta : {};
+  const fileName = String(pdfMeta.fileName || target.archivedPdfFileName || `${itemId}.pdf`).slice(0, 180);
+  const pageCount = Number(pdfMeta.pageCount || target.archivedPdfPageCount) || 1;
+  const sizeBytes = Number(pdfMeta.sizeBytes || target.archivedPdfSizeBytes) || 0;
+
+  await setUnitBlob(wsStore, targetUnitId, `${BLOB_KEYS.OUTGOING_PDF_PREFIX}${itemId}`, {
+    pdfBase64: resolvedPdfB64,
+    fileName,
+    pageCount,
+    sizeBytes,
+    updatedAt: nowIso
+  });
+
+  const updatedItem = {
+    ...target,
+    archiveFormat: 'pdf',
+    hasArchivedPdf: true,
+    archivedPdfFileName: fileName,
+    archivedPdfPageCount: pageCount,
+    archivedPdfSizeBytes: sizeBytes,
+    updatedAt: nowIso
+  };
+  let nextList = sortOutgoingList(existingList.map(i => (i.id === itemId ? updatedItem : i)));
+  await setUnitBlob(wsStore, targetUnitId, BLOB_KEYS.OUTGOING_LIST, nextList);
+  const syncMeta = await bumpSyncMeta(wsStore, 'outgoing_pdf_saved', nextList, targetUnitId);
+
+  const defaults = getUnitDefaultsSnapshot(targetUnitId);
+  const gasRes = await callGasBridge(wsStore, env, 'archive_outgoing', {
+    unitId: targetUnitId,
+    schoolName: defaults.schoolProfile.schoolName,
+    item: { ...updatedItem, smartPagesSnapshot: null, documentSnapshot: null },
+    pdfBase64: resolvedPdfB64,
+    actorUsername: user.username
+  }, fetchImpl, { timeoutMs: 6000 });
+  if (gasRes.ok && gasRes.data?.drivePdfFileId) {
+    updatedItem.driveSynced = true;
+    updatedItem.drivePdfFileId = gasRes.data.drivePdfFileId;
+    updatedItem.drivePdfUrl = gasRes.data.drivePdfUrl || updatedItem.drivePdfUrl || '';
+    nextList = sortOutgoingList(existingList.map(i => (i.id === itemId ? updatedItem : i)));
+    await setUnitBlob(wsStore, targetUnitId, BLOB_KEYS.OUTGOING_LIST, nextList);
+  }
+
+  return jsonResponse({
+    ok: true,
+    unitId: targetUnitId,
+    item: updatedItem,
+    syncRev: syncMeta.rev
+  }, 200);
+}
+
 async function handleRevokeOutgoing(user, unitId, body, wsStore, verifyStore, env, fetchImpl) {
   const permissions = await getEffectivePermissions(wsStore, unitId);
   const defaults = getUnitDefaultsSnapshot(unitId);
@@ -1129,22 +1608,95 @@ async function handleRevokeOutgoing(user, unitId, body, wsStore, verifyStore, en
   return jsonResponse({ ok: true, unitId: targetUnitId, item: updatedItem, syncRev: syncMeta.rev }, 200);
 }
 
-async function handleDeleteOutgoing(user, unitId, body, wsStore) {
+async function deleteVerificationIdsFromStore(verifyStore, verificationIds = []) {
+  if (!verifyStore || !Array.isArray(verificationIds) || verificationIds.length === 0) return [];
+  const deletedIds = [];
+  const nowIso = new Date().toISOString();
+  await Promise.all(verificationIds.map(async (vId) => {
+    const cleanId = String(vId || '').trim();
+    if (!cleanId) return;
+    try {
+      if (typeof verifyStore.delete === 'function') {
+        await verifyStore.delete(cleanId);
+        deletedIds.push(cleanId);
+      } else {
+        const existingVer = await verifyStore.get(cleanId, { type: 'json' });
+        if (existingVer) {
+          await verifyStore.setJSON(cleanId, { ...existingVer, status: 'revoked', deletedAt: nowIso });
+          deletedIds.push(cleanId);
+        }
+      }
+    } catch {}
+  }));
+  return deletedIds;
+}
+
+async function handleDeleteOutgoing(user, unitId, body, wsStore, verifyStore = null) {
   const permissions = await getEffectivePermissions(wsStore, unitId);
-  const canDel = user.role === 'admin' || user.role === 'kepsek' || (user.role === 'tu' && permissions.allowTuDeleteOutgoing === true);
+  const itemId = String(body.outgoingId || '').trim();
+  const reqVerId = String(body.verificationId || '').trim();
+  const fromQrDelete = Boolean(body.fromQrDelete);
+  const { target, targetUnitId, list: existingList } = itemId
+    ? await findOutgoingItemWithUnit(wsStore, user, unitId, itemId)
+    : { target: null, targetUnitId: unitId, list: [] };
+
+  if (!target) {
+    // Jika catatan Surat Keluar tidak ditemukan namun ada verificationId dari hapus barcode kanvas, bersihkan verifyStore bila berhak
+    if (fromQrDelete && reqVerId && verifyStore) {
+      const verRec = await verifyStore.get(reqVerId, { type: 'json' });
+      const canCleanOrphan = user.role === 'admin'
+        || user.role === 'kepsek'
+        || (user.role === 'tu' && (permissions.allowTuDeleteOutgoing === true || canUserRevokeLetter(user, permissions, verRec || {})));
+      if (!canCleanOrphan) {
+        return jsonResponse({ ok: false, error: 'Anda tidak memiliki izin menghapus data pengesahan QR ini.' }, 403);
+      }
+      const deletedVerificationIds = await deleteVerificationIdsFromStore(verifyStore, [reqVerId]);
+      return jsonResponse({ ok: true, unitId, deletedVerificationIds, orphanCleaned: true }, 200);
+    }
+    return jsonResponse({ ok: false, error: 'Catatan Surat Keluar tidak ditemukan.' }, 404);
+  }
+
+  const resolvedPermissions = targetUnitId === unitId ? permissions : await getEffectivePermissions(wsStore, targetUnitId);
+  const canDel = user.role === 'admin'
+    || user.role === 'kepsek'
+    || (user.role === 'tu' && resolvedPermissions.allowTuDeleteOutgoing === true)
+    || (fromQrDelete && canUserRevokeLetter(user, resolvedPermissions, target));
   if (!canDel) {
     return jsonResponse({ ok: false, error: 'Hanya Admin atau Kepala Sekolah yang dapat menghapus catatan Surat Keluar terkunci.' }, 403);
   }
-  const itemId = String(body.outgoingId || '').trim();
-  const { target, targetUnitId, list: existingList } = await findOutgoingItemWithUnit(wsStore, user, unitId, itemId);
-  if (!target) {
-    return jsonResponse({ ok: false, error: 'Catatan Surat Keluar tidak ditemukan.' }, 404);
-  }
+
   const nextList = existingList.filter(i => i.id !== itemId);
   await setUnitBlob(wsStore, targetUnitId, BLOB_KEYS.OUTGOING_LIST, nextList);
   try { await deleteUnitBlob(wsStore, targetUnitId, `${BLOB_KEYS.OUTGOING_SNAPSHOT_PREFIX}${itemId}`); } catch {}
+  try { await deleteUnitBlob(wsStore, targetUnitId, `${BLOB_KEYS.OUTGOING_PDF_PREFIX}${itemId}`); } catch {}
+
+  const verificationIdsToDelete = Array.from(new Set([
+    ...(target.verificationId ? [target.verificationId] : []),
+    ...(reqVerId ? [reqVerId] : []),
+    ...(Array.isArray(target.mailMergeVerifications) ? target.mailMergeVerifications.map(v => v?.verificationId).filter(Boolean) : [])
+  ]));
+  const deletedVerificationIds = await deleteVerificationIdsFromStore(verifyStore, verificationIdsToDelete);
+
+  const deletedSeq = Number(target.sequenceNumber) || 0;
+  const deletedYear = String(target.year || new Date().getFullYear());
+  const stillUsedSeq = nextList.some(i =>
+    String(i.year || '') === deletedYear && Number(i.sequenceNumber || 0) === deletedSeq
+  );
+  if (deletedSeq > 0 && !stillUsedSeq) {
+    try {
+      await deleteUnitBlob(wsStore, targetUnitId, `seq_claim_${deletedYear}_${String(deletedSeq).padStart(4, '0')}`);
+    } catch {}
+  }
+
   const syncMeta = await bumpSyncMeta(wsStore, 'outgoing_deleted', nextList, targetUnitId);
-  return jsonResponse({ ok: true, unitId: targetUnitId, remaining: nextList.length, syncRev: syncMeta.rev }, 200);
+  return jsonResponse({
+    ok: true,
+    unitId: targetUnitId,
+    remaining: nextList.length,
+    deletedVerificationIds,
+    releasedSequenceNumber: (!stillUsedSeq && deletedSeq > 0) ? deletedSeq : null,
+    syncRev: syncMeta.rev
+  }, 200);
 }
 
 async function handleUpdatePermissions(user, unitId, body, wsStore) {
@@ -1444,13 +1996,13 @@ async function loadPollOutgoingLetters(wsStore, user, unitId) {
   ]);
   const baseList = Array.isArray(primaryOutgoing) ? primaryOutgoing : [];
   if (!shouldMergeUnifiedSmp) {
-    return sortOutgoingList(baseList);
+    return sortOutgoingList(baseList).map(compactOutgoingEntryForList);
   }
   const merged = mergeCollectionById(
     baseList.map(i => ({ ...i, unitId: i?.unitId || 'smk' })),
     (Array.isArray(smpOutgoing) ? smpOutgoing : []).map(i => ({ ...i, unitId: i?.unitId || 'smp' }))
   );
-  return sortOutgoingList(merged);
+  return sortOutgoingList(merged).map(compactOutgoingEntryForList);
 }
 
 /**
@@ -2302,15 +2854,276 @@ async function handleGetPrivateWorkspace(user, unitId, wsStore) {
 }
 
 async function handleSavePrivateWorkspace(user, unitId, body, wsStore) {
-  const payload = (body.privateWorkspace && typeof body.privateWorkspace === 'object')
+  let payload = (body.privateWorkspace && typeof body.privateWorkspace === 'object')
     ? body.privateWorkspace
-    : body;
+    : null;
+  if (!payload && (body.privateWorkspaceUploadId || body.compressedPrivateWorkspaceGzipB64)) {
+    try {
+      const decoded = await decodeBase64JsonPayload(unitId, {
+        uploadId: body.privateWorkspaceUploadId,
+        totalChunks: body.privateWorkspaceTotalChunks,
+        encoding: body.privateWorkspaceEncoding || 'gzip_b64',
+        gzipB64: body.compressedPrivateWorkspaceGzipB64
+      }, wsStore);
+      if (decoded && typeof decoded === 'object') {
+        payload = decoded;
+      }
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'Gagal membaca payload ruang kerja terkompresi.' }, 400);
+    }
+  }
+  if (!payload) payload = body;
   const saved = await savePrivateWorkspace(wsStore, unitId, user.id, payload);
   return jsonResponse({
     ok: true,
     unitId,
     ownerUserId: user.id,
     updatedAt: saved?.updatedAt || new Date().toISOString()
+  }, 200);
+}
+
+async function handleExportCloudBackup(user, wsStore) {
+  if (user.role !== 'admin') {
+    return jsonResponse({ ok: false, error: 'Hanya Administrator yang dapat mengunduh cadangan penuh sistem.' }, 403);
+  }
+  const users = (await wsStore.get(BLOB_KEYS.USERS, { type: 'json' })) || [];
+  const driveConfig = await wsStore.get(BLOB_KEYS.DRIVE_CONFIG, { type: 'json' });
+  const simdikConfig = await wsStore.get(BLOB_KEYS.SIMDIK_CONFIG, { type: 'json' });
+
+  const units = {};
+  let totalVault = 0;
+  let totalOutgoing = 0;
+  let totalIncoming = 0;
+  let totalExternalBytes = 0;
+  const MAX_INCOMING_BIN_BYTES = 18_000_000;
+
+  for (const uId of ['smk', 'smp']) {
+    const [
+      permissions,
+      schoolProfile,
+      kopGallery,
+      apiVault,
+      agendaBook,
+      docDrafts,
+      letterVaultRaw,
+      outgoingListRaw,
+      incomingListRaw,
+      syncMeta
+    ] = await Promise.all([
+      getUnitBlob(wsStore, uId, BLOB_KEYS.PERMISSIONS, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.SCHOOL_PROFILE, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.KOP_GALLERY, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.API_VAULT, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.AGENDA_BOOK, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.DOC_DRAFTS, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.LETTER_VAULT, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.OUTGOING_LIST, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.INCOMING_LIST, { type: 'json' }),
+      getUnitBlob(wsStore, uId, BLOB_KEYS.SYNC_META, { type: 'json' })
+    ]);
+
+    const letterVault = Array.isArray(letterVaultRaw) ? letterVaultRaw : [];
+    const outgoingList = Array.isArray(outgoingListRaw) ? outgoingListRaw : [];
+    const incomingList = Array.isArray(incomingListRaw) ? incomingListRaw : [];
+    totalVault += letterVault.length;
+    totalOutgoing += outgoingList.length;
+    totalIncoming += incomingList.length;
+
+    const vaultDetails = {};
+    for (const v of letterVault) {
+      if (!v?.id) continue;
+      const ext = await getUnitBlob(wsStore, uId, `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${v.id}`, { type: 'json' });
+      if (ext && typeof ext === 'object') vaultDetails[v.id] = ext;
+    }
+
+    const outgoingSnapshots = {};
+    for (const o of outgoingList) {
+      if (!o?.id) continue;
+      const snap = await getUnitBlob(wsStore, uId, `${BLOB_KEYS.OUTGOING_SNAPSHOT_PREFIX}${o.id}`, { type: 'json' });
+      if (snap && typeof snap === 'object') outgoingSnapshots[o.id] = snap;
+    }
+
+    const incomingFiles = {};
+    for (const inc of incomingList) {
+      if (!inc?.id || totalExternalBytes >= MAX_INCOMING_BIN_BYTES) continue;
+      const fBlob = await getUnitBlob(wsStore, uId, `${BLOB_KEYS.INCOMING_FILE_PREFIX}${inc.id}`, { type: 'json' });
+      if (fBlob && typeof fBlob === 'object') {
+        const approx = JSON.stringify(fBlob).length;
+        if (totalExternalBytes + approx <= MAX_INCOMING_BIN_BYTES) {
+          incomingFiles[inc.id] = fBlob;
+          totalExternalBytes += approx;
+        }
+      }
+    }
+
+    const privateWorkspaces = {};
+    for (const usr of Array.isArray(users) ? users : []) {
+      if (!usr?.id) continue;
+      const priv = await getPrivateWorkspace(wsStore, uId, usr.id);
+      if (priv && typeof priv === 'object') {
+        privateWorkspaces[usr.id] = priv;
+      }
+    }
+
+    units[uId] = {
+      permissions: permissions || null,
+      schoolProfile: schoolProfile || null,
+      kopGallery: Array.isArray(kopGallery) ? kopGallery : null,
+      apiVault: apiVault || null,
+      agendaBook: agendaBook || null,
+      docDrafts: docDrafts || null,
+      letterVault,
+      vaultDetails,
+      outgoingList,
+      outgoingSnapshots,
+      incomingList,
+      incomingFiles,
+      privateWorkspaces,
+      syncMeta: syncMeta || null
+    };
+  }
+
+  const exportedAt = new Date().toISOString();
+  const bodyCore = {
+    format: 'alhawari-cloud-backup-v1',
+    exportedAt,
+    global: {
+      users: Array.isArray(users) ? users : [],
+      driveConfig: driveConfig || null,
+      simdikConfig: simdikConfig || null
+    },
+    units
+  };
+  const checksumSha256 = sha256Hex(JSON.stringify(bodyCore));
+  const fullPayload = {
+    ...bodyCore,
+    exportedBy: user.username,
+    checksumSha256
+  };
+
+  const gzBuf = zlib.gzipSync(Buffer.from(JSON.stringify(fullPayload), 'utf8'));
+  const compressedBackupGzipB64 = gzBuf.toString('base64');
+
+  return jsonResponse({
+    ok: true,
+    format: fullPayload.format,
+    exportedAt,
+    checksumSha256,
+    compressedBackupGzipB64,
+    stats: {
+      users: Array.isArray(users) ? users.length : 0,
+      vaultCount: totalVault,
+      outgoingCount: totalOutgoing,
+      incomingCount: totalIncoming,
+      gzipKb: Math.max(1, Math.round(gzBuf.length / 1024))
+    }
+  }, 200);
+}
+
+async function handleRestoreCloudBackup(user, unitId, body, wsStore) {
+  if (user.role !== 'admin') {
+    return jsonResponse({ ok: false, error: 'Hanya Administrator yang dapat memulihkan cadangan sistem.' }, 403);
+  }
+
+  let backup = (body.backup && typeof body.backup === 'object') ? body.backup : null;
+  if (!backup && (body.backupUploadId || body.compressedBackupGzipB64)) {
+    try {
+      const decoded = await decodeBase64JsonPayload(unitId, {
+        uploadId: body.backupUploadId,
+        totalChunks: body.backupTotalChunks,
+        encoding: body.backupEncoding || 'gzip_b64',
+        gzipB64: body.compressedBackupGzipB64
+      }, wsStore);
+      if (decoded && typeof decoded === 'object') backup = decoded;
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err?.message || 'Gagal membaca berkas cadangan terkompresi.' }, 400);
+    }
+  }
+
+  if (!backup || backup.format !== 'alhawari-cloud-backup-v1' || !backup.units || typeof backup.units !== 'object') {
+    return jsonResponse({ ok: false, error: 'Format berkas cadangan tidak valid (bukan alhawari-cloud-backup-v1).' }, 400);
+  }
+
+  if (backup.checksumSha256) {
+    const verifyCore = {
+      format: backup.format,
+      exportedAt: backup.exportedAt,
+      global: backup.global,
+      units: backup.units
+    };
+    const expectedHash = sha256Hex(JSON.stringify(verifyCore));
+    if (expectedHash !== backup.checksumSha256) {
+      return jsonResponse({ ok: false, error: 'Checksum cadangan tidak cocok (file kemungkinan rusak atau dimodifikasi).' }, 400);
+    }
+  }
+
+  const g = backup.global || {};
+  if (Array.isArray(g.users) && g.users.length > 0) {
+    await wsStore.setJSON(BLOB_KEYS.USERS, g.users);
+  }
+  if (g.driveConfig && typeof g.driveConfig === 'object') {
+    await wsStore.setJSON(BLOB_KEYS.DRIVE_CONFIG, g.driveConfig);
+  }
+  if (g.simdikConfig && typeof g.simdikConfig === 'object') {
+    await wsStore.setJSON(BLOB_KEYS.SIMDIK_CONFIG, g.simdikConfig);
+  }
+
+  const stats = { unitsRestored: 0, vaultCount: 0, outgoingCount: 0, incomingCount: 0 };
+  for (const uId of ['smk', 'smp']) {
+    const unitData = backup.units[uId];
+    if (!unitData || typeof unitData !== 'object') continue;
+    stats.unitsRestored += 1;
+
+    if (unitData.permissions) await setUnitBlob(wsStore, uId, BLOB_KEYS.PERMISSIONS, unitData.permissions);
+    if (unitData.schoolProfile) await setUnitBlob(wsStore, uId, BLOB_KEYS.SCHOOL_PROFILE, unitData.schoolProfile);
+    if (Array.isArray(unitData.kopGallery)) await setUnitBlob(wsStore, uId, BLOB_KEYS.KOP_GALLERY, unitData.kopGallery);
+    if (unitData.apiVault) await setUnitBlob(wsStore, uId, BLOB_KEYS.API_VAULT, unitData.apiVault);
+    if (unitData.agendaBook) await setUnitBlob(wsStore, uId, BLOB_KEYS.AGENDA_BOOK, unitData.agendaBook);
+    if (unitData.docDrafts) await setUnitBlob(wsStore, uId, BLOB_KEYS.DOC_DRAFTS, unitData.docDrafts);
+
+    if (Array.isArray(unitData.letterVault)) {
+      await setUnitBlob(wsStore, uId, BLOB_KEYS.LETTER_VAULT, unitData.letterVault);
+      stats.vaultCount += unitData.letterVault.length;
+    }
+    if (unitData.vaultDetails && typeof unitData.vaultDetails === 'object') {
+      for (const [id, detailObj] of Object.entries(unitData.vaultDetails)) {
+        if (detailObj) await setUnitBlob(wsStore, uId, `${BLOB_KEYS.VAULT_DETAIL_PREFIX}${id}`, detailObj);
+      }
+    }
+
+    if (Array.isArray(unitData.outgoingList)) {
+      await setUnitBlob(wsStore, uId, BLOB_KEYS.OUTGOING_LIST, unitData.outgoingList);
+      stats.outgoingCount += unitData.outgoingList.length;
+    }
+    if (unitData.outgoingSnapshots && typeof unitData.outgoingSnapshots === 'object') {
+      for (const [id, snapObj] of Object.entries(unitData.outgoingSnapshots)) {
+        if (snapObj) await setUnitBlob(wsStore, uId, `${BLOB_KEYS.OUTGOING_SNAPSHOT_PREFIX}${id}`, snapObj);
+      }
+    }
+
+    if (Array.isArray(unitData.incomingList)) {
+      await setUnitBlob(wsStore, uId, BLOB_KEYS.INCOMING_LIST, unitData.incomingList);
+      stats.incomingCount += unitData.incomingList.length;
+    }
+    if (unitData.incomingFiles && typeof unitData.incomingFiles === 'object') {
+      for (const [id, fileObj] of Object.entries(unitData.incomingFiles)) {
+        if (fileObj) await setUnitBlob(wsStore, uId, `${BLOB_KEYS.INCOMING_FILE_PREFIX}${id}`, fileObj);
+      }
+    }
+
+    if (unitData.privateWorkspaces && typeof unitData.privateWorkspaces === 'object') {
+      for (const [usrId, privObj] of Object.entries(unitData.privateWorkspaces)) {
+        if (usrId && privObj) await savePrivateWorkspace(wsStore, uId, usrId, privObj);
+      }
+    }
+
+    await bumpSyncMeta(wsStore, uId, `restore:${user.username}`);
+  }
+
+  return jsonResponse({
+    ok: true,
+    restoredAt: new Date().toISOString(),
+    stats
   }, 200);
 }
 
@@ -2528,6 +3341,12 @@ export async function handleWorkspaceRequest(req, options = {}) {
     if (action === 'get_outgoing_detail') {
       return handleGetOutgoingDetail(user, unitId, url, wsStore);
     }
+    if (action === 'get_vault_detail') {
+      return handleGetVaultDetail(user, unitId, url, wsStore);
+    }
+    if (action === 'export_backup') {
+      return handleExportCloudBackup(user, wsStore);
+    }
     if (action === 'simdik_students') {
       return handleSimdikStudents(url, wsStore, env, fetchImpl);
     }
@@ -2556,6 +3375,8 @@ export async function handleWorkspaceRequest(req, options = {}) {
         return handleSaveState(user, unitId, body, wsStore, env, fetchImpl);
       case 'save_private_workspace':
         return handleSavePrivateWorkspace(user, unitId, body, wsStore);
+      case 'restore_backup':
+        return handleRestoreCloudBackup(user, unitId, body, wsStore);
       case 'migrate_local':
         return handleMigrateLocal(user, unitId, body, wsStore);
       case 'record_outgoing':
@@ -2572,8 +3393,14 @@ export async function handleWorkspaceRequest(req, options = {}) {
         return handleCancelAcc(user, unitId, body, wsStore);
       case 'revoke_outgoing':
         return handleRevokeOutgoing(user, unitId, body, wsStore, verifyStore, env, fetchImpl);
+      case 'update_outgoing_qr':
+        return handleUpdateOutgoingQr(user, unitId, body, wsStore);
+      case 'replace_outgoing_qr':
+        return handleReplaceOutgoingQr(user, unitId, body, wsStore, verifyStore, env, fetchImpl);
+      case 'save_outgoing_pdf':
+        return handleSaveOutgoingPdf(user, unitId, body, wsStore, env, fetchImpl);
       case 'delete_outgoing':
-        return handleDeleteOutgoing(user, unitId, body, wsStore);
+        return handleDeleteOutgoing(user, unitId, body, wsStore, verifyStore);
       case 'update_permissions':
         return handleUpdatePermissions(user, unitId, body, wsStore);
       case 'manage_users':

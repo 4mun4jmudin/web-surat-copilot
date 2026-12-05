@@ -195,12 +195,40 @@ export function fetchPrivateWorkspaceCloud(unitId = '') {
   return requestWorkspace('get_private_workspace', { method: 'GET', timeoutMs: 20000, ...(unitId ? { unitId } : {}) });
 }
 
-export function savePrivateWorkspaceCloud(privateWorkspace, unitId = '') {
+export async function savePrivateWorkspaceCloud(privateWorkspace, unitId = '') {
+  const targetUnit = String(unitId || '').trim().toLowerCase();
+  const payloadObj = privateWorkspace && typeof privateWorkspace === 'object' ? privateWorkspace : {};
+  const { gzipB64, rawJson } = await compressJsonToGzipBase64(payloadObj);
+  let body = { privateWorkspace: payloadObj };
+
+  if (gzipB64 && (rawJson.length > 60_000 || gzipB64.length > 50_000)) {
+    if (gzipB64.length <= INCOMING_DIRECT_B64_LIMIT) {
+      body = { compressedPrivateWorkspaceGzipB64: gzipB64 };
+    } else {
+      const chunked = await uploadIncomingBase64InChunks(gzipB64, null, targetUnit);
+      if (chunked.ok === false) return chunked;
+      body = {
+        privateWorkspaceUploadId: chunked.uploadId,
+        privateWorkspaceTotalChunks: chunked.totalChunks,
+        privateWorkspaceEncoding: 'gzip_b64'
+      };
+    }
+  } else if (rawJson.length > INCOMING_DIRECT_B64_LIMIT) {
+    const rawB64 = await blobToBase64(new Blob([rawJson], { type: 'application/json' }));
+    const chunked = await uploadIncomingBase64InChunks(rawB64, null, targetUnit);
+    if (chunked.ok === false) return chunked;
+    body = {
+      privateWorkspaceUploadId: chunked.uploadId,
+      privateWorkspaceTotalChunks: chunked.totalChunks,
+      privateWorkspaceEncoding: 'raw_b64'
+    };
+  }
+
   return requestWorkspace('save_private_workspace', {
     method: 'POST',
-    body: { privateWorkspace },
-    timeoutMs: 25000,
-    ...(unitId ? { unitId } : {})
+    body,
+    timeoutMs: 30000,
+    ...(targetUnit ? { unitId: targetUnit } : {})
   });
 }
 
@@ -256,6 +284,21 @@ export function migrateLocalStateCloud(localData) {
   return requestWorkspace('migrate_local', { method: 'POST', body: localData, timeoutMs: 30000 });
 }
 
+function stripHeavyProfileFields(sp = null) {
+  if (!sp || typeof sp !== 'object') return sp;
+  const out = { ...sp };
+  if (typeof out.kopImage === 'string' && out.kopImage.length > 512) out.kopImage = '';
+  if (typeof out.logo === 'string' && out.logo.length > 512) out.logo = '';
+  if (typeof out.principalSignatureImage === 'string' && out.principalSignatureImage.length > 512) out.principalSignatureImage = '';
+  if (typeof out.adminFinanceSignatureImage === 'string' && out.adminFinanceSignatureImage.length > 512) out.adminFinanceSignatureImage = '';
+  if (typeof out.smpPrincipalSignatureImage === 'string' && out.smpPrincipalSignatureImage.length > 512) out.smpPrincipalSignatureImage = '';
+  if (out.smpProfile && typeof out.smpProfile === 'object') {
+    out.smpProfile = stripHeavyProfileFields(out.smpProfile);
+  }
+  if (Array.isArray(out.kopGallery)) delete out.kopGallery;
+  return out;
+}
+
 function stripHeavyMediaForOutgoingMetadata(doc = null) {
   if (!doc || typeof doc !== 'object') return doc;
   const cloned = { ...doc };
@@ -263,14 +306,17 @@ function stripHeavyMediaForOutgoingMetadata(doc = null) {
     const ld = { ...cloned.letterData };
     if (typeof ld.kopImage === 'string' && ld.kopImage.length > 512) ld.kopImage = '';
     if (ld.schoolProfile && typeof ld.schoolProfile === 'object') {
-      ld.schoolProfile = {
-        ...ld.schoolProfile,
-        ...(typeof ld.schoolProfile.kopImage === 'string' && ld.schoolProfile.kopImage.length > 512 ? { kopImage: '' } : {}),
-        ...(typeof ld.schoolProfile.principalSignatureImage === 'string' && ld.schoolProfile.principalSignatureImage.length > 512 ? { principalSignatureImage: '' } : {}),
-        ...(typeof ld.schoolProfile.adminFinanceSignatureImage === 'string' && ld.schoolProfile.adminFinanceSignatureImage.length > 512 ? { adminFinanceSignatureImage: '' } : {})
-      };
+      ld.schoolProfile = stripHeavyProfileFields(ld.schoolProfile);
     }
     cloned.letterData = ld;
+  }
+  if (Array.isArray(cloned.blocks)) {
+    cloned.blocks = cloned.blocks.map((blk) => {
+      if (blk?.type === 'letterKop' && blk.school && typeof blk.school === 'object') {
+        return { ...blk, school: stripHeavyProfileFields(blk.school) };
+      }
+      return blk;
+    });
   }
   return cloned;
 }
@@ -328,13 +374,46 @@ export async function recordOutgoingCloud(payload = {}, unitId = '') {
     }
   }
 
+  const nextPayload = { ...payload };
+  const rawPdfB64 = String(nextPayload.pdfBase64 || '').trim();
+  if (rawPdfB64.length > INCOMING_DIRECT_B64_LIMIT) {
+    const chunkedPdf = await uploadIncomingBase64InChunks(rawPdfB64, null, unitId);
+    if (chunkedPdf.ok === false) return chunkedPdf;
+    nextPayload.pdfUploadId = chunkedPdf.uploadId;
+    nextPayload.pdfTotalChunks = chunkedPdf.totalChunks;
+    delete nextPayload.pdfBase64;
+  }
+
   return requestWorkspace('record_outgoing', {
     method: 'POST',
     body: {
-      ...payload,
+      ...nextPayload,
       entry: nextEntry
     },
     timeoutMs: 40000,
+    ...(unitId ? { unitId } : {})
+  });
+}
+
+export async function saveOutgoingPdfCloud({ outgoingId, pdfBase64, archivedPdfMeta } = {}, unitId = '') {
+  const b64 = String(pdfBase64 || '').trim();
+  if (!outgoingId || !b64) return { ok: false, error: 'Data PDF tidak lengkap.' };
+  const body = {
+    outgoingId,
+    archivedPdfMeta: archivedPdfMeta || null
+  };
+  if (b64.length > INCOMING_DIRECT_B64_LIMIT) {
+    const chunked = await uploadIncomingBase64InChunks(b64, null, unitId);
+    if (chunked.ok === false) return chunked;
+    body.pdfUploadId = chunked.uploadId;
+    body.pdfTotalChunks = chunked.totalChunks;
+  } else {
+    body.pdfBase64 = b64;
+  }
+  return requestWorkspace('save_outgoing_pdf', {
+    method: 'POST',
+    body,
+    timeoutMs: 35000,
     ...(unitId ? { unitId } : {})
   });
 }
@@ -343,6 +422,15 @@ export function fetchOutgoingDetailCloud(outgoingId, unitId = '') {
   return requestWorkspace('get_outgoing_detail', {
     method: 'GET',
     query: { id: outgoingId },
+    timeoutMs: 30000,
+    ...(unitId ? { unitId } : {})
+  });
+}
+
+export function fetchVaultDetailCloud(vaultId, unitId = '') {
+  return requestWorkspace('get_vault_detail', {
+    method: 'GET',
+    query: { id: vaultId },
     timeoutMs: 30000,
     ...(unitId ? { unitId } : {})
   });
@@ -361,8 +449,37 @@ export function revokeOutgoingCloud(payload) {
   return requestWorkspace('revoke_outgoing', { method: 'POST', body: payload, timeoutMs: 20000 });
 }
 
-export function deleteOutgoingCloud(outgoingId) {
-  return requestWorkspace('delete_outgoing', { method: 'POST', body: { outgoingId } });
+export function updateOutgoingQrPlacementCloud(outgoingId, qrPlacement, unitId = '') {
+  return requestWorkspace('update_outgoing_qr', {
+    method: 'POST',
+    body: { outgoingId, qrPlacement },
+    ...(unitId ? { unitId } : {}),
+    timeoutMs: 12000
+  });
+}
+
+export function replaceOutgoingQrCloud(payload, unitId = '') {
+  return requestWorkspace('replace_outgoing_qr', {
+    method: 'POST',
+    body: payload,
+    ...(unitId ? { unitId } : {}),
+    timeoutMs: 25000
+  });
+}
+
+export function deleteOutgoingCloud(outgoingId, options = {}) {
+  const opts = typeof options === 'string' ? { unitId: options } : (options || {});
+  const { unitId = '', verificationId = '', fromQrDelete = false } = opts;
+  return requestWorkspace('delete_outgoing', {
+    method: 'POST',
+    body: {
+      outgoingId,
+      ...(verificationId ? { verificationId } : {}),
+      ...(fromQrDelete ? { fromQrDelete: true } : {})
+    },
+    ...(unitId ? { unitId } : {}),
+    timeoutMs: 18000
+  });
 }
 
 export function updatePermissionsCloud(permissions) {
@@ -600,4 +717,166 @@ export async function syncSimdikDirectoryCloud() {
     body: {},
     timeoutMs: 30000
   });
+}
+
+function uint8ToBase64(bytes) {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function deriveBackupAesKey(passphrase, saltBytes) {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(passphrase || '')),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/**
+ * Mengunduh seluruh cadangan Cloud (Gudang Surat, Surat Keluar, Surat Masuk, Kop, & Pengguna)
+ * dalam format terkompresi (.json.gz, siap migrasi Hostinger VPS) atau terenkripsi AES-256-GCM (.enc) jika sandi diisi.
+ */
+export async function exportCloudBackupData({ passphrase = '' } = {}) {
+  const res = await requestWorkspace('export_backup', {
+    method: 'GET',
+    timeoutMs: 45000
+  });
+  if (!res?.ok || !res.compressedBackupGzipB64) {
+    return { ok: false, error: res?.error || 'Gagal mengunduh cadangan penuh dari server.' };
+  }
+  const gzBytes = base64ToUint8(res.compressedBackupGzipB64);
+  const dateSlug = new Date().toISOString().slice(0, 10);
+  const cleanPass = String(passphrase || '').trim();
+
+  if (cleanPass && typeof crypto !== 'undefined' && crypto.subtle) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveBackupAesKey(cleanPass, salt);
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, gzBytes);
+    const envelope = JSON.stringify({
+      format: 'alhawari-encrypted-backup-v1',
+      encoding: 'gzip_b64',
+      kdf: 'PBKDF2-SHA256-100000',
+      saltB64: uint8ToBase64(salt),
+      ivB64: uint8ToBase64(iv),
+      cipherB64: uint8ToBase64(new Uint8Array(cipherBuf))
+    });
+    return {
+      ok: true,
+      encrypted: true,
+      filename: `Backup_AlHawari_Encrypted_${dateSlug}.enc`,
+      blob: new Blob([envelope], { type: 'application/octet-stream' }),
+      stats: res.stats || {}
+    };
+  }
+
+  return {
+    ok: true,
+    encrypted: false,
+    filename: `Backup_AlHawari_Full_${dateSlug}.json.gz`,
+    blob: new Blob([gzBytes], { type: 'application/gzip' }),
+    stats: res.stats || {}
+  };
+}
+
+/**
+ * Memulihkan cadangan Cloud dari berkas .json, .json.gz, atau .enc (terenkripsi AES-256-GCM).
+ * Mendukung upload terpotong (chunked) otomatis agar aman dari batas 6 MB serverless.
+ */
+export async function restoreCloudBackupFile(file, { passphrase = '', onProgress = null } = {}) {
+  if (!file) {
+    return { ok: false, error: 'Pilih berkas cadangan terlebih dahulu.' };
+  }
+  onProgress?.({ percent: 8, label: 'Membaca & memverifikasi berkas cadangan...' });
+  const buf = await file.arrayBuffer();
+  const rawBytes = new Uint8Array(buf);
+  let gzipB64 = '';
+  let directBackupObj = null;
+
+  const isGzipMagic = rawBytes.length >= 2 && rawBytes[0] === 0x1f && rawBytes[1] === 0x8b;
+  if (isGzipMagic) {
+    gzipB64 = uint8ToBase64(rawBytes);
+  } else {
+    const text = new TextDecoder().decode(rawBytes).trim();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, error: 'Format berkas cadangan tidak dikenali (bukan JSON, GZIP, atau .enc).' };
+    }
+    if (parsed?.format === 'alhawari-encrypted-backup-v1') {
+      const cleanPass = String(passphrase || '').trim();
+      if (!cleanPass) {
+        return { ok: false, error: 'Berkas cadangan terenkripsi. Masukkan kata sandi cadangan terlebih dahulu.' };
+      }
+      if (!crypto?.subtle) {
+        return { ok: false, error: 'Web Crypto API tidak tersedia di browser ini.' };
+      }
+      try {
+        const salt = base64ToUint8(parsed.saltB64);
+        const iv = base64ToUint8(parsed.ivB64);
+        const cipherBytes = base64ToUint8(parsed.cipherB64);
+        const key = await deriveBackupAesKey(cleanPass, salt);
+        const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipherBytes);
+        gzipB64 = uint8ToBase64(new Uint8Array(plainBuf));
+      } catch {
+        return { ok: false, error: 'Kata sandi cadangan salah atau file terenkripsi rusak.' };
+      }
+    } else if (parsed?.format === 'alhawari-cloud-backup-v1') {
+      const gzRes = await compressJsonToGzipBase64(parsed);
+      if (gzRes.gzipB64) gzipB64 = gzRes.gzipB64;
+      else directBackupObj = parsed;
+    } else {
+      return { ok: false, error: 'Berkas ini bukan cadangan valid sistem Persuratan Al-Hawari.' };
+    }
+  }
+
+  let body;
+  if (gzipB64) {
+    const chunked = await uploadIncomingBase64InChunks(gzipB64, onProgress);
+    body = chunked.uploadId
+      ? {
+          backupUploadId: chunked.uploadId,
+          backupTotalChunks: chunked.totalChunks,
+          backupEncoding: 'gzip_b64'
+        }
+      : {
+          compressedBackupGzipB64: chunked.directFileBase64,
+          backupEncoding: 'gzip_b64'
+        };
+  } else {
+    body = { backup: directBackupObj };
+  }
+
+  onProgress?.({ percent: 92, label: 'Memulihkan seluruh data ke server cloud...' });
+  const res = await requestWorkspace('restore_backup', {
+    method: 'POST',
+    body,
+    timeoutMs: 45000
+  });
+  return res || { ok: false, error: 'Tidak ada respons dari server.' };
 }

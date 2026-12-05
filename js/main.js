@@ -4,14 +4,10 @@
 
 import { store } from './state.js';
 import {
-  renderWordCanvas,
-  triggerWordCanvasPrintWithChoice,
-  triggerWordCanvasDownloadWithChoice
-} from './ui/wordCanvas.js';
-import {
   renderSmartWordCanvas,
   getActiveSmartDocModel,
   triggerSmartCanvasPrintWithChoice,
+  triggerSmartCanvasPrintPreview,
   triggerSmartCanvasDownloadWithChoice
 } from './ui/smartWordCanvas.js';
 import { renderOutgoingLettersView } from './ui/outgoingLettersView.js';
@@ -101,7 +97,7 @@ async function initApp() {
     return;
   }
 
-  let currentTab = 'canvas';
+  let currentTab = 'smart-canvas';
   const appHeaderEl = document.getElementById('app-header');
   const brandHomeEl = document.getElementById('header-brand-home');
   const brandSubtitleEl = document.getElementById('header-brand-subtitle');
@@ -242,7 +238,7 @@ async function initApp() {
 
   brandHomeEl?.addEventListener('click', () => {
     const isKepsek = store.getState().authUser?.role === 'kepsek';
-    activateNavTab(isKepsek ? 'acc-queue' : 'canvas');
+    activateNavTab(isKepsek ? 'acc-queue' : 'smart-canvas');
   });
 
   // Sync nama dokumen aktif & status autosave di Application Header
@@ -250,12 +246,9 @@ async function initApp() {
     if (!docTitleInputEl || document.activeElement === docTitleInputEl) return;
     const st = store.getState();
     let title = '';
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       const activeEntry = store.getActiveVaultEntry('smart');
-      title = activeEntry?.name || st.smartDocument?.meta?.title || 'Dokumen Word Pro';
-    } else if (currentTab === 'canvas') {
-      const activeEntry = store.getActiveVaultEntry('standard');
-      title = activeEntry?.name || st.activeUploadedDocx?.fileName || st.document?.meta?.title || 'Surat Dinas Sekolah';
+      title = activeEntry?.name || st.activeUploadedDocx?.fileName || st.smartDocument?.meta?.title || 'Dokumen Word Pro';
     } else {
       const activeTabEl = document.querySelector(`.nav-tab[data-tab="${CSS.escape(currentTab)}"] span`);
       title = activeTabEl?.textContent?.trim() || 'AI DocBuilder';
@@ -288,24 +281,13 @@ async function initApp() {
       return;
     }
     const st = store.getState();
-    if (currentTab === 'smart-canvas' && st.smartDocument) {
+    if ((currentTab === 'smart-canvas' || currentTab === 'canvas') && st.smartDocument) {
       const nextSmart = {
         ...st.smartDocument,
         meta: { ...(st.smartDocument.meta || {}), title: raw }
       };
       store.setState({ smartDocument: nextSmart }, false);
       const activeEntry = store.getActiveVaultEntry('smart');
-      if (activeEntry?.id && typeof store.updateLetterInVault === 'function') {
-        store.updateLetterInVault(activeEntry.id, { name: raw });
-      }
-      showToast(`Nama dokumen diperbarui: ${raw}`, 'success');
-    } else if (currentTab === 'canvas' && st.document) {
-      const nextDoc = {
-        ...st.document,
-        meta: { ...(st.document.meta || {}), title: raw }
-      };
-      store.setState({ document: nextDoc }, false);
-      const activeEntry = store.getActiveVaultEntry('standard');
       if (activeEntry?.id && typeof store.updateLetterInVault === 'function') {
         store.updateLetterInVault(activeEntry.id, { name: raw });
       }
@@ -324,10 +306,8 @@ async function initApp() {
 
   // Header Quick Actions: Save, Undo, Redo, PDF, Settings, Fullscreen, Notifications
   headerSaveBtn?.addEventListener('click', () => {
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       mainContainer.querySelector('#smart-btn-save-vault')?.click();
-    } else if (currentTab === 'canvas') {
-      mainContainer.querySelector('#btn-save-to-vault')?.click();
     } else if (currentTab === 'mail-merge') {
       const mmSaveBtn = mainContainer.querySelector('#mm-btn-save-template');
       if (mmSaveBtn) {
@@ -343,20 +323,16 @@ async function initApp() {
   });
 
   headerUndoBtn?.addEventListener('click', () => {
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       mainContainer.querySelector('#smart-btn-undo')?.click();
-    } else if (currentTab === 'canvas') {
-      mainContainer.querySelector('#cmd-undo')?.click();
     } else {
       document.execCommand('undo');
     }
   });
 
   headerRedoBtn?.addEventListener('click', () => {
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       mainContainer.querySelector('#smart-btn-redo')?.click();
-    } else if (currentTab === 'canvas') {
-      mainContainer.querySelector('#cmd-redo')?.click();
     } else {
       document.execCommand('redo');
     }
@@ -367,10 +343,8 @@ async function initApp() {
       showToast('Kanvas editor terkunci di Handphone. Unduh PDF melalui Antrean ACC atau Surat Keluar.', 'info');
       return;
     }
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       mainContainer.querySelector('#smart-btn-export-pdf')?.click();
-    } else if (currentTab === 'canvas') {
-      mainContainer.querySelector('#btn-export-pdf-word')?.click();
     } else if (currentTab === 'mail-merge') {
       mainContainer.querySelector('#mm-btn-export-pdf')?.click() || mainContainer.querySelector('#mm-btn-print-all')?.click();
     } else {
@@ -379,10 +353,8 @@ async function initApp() {
   });
 
   headerSettingsBtn?.addEventListener('click', () => {
-    if (currentTab === 'smart-canvas' && mainContainer.querySelector('#smart-btn-format-modal')) {
+    if ((currentTab === 'smart-canvas' || currentTab === 'canvas') && mainContainer.querySelector('#smart-btn-format-modal')) {
       mainContainer.querySelector('#smart-btn-format-modal').click();
-    } else if (currentTab === 'canvas' && mainContainer.querySelector('#btn-open-doc-settings')) {
-      mainContainer.querySelector('#btn-open-doc-settings').click();
     } else {
       activateNavTab('settings');
     }
@@ -493,17 +465,10 @@ async function initApp() {
             onClick: () => activateNavTab('ai-chat')
           },
           {
-            id: 'sheet-canvas',
-            icon: uiIcon('doc', 18),
-            title: 'Buat Surat Baru (Lembar Kerja)',
-            sub: 'Draft surat resmi sekolah dengan kop & penomoran otomatis',
-            onClick: () => activateNavTab('canvas')
-          },
-          {
             id: 'sheet-wordpro',
             icon: uiIcon('filePlus', 18),
-            title: 'Buka Word Pro Multi-Halaman',
-            sub: 'Editor surat bebas & bantuan AI Copilot Persuratan',
+            title: 'Buat / Edit Surat (Word Pro)',
+            sub: 'Editor surat resmi terpadu multi-halaman dengan kop, penomoran & AI Copilot',
             onClick: () => activateNavTab('smart-canvas')
           },
           {
@@ -597,7 +562,7 @@ async function initApp() {
       const stNow = store.getState();
       const isKepsek = stNow.authUser?.role === 'kepsek';
       if (slot === 'home') {
-        activateNavTab(isKepsek ? 'acc-queue' : 'canvas');
+        activateNavTab(isKepsek ? 'acc-queue' : 'smart-canvas');
       } else if (slot === 'acc') {
         activateNavTab('acc-queue');
       } else if (slot === 'ai-chat') {
@@ -636,8 +601,7 @@ async function initApp() {
     }
   });
 
-  function renderMobileCanvasLockPanel(container, targetTab) {
-    const label = targetTab === 'smart-canvas' ? 'Word Pro (Kanvas Lanjutan)' : 'Lembar Kerja Surat';
+  function renderMobileCanvasLockPanel(container) {
     const pendingCount = getPendingAccLetters(store.getState().outgoingLetters).length;
     container.innerHTML = `
       <div class="view-atmosphere">
@@ -647,7 +611,7 @@ async function initApp() {
               <span class="kepsek-lock-badge">${uiIcon('lock', 20)}</span>
               <span>${uiIcon('monitor', 26)}</span>
             </div>
-            <h2>Akses ${label} Terkunci di Handphone</h2>
+            <h2>Akses Editor Word Pro Terkunci di Handphone</h2>
             <p class="kepsek-lock-desc">
               Untuk akun <strong>Kepala Sekolah</strong>, fitur pengeditan kanvas dokumen surat
               <strong>hanya dapat dibuka melalui Komputer Desktop, Laptop, atau PC</strong> guna menjaga tata letak kertas A4/F4 dan tanda tangan resmi tetap presisi.
@@ -681,7 +645,7 @@ async function initApp() {
   function updateBottomNavActiveState(tabName) {
     if (mobileMoreTabsBtn) {
       const isTu = store.getState().authUser?.role === 'tu';
-      const primaryTopTabs = isTu ? ['canvas', 'acc-queue', 'outgoing'] : ['acc-queue', 'outgoing', 'vault'];
+      const primaryTopTabs = isTu ? ['smart-canvas', 'acc-queue', 'outgoing'] : ['acc-queue', 'outgoing', 'vault'];
       mobileMoreTabsBtn.classList.toggle('has-active-child', !primaryTopTabs.includes(tabName));
     }
     if (!bottomNavEl) return;
@@ -703,7 +667,11 @@ async function initApp() {
     });
   }
 
-  function activateNavTab(tabName) {
+  function activateNavTab(rawTabName) {
+    const tabName = rawTabName === 'canvas' ? 'smart-canvas' : rawTabName;
+    if (tabName === 'outgoing' || tabName === 'acc-queue') {
+      void store.flushPendingQrPlacementSync?.();
+    }
     currentTab = tabName;
     if (document.body) document.body.dataset.activeTab = tabName;
     setMobileMenuOpen(false);
@@ -725,6 +693,9 @@ async function initApp() {
       } catch {}
     }
     renderTab(tabName, mainContainer);
+    if ((tabName === 'outgoing' || tabName === 'acc-queue') && getStoredAuthToken()) {
+      void forcePollNow({ lite: true });
+    }
   }
 
   navTabs.forEach(tab => {
@@ -739,15 +710,9 @@ async function initApp() {
     const canvasLocked = isCanvasLockedForUser(store.getState().authUser);
     switch (tabName) {
       case 'canvas':
-        if (canvasLocked) {
-          renderMobileCanvasLockPanel(container, 'canvas');
-        } else {
-          renderWordCanvas(container);
-        }
-        break;
       case 'smart-canvas':
         if (canvasLocked) {
-          renderMobileCanvasLockPanel(container, 'smart-canvas');
+          renderMobileCanvasLockPanel(container);
         } else {
           renderSmartWordCanvas(container);
         }
@@ -783,7 +748,7 @@ async function initApp() {
         if (canvasLocked) {
           renderAccApprovalView(container, { onNavigateTab: activateNavTab });
         } else {
-          renderWordCanvas(container);
+          renderSmartWordCanvas(container);
         }
     }
     renderLiveAccTray({ onNavigateToAccQueue: () => activateNavTab('acc-queue') });
@@ -940,6 +905,18 @@ async function initApp() {
 
   store.subscribe(updateHeaderSessionUi);
 
+  window.addEventListener('docbuilder:outgoing-updated', () => {
+    updateHeaderSessionUi(store.getState());
+    renderLiveAccTray({ onNavigateToAccQueue: () => activateNavTab('acc-queue') });
+    if (currentTab === 'acc-queue') {
+      const activeInput = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+      const openModal = Boolean(mainContainer.querySelector('.modal-overlay:not(.hidden)'));
+      if (!activeInput && !openModal) {
+        renderTab('acc-queue', mainContainer);
+      }
+    }
+  });
+
   unitSelectEl?.addEventListener('change', async (e) => {
     const nextUnit = e.target.value;
     const curUnit = store.getActiveUnitId();
@@ -1082,16 +1059,12 @@ async function initApp() {
         return;
       }
     }
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       triggerSmartCanvasDownloadWithChoice();
       return;
     }
-    if (currentTab === 'canvas' || mainContainer.querySelector('#editable-sig-date')) {
-      triggerWordCanvasDownloadWithChoice(mainContainer);
-      return;
-    }
 
-    const docModel = store.getState().document || getActiveSmartDocModel();
+    const docModel = getActiveSmartDocModel() || store.getState().document;
     showToast('Menyusun berkas Word .docx resmi...', 'info');
     try {
       const blob = await renderDocx(docModel, 'blob');
@@ -1105,7 +1078,19 @@ async function initApp() {
     }
   });
 
-  // 3. Header Quick Print (Langsung Pratinjau Cetak; Barcode QR hanya muncul jika sudah disahkan)
+  // 3. Header Quick Print & Pratinjau PDF Vektor 1:1
+  document.getElementById('header-btn-preview-print')?.addEventListener('click', () => {
+    if (isCanvasLockedForUser(store.getState().authUser) && (currentTab === 'canvas' || currentTab === 'smart-canvas')) {
+      showToast('Kanvas editor terkunci di Handphone. Pratinjau dokumen melalui Antrean ACC atau Surat Keluar.', 'info');
+      return;
+    }
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
+      triggerSmartCanvasPrintPreview();
+      return;
+    }
+    showToast('Buka Word Pro untuk melihat Pratinjau Cetak PDF Vektor 1:1.', 'info');
+  });
+
   document.getElementById('header-btn-print').addEventListener('click', () => {
     if (isCanvasLockedForUser(store.getState().authUser) && (currentTab === 'canvas' || currentTab === 'smart-canvas')) {
       showToast('Kanvas editor terkunci di Handphone. Cetak dokumen melalui Antrean ACC atau Surat Keluar.', 'info');
@@ -1118,12 +1103,8 @@ async function initApp() {
         return;
       }
     }
-    if (currentTab === 'smart-canvas') {
+    if (currentTab === 'smart-canvas' || currentTab === 'canvas') {
       triggerSmartCanvasPrintWithChoice();
-      return;
-    }
-    if (currentTab === 'canvas' || mainContainer.querySelector('#editable-sig-date')) {
-      triggerWordCanvasPrintWithChoice(mainContainer);
       return;
     }
     runSafeWindowPrint();
@@ -1132,13 +1113,14 @@ async function initApp() {
   function openInitialTab() {
     hideLoginView();
     const stNow = store.getState();
-    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    const requestedRaw = new URLSearchParams(window.location.search).get('tab');
+    const requestedTab = requestedRaw === 'canvas' ? 'smart-canvas' : requestedRaw;
     const isKepsek = stNow.authUser?.role === 'kepsek';
     const target = requestedTab && document.querySelector(`.nav-tab[data-tab="${CSS.escape(requestedTab)}"]`)
       ? requestedTab
       : isKepsek
       ? 'acc-queue'
-      : 'canvas';
+      : 'smart-canvas';
     lastMobileLockState = isCanvasLockedForUser(stNow.authUser);
     updateHeaderSessionUi(stNow);
     activateNavTab(target);

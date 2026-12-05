@@ -1228,3 +1228,686 @@ test('Integrasi SIMDIK Core & Proteksi Akun Bawaan: Super Admin/Kepsek/TU bawaan
   assert.ok(syncDirJson.staffDirectory.some(t => t.name.includes('Amu Nazmudin') && t.nip === '198706175299'));
   assert.ok(!syncDirJson.staffDirectory.some(t => t.name === 'admin'), 'Akun teknis murni admin tidak masuk daftar guru surat');
 });
+
+test('Prioritas 1 Cloud Sync: Save Private Workspace gzip/chunking anti-413 & Vault external detail lazy hydration', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+
+  const bootAdmin = await loginAs(wsStore, verifyStore, 'admin', 'TestAdmin#Pass1');
+  assert.equal(bootAdmin.status, 200);
+  const adminToken = bootAdmin.json.token;
+
+  // 1. Uji eksternalisasi letterVault berat ke blob terpisah + lazy hydration via get_vault_detail + delete cleanup
+  const heavyBlocks = Array.from({ length: 140 }, (_, i) => ({
+    type: 'paragraph',
+    runs: [{ text: `Paragraf panjang isi dokumen gudang surat baris ke-${i + 1} `.repeat(4) }]
+  }));
+  const heavyDocModel = {
+    meta: { title: 'Dokumen Berat Gudang' },
+    blocks: heavyBlocks
+  };
+  const heavyHtml = `<p>${'Konten HTML surat panjang sekali untuk menguji external detail. '.repeat(450)}</p>`;
+
+  const saveVaultRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'save_state',
+    token: adminToken,
+    body: {
+      unit: 'smk',
+      replaceLetterVault: true,
+      letterVault: [
+        {
+          id: 'vault-heavy-1',
+          unitId: 'smk',
+          name: 'Surat Tugas Berat',
+          category: 'Tugas',
+          sourceCanvas: 'smart-word',
+          document: heavyDocModel,
+          smartPagesSnapshot: {
+            pages: [{ id: 'sp-1', html: heavyHtml, isManualBreak: false }],
+            schoolProfile: {
+              unitId: 'smk',
+              schoolName: 'SMK IT Al-Hawari',
+              kopImage: 'data:image/png;base64,' + 'A'.repeat(12000)
+            }
+          },
+          updatedAt: Date.now()
+        }
+      ]
+    }
+  });
+  assert.equal(saveVaultRes.status, 200);
+
+  // Bootstrap harus mengembalikan ringkasan ringan dengan hasExternalDetail=true (tanpa blok raksasa)
+  const bootAfter = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'bootstrap',
+    query: { unit: 'smk' },
+    token: adminToken
+  });
+  assert.equal(bootAfter.status, 200);
+  const bootAfterJson = await bootAfter.json();
+  const vaultSummary = (bootAfterJson.workspace?.letterVault || []).find(v => v.id === 'vault-heavy-1');
+  assert.ok(vaultSummary, 'Entri gudang harus muncul di bootstrap');
+  assert.equal(vaultSummary.hasExternalDetail, true, 'Entri gudang berat harus ditandai hasExternalDetail=true');
+  assert.ok(!vaultSummary.smartPagesSnapshot, 'Ringkasan bootstrap tidak boleh membebani payload dengan smartPagesSnapshot raksasa');
+
+  // Lazy fetch detail via action=get_vault_detail mengembalikan isi penuh
+  const detailRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'get_vault_detail',
+    query: { unit: 'smk', id: 'vault-heavy-1' },
+    token: adminToken
+  });
+  assert.equal(detailRes.status, 200);
+  const detailJson = await detailRes.json();
+  assert.equal(detailJson.item?.id, 'vault-heavy-1');
+  assert.equal(detailJson.item?.document?.blocks?.length, 140);
+  assert.ok(detailJson.item?.smartPagesSnapshot?.pages?.[0]?.html?.includes('Konten HTML surat panjang'));
+
+  // Hapus via deletedIds wajib menghapus blob external juga
+  const delRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'save_state',
+    token: adminToken,
+    body: {
+      unit: 'smk',
+      replaceLetterVault: true,
+      letterVault: [],
+      deletedIds: ['vault-heavy-1']
+    }
+  });
+  assert.equal(delRes.status, 200);
+  const detailAfterDel = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'get_vault_detail',
+    query: { unit: 'smk', id: 'vault-heavy-1' },
+    token: adminToken
+  });
+  assert.equal(detailAfterDel.status, 404);
+
+  // 2. Uji save_private_workspace dengan gzip + upload chunked agar kebal HTTP 413 Payload Too Large
+  const largeSnap = {
+    unitId: 'smk',
+    smartDocument: {
+      meta: { title: 'Draf Pribadi Panjang' },
+      pages: [{ id: 'p1', html: `<p>${'Draf pribadi yang panjang dan kaya konten. '.repeat(250)}</p>` }],
+      schoolProfile: {
+        unitId: 'smk',
+        schoolName: 'SMK IT Al-Hawari',
+        kopImage: 'data:image/png;base64,' + 'K'.repeat(50000)
+      }
+    },
+    chatSessions: Array.from({ length: 55 }, (_, i) => ({
+      id: `chat-${i}`,
+      title: `Sesi ${i}`,
+      updatedAt: Date.now() - i * 1000,
+      messages: Array.from({ length: 35 }, (__, j) => ({ role: 'user', content: `Pesan ${j}` }))
+    }))
+  };
+  const gzBuf = zlib.gzipSync(Buffer.from(JSON.stringify(largeSnap), 'utf8'));
+  const gzB64 = gzBuf.toString('base64');
+  const mid = Math.ceil(gzB64.length / 2);
+  const uploadId = 'up_test_chunk_1';
+
+  const ch1 = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'upload_incoming_chunk',
+    token: adminToken,
+    body: {
+      unit: 'smk',
+      uploadId,
+      chunkIndex: 0,
+      totalChunks: 2,
+      chunkData: gzB64.slice(0, mid)
+    }
+  });
+  assert.equal(ch1.status, 200);
+  const ch1Json = await ch1.json();
+  assert.equal(ch1Json.ok, true);
+
+  const ch2 = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'upload_incoming_chunk',
+    token: adminToken,
+    body: {
+      unit: 'smk',
+      uploadId,
+      chunkIndex: 1,
+      totalChunks: 2,
+      chunkData: gzB64.slice(mid)
+    }
+  });
+  assert.equal(ch2.status, 200);
+  const ch2Json = await ch2.json();
+  assert.equal(ch2Json.ok, true);
+
+  const savePrivRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'save_private_workspace',
+    token: adminToken,
+    body: {
+      unit: 'smk',
+      privateWorkspaceUploadId: uploadId,
+      privateWorkspaceTotalChunks: 2,
+      privateWorkspaceEncoding: 'gzip_b64'
+    }
+  });
+  assert.equal(savePrivRes.status, 200);
+  const savePrivJson = await savePrivRes.json();
+  assert.equal(savePrivJson.ok, true);
+
+  // Verifikasi kopImage raksasa ter-strip di penyimpanan pribadi & chatSessions diringkas ke max 40 sesi / 30 pesan
+  const bootPrivate = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'bootstrap',
+    query: { unit: 'smk' },
+    token: adminToken
+  });
+  assert.equal(bootPrivate.status, 200);
+  const bootPrivateJson = await bootPrivate.json();
+  const loadedPriv = bootPrivateJson.privateWorkspace;
+  assert.ok(loadedPriv?.smartDocument, 'Private workspace harus tersimpan & terbaca kembali');
+  assert.ok(!loadedPriv.smartDocument.schoolProfile?.kopImage, 'Base64 kopImage duplikat wajib dibersihkan di penyimpanan cloud');
+  assert.ok(loadedPriv.chatSessions.length <= 40, 'Chat sessions wajib dibatasi maksimal 40 sesi terbaru');
+  assert.ok(loadedPriv.chatSessions[0].messages.length <= 30, 'Tiap sesi chat dibatasi maksimal 30 pesan terbaru');
+});
+
+test('Prioritas 3 Backup & Restore Cloud 1-Klik: RBAC Admin-only, integritas SHA-256, & migrasi penuh ke store kosong', async () => {
+  const wsStore1 = createMockBlobStore();
+  const verifyStore1 = createMockBlobStore();
+
+  const adminLogin = await loginAs(wsStore1, verifyStore1, 'admin', 'TestAdmin#Pass1');
+  const tuLogin = await loginAs(wsStore1, verifyStore1, 'tu', 'TestTu#Pass3');
+  assert.equal(adminLogin.status, 200);
+  assert.equal(tuLogin.status, 200);
+
+  // Isi data di unit SMK & SMP
+  const heavyDoc = {
+    meta: { title: 'Surat Backup Heavy' },
+    blocks: Array.from({ length: 120 }, (_, i) => ({ type: 'paragraph', runs: [{ text: `Konten penting backup #${i}` }] }))
+  };
+  await callWorkspace({
+    wsStore: wsStore1,
+    verifyStore: verifyStore1,
+    method: 'POST',
+    action: 'save_state',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smk',
+      replaceLetterVault: true,
+      letterVault: [{
+        id: 'vault-bak-1',
+        unitId: 'smk',
+        name: 'Template Backup SMK',
+        document: heavyDoc,
+        smartPagesSnapshot: { pages: [{ id: 'p1', html: `<p>${'Data cadangan penting '.repeat(400)}</p>` }] },
+        updatedAt: Date.now()
+      }]
+    }
+  });
+  await callWorkspace({
+    wsStore: wsStore1,
+    verifyStore: verifyStore1,
+    method: 'POST',
+    action: 'save_state',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smp',
+      replaceLetterVault: true,
+      letterVault: [{
+        id: 'vault-bak-smp',
+        unitId: 'smp',
+        name: 'Template Backup SMP',
+        document: { meta: { title: 'SMP Doc' }, blocks: [{ type: 'paragraph', runs: [{ text: 'Isi SMP' }] }] },
+        updatedAt: Date.now()
+      }]
+    }
+  });
+
+  // TU wajib ditolak saat mencoba export_backup (403)
+  const tuExportTry = await callWorkspace({
+    wsStore: wsStore1,
+    verifyStore: verifyStore1,
+    method: 'GET',
+    action: 'export_backup',
+    token: tuLogin.json.token
+  });
+  assert.equal(tuExportTry.status, 403);
+
+  // Admin mengunduh backup terkompresi
+  const expRes = await callWorkspace({
+    wsStore: wsStore1,
+    verifyStore: verifyStore1,
+    method: 'GET',
+    action: 'export_backup',
+    token: adminLogin.json.token
+  });
+  assert.equal(expRes.status, 200);
+  const expJson = await expRes.json();
+  assert.equal(expJson.ok, true);
+  assert.equal(expJson.format, 'alhawari-cloud-backup-v1');
+  assert.ok(expJson.compressedBackupGzipB64 && expJson.checksumSha256);
+
+  // Pulihkan ke BlobStore yang benar-benar baru / kosong (simulasi migrasi server baru / VPS)
+  const wsStore2 = createMockBlobStore();
+  const verifyStore2 = createMockBlobStore();
+
+  // Login admin di server tujuan baru untuk mendapat token sesi
+  const adminLogin2 = await loginAs(wsStore2, verifyStore2, 'admin', 'TestAdmin#Pass1');
+  assert.equal(adminLogin2.status, 200);
+
+  // Uji penolakan checksum palsu/rusak
+  const unzippedObj = JSON.parse(zlib.gunzipSync(Buffer.from(expJson.compressedBackupGzipB64, 'base64')).toString('utf8'));
+  const tamperedRes = await callWorkspace({
+    wsStore: wsStore2,
+    verifyStore: verifyStore2,
+    method: 'POST',
+    action: 'restore_backup',
+    token: adminLogin2.json.token,
+    body: {
+      backup: {
+        ...unzippedObj,
+        checksumSha256: 'deadbeef_corrupted_hash'
+      }
+    }
+  });
+  assert.equal(tamperedRes.status, 400);
+
+  // Uji restore asli via payload gzip
+  const restRes = await callWorkspace({
+    wsStore: wsStore2,
+    verifyStore: verifyStore2,
+    method: 'POST',
+    action: 'restore_backup',
+    token: adminLogin2.json.token,
+    body: {
+      compressedBackupGzipB64: expJson.compressedBackupGzipB64
+    }
+  });
+  assert.equal(restRes.status, 200);
+  const restJson = await restRes.json();
+  assert.equal(restJson.ok, true);
+  assert.equal(restJson.stats.unitsRestored, 2);
+
+  // Verifikasi detail gudang berat SMK + data SMP telah pulih 100% di store baru
+  const restoredSmkDetail = await callWorkspace({
+    wsStore: wsStore2,
+    verifyStore: verifyStore2,
+    method: 'GET',
+    action: 'get_vault_detail',
+    query: { unit: 'smk', id: 'vault-bak-1' },
+    token: adminLogin2.json.token
+  });
+  assert.equal(restoredSmkDetail.status, 200);
+  const restoredSmkJson = await restoredSmkDetail.json();
+  assert.equal(restoredSmkJson.item?.document?.blocks?.length, 120);
+
+  const restoredSmpBoot = await callWorkspace({
+    wsStore: wsStore2,
+    verifyStore: verifyStore2,
+    method: 'GET',
+    action: 'bootstrap',
+    query: { unit: 'smp' },
+    token: adminLogin2.json.token
+  });
+  assert.equal(restoredSmpBoot.status, 200);
+  const restoredSmpJson = await restoredSmpBoot.json();
+  assert.ok((restoredSmpJson.workspace?.letterVault || []).some(v => v.id === 'vault-bak-smp'));
+});
+
+test('Word Pro QR Sync: posisi/ukuran/hideCaption QR yang diedit sesudah Sahkan tersinkron ke Surat Keluar & Cloud', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+
+  const adminLogin = await loginAs(wsStore, verifyStore, 'admin', 'TestAdmin#Pass1');
+  assert.equal(adminLogin.status, 200);
+
+  const recRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'record_outgoing',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smk',
+      authorizeSah: true,
+      signerRole: 'kepala_sekolah',
+      entry: {
+        id: 'out-qr-sync-1',
+        nomorSurat: '421.3/002/PGL.SMKITA/XII/2026',
+        title: 'SURAT PERINGATAN PERTAMA (SP 1)',
+        recipientName: 'Ujang',
+        qrPlacement: {
+          pageIndex: 0,
+          xPct: 68,
+          yPct: 64,
+          sizePx: 86,
+          showCaption: true,
+          customPositioned: false
+        },
+        documentSnapshot: {
+          meta: { title: 'SP 1' },
+          blocks: [{ type: 'paragraph', runs: [{ text: 'Isi surat.' }] }]
+        }
+      },
+      verificationPayload: {
+        verificationId: 'SMKIT-2026-SP1-QRSYNC01',
+        verificationUrl: 'https://example.netlify.app/?v=SMKIT-2026-SP1-QRSYNC01',
+        signerRole: 'kepala_sekolah',
+        signerTitle: 'Kepala Sekolah',
+        signerName: 'Dian Nurhamdani, S.Pd.'
+      }
+    }
+  });
+  assert.equal(recRes.status, 201);
+  const recJson = await recRes.json();
+
+  const customPlacement = {
+    pageIndex: 0,
+    xPct: 58.4,
+    yPct: 59.1,
+    sizePx: 108,
+    layer: 'front',
+    showCaption: false,
+    customPositioned: true
+  };
+  const updRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'update_outgoing_qr',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smk',
+      outgoingId: 'out-qr-sync-1',
+      qrPlacement: customPlacement
+    }
+  });
+  assert.equal(updRes.status, 200);
+  const updJson = await updRes.json();
+  assert.equal(updJson.ok, true);
+  assert.equal(updJson.item.qrPlacement.xPct, 58.4);
+  assert.equal(updJson.item.qrPlacement.sizePx, 108);
+  assert.equal(updJson.item.qrPlacement.showCaption, false);
+  assert.equal(updJson.item.documentSnapshot.qrPlacement.showCaption, false);
+  assert.equal(updJson.item.nomorSurat, recJson.item.nomorSurat, 'Nomor surat tetap terkunci utuh');
+
+  const bootRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'bootstrap',
+    query: { unit: 'smk' },
+    token: adminLogin.json.token
+  });
+  assert.equal(bootRes.status, 200);
+  const bootJson = await bootRes.json();
+  const bootedOut = (bootJson.workspace?.outgoingLetters || []).find(i => i.id === 'out-qr-sync-1');
+  assert.equal(bootedOut?.qrPlacement?.xPct, 58.4);
+  assert.equal(bootedOut?.qrPlacement?.sizePx, 108);
+  assert.equal(bootedOut?.qrPlacement?.showCaption, false);
+  assert.equal(bootedOut?.qrPlacement?.customPositioned, true);
+
+  // Uji Refresh / Ganti Barcode QR Baru via klik kanan (replace_outgoing_qr):
+  // QR lama otomatis dicabut di verifyStore, QR baru aktif dengan customPlacement & nomor surat tetap utuh
+  const repRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'replace_outgoing_qr',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smk',
+      outgoingId: 'out-qr-sync-1',
+      signerRole: 'kepala_sekolah',
+      qrPlacement: customPlacement,
+      qrDataUrl: 'data:image/png;base64,NEWQR==',
+      verificationPayload: {
+        verificationId: 'SMKIT-2026-SP1-QRNEW02',
+        verificationUrl: 'https://example.netlify.app/?v=SMKIT-2026-SP1-QRNEW02',
+        signerRole: 'kepala_sekolah',
+        signerTitle: 'Kepala Sekolah',
+        signerName: 'Dian Nurhamdani, S.Pd.'
+      }
+    }
+  });
+  assert.equal(repRes.status, 200);
+  const repJson = await repRes.json();
+  assert.equal(repJson.ok, true);
+  assert.equal(repJson.item.verificationId, 'SMKIT-2026-SP1-QRNEW02');
+  assert.equal(repJson.item.qrPlacement.xPct, 58.4);
+  assert.equal(repJson.item.nomorSurat, recJson.item.nomorSurat);
+
+  const oldVerRec = await verifyStore.get('SMKIT-2026-SP1-QRSYNC01', { type: 'json' });
+  const newVerRec = await verifyStore.get('SMKIT-2026-SP1-QRNEW02', { type: 'json' });
+  assert.equal(oldVerRec?.status, 'revoked', 'QR lama wajib dicabut setelah diganti QR baru');
+  assert.equal(newVerRec?.status, 'sah', 'QR baru wajib berstatus SAH');
+
+  // RBAC: TU tanpa izin tidak boleh menghapus barcode/pengesahan milik Kepsek
+  const tuLogin = await loginAs(wsStore, verifyStore, 'tu', TEST_ENV.INITIAL_TU_PASSWORD);
+  assert.equal(tuLogin.status, 200);
+  const tuForbiddenDel = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'delete_outgoing',
+    token: tuLogin.json.token,
+    body: {
+      unit: 'smk',
+      outgoingId: 'out-qr-sync-1',
+      verificationId: 'SMKIT-2026-SP1-QRNEW02',
+      fromQrDelete: true
+    }
+  });
+  assert.equal(tuForbiddenDel.status, 403, 'TU tanpa delegasi/izin cabut tidak boleh hapus pengesahan Kepsek');
+
+  // Admin menghapus barcode & data pengesahan -> terhapus dari OUTGOING_LIST, verifyStore, & sequence dilepas
+  const deletedSeqNum = Number(recJson.item.sequenceNumber);
+  const delQrRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'delete_outgoing',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smk',
+      outgoingId: 'out-qr-sync-1',
+      verificationId: 'SMKIT-2026-SP1-QRNEW02',
+      fromQrDelete: true
+    }
+  });
+  assert.equal(delQrRes.status, 200);
+  const delQrJson = await delQrRes.json();
+  assert.equal(delQrJson.ok, true);
+  assert.equal(delQrJson.releasedSequenceNumber, deletedSeqNum, 'Nomor urut surat harus dilepas agar bisa disahkan ulang');
+
+  // Portal verifikasi QR lama tidak lagi ditemukan (404 not_found)
+  const verAfterDelRes = await handleVerifyRequest(
+    new Request('https://copilot-dokumen-alhawari.netlify.app/verify-letter?v=SMKIT-2026-SP1-QRNEW02'),
+    { env: TEST_ENV },
+    () => verifyStore
+  );
+  assert.equal(verAfterDelRes.status, 404, 'Data pengesahan di verifyStore wajib terhapus bersih');
+
+  // Bootstrap tidak lagi memuat arsip yang sudah dihapus
+  const bootAfterDel = await (await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'bootstrap',
+    query: { unit: 'smk' },
+    token: adminLogin.json.token
+  })).json();
+  assert.equal(
+    (bootAfterDel.workspace?.outgoingLetters || []).some(i => i.id === 'out-qr-sync-1'),
+    false,
+    'Surat Keluar wajib terhapus setelah Hapus Barcode & Data Pengesahan'
+  );
+
+  // Setelah dihapus, pengesahan & Barcode QR baru dapat dibuat kembali lagi untuk dokumen tersebut!
+  const reAuthRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'record_outgoing',
+    token: adminLogin.json.token,
+    body: {
+      unit: 'smk',
+      authorizeSah: true,
+      signerRole: 'kepala_sekolah',
+      entry: {
+        id: 'out-qr-sync-reauth-1',
+        unitId: 'smk',
+        year: 2026,
+        typeCode: 'PGL',
+        nomorSurat: '421.3/001/PGL.SMKITA/XII/2026',
+        title: 'SURAT PERINGATAN PERTAMA (RE-SAHKAN)',
+        recipientName: 'Ujang'
+      },
+      verificationPayload: {
+        verificationId: 'SMKIT-2026-SP1-REAUTH03',
+        verificationUrl: 'https://example.netlify.app/?v=SMKIT-2026-SP1-REAUTH03',
+        signerRole: 'kepala_sekolah',
+        signerTitle: 'Kepala Sekolah',
+        signerName: 'Dian Nurhamdani, S.Pd.'
+      }
+    }
+  });
+  assert.equal(reAuthRes.status, 201, 'Setelah dihapus, dokumen harus bisa disahkan ulang');
+  const reAuthJson = await reAuthRes.json();
+  assert.equal(reAuthJson.item.sequenceNumber, deletedSeqNum, 'Nomor urut yang dilepas dipakai kembali secara berurutan');
+  assert.equal(reAuthJson.item.verificationId, 'SMKIT-2026-SP1-REAUTH03');
+  const reAuthVer = await verifyStore.get('SMKIT-2026-SP1-REAUTH03', { type: 'json' });
+  assert.equal(reAuthVer?.status, 'sah', 'Barcode QR pengesahan baru aktif kembali di portal verifikasi');
+});
+
+test('Arsip Surat Keluar PDF Tetap 1:1 (Anti-Rusak): simpan eksternal blob, detail lazy PDF, Drive upload, & hapus bersih', async () => {
+  const wsStore = createMockBlobStore();
+  const verifyStore = createMockBlobStore();
+  const gasPayloads = [];
+  const mockFetch = async (_url, init) => {
+    const parsed = JSON.parse(init.body || '{}');
+    gasPayloads.push(parsed);
+    return new Response(JSON.stringify({
+      ok: true,
+      drivePdfFileId: 'drv-pdf-101',
+      drivePdfUrl: 'https://drive.google.com/file/d/drv-pdf-101/view',
+      driveJsonFileId: 'drv-json-101',
+      driveJsonUrl: 'https://drive.google.com/file/d/drv-json-101/view'
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const adminLogin = await loginAs(wsStore, verifyStore, 'admin', TEST_ENV.INITIAL_ADMIN_PASSWORD);
+  assert.equal(adminLogin.status, 200);
+
+  const samplePdfB64 = Buffer.from('%PDF-1.4\n%SampleFrozenPdf\n%%EOF', 'utf8').toString('base64');
+  const recPdfRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'record_outgoing',
+    token: adminLogin.json.token,
+    fetchImpl: mockFetch,
+    body: {
+      unit: 'smk',
+      authorizeSah: true,
+      signerRole: 'kepala_sekolah',
+      archiveFormat: 'pdf',
+      pdfBase64: samplePdfB64,
+      archivedPdfMeta: {
+        fileName: '001_PGL_Ujang_PDF11.pdf',
+        pageCount: 2,
+        sizeBytes: 34560
+      },
+      entry: {
+        id: 'out-pdf-archive-1',
+        unitId: 'smk',
+        year: 2026,
+        typeCode: 'PGL',
+        nomorSurat: '421.3/001/PGL.SMKITA/XII/2026',
+        title: 'SURAT PERINGATAN (ARSIP PDF 1:1)',
+        recipientName: 'Ujang'
+      },
+      verificationPayload: {
+        verificationId: 'SMKIT-2026-PDF-ARC001',
+        verificationUrl: 'https://example.netlify.app/?v=SMKIT-2026-PDF-ARC001',
+        signerRole: 'kepala_sekolah',
+        signerTitle: 'Kepala Sekolah',
+        signerName: 'Dian Nurhamdani, S.Pd.'
+      }
+    }
+  });
+  assert.equal(recPdfRes.status, 201);
+  const recPdfJson = await recPdfRes.json();
+  assert.equal(recPdfJson.item.archiveFormat, 'pdf');
+  assert.equal(recPdfJson.item.hasArchivedPdf, true);
+  assert.equal(recPdfJson.item.archivedPdfFileName, '001_PGL_Ujang_PDF11.pdf');
+  assert.equal(recPdfJson.item.drivePdfFileId, 'drv-pdf-101');
+  assert.equal(recPdfJson.item.archivedPdfBase64, undefined, 'Base64 PDF tidak boleh membengkak di OUTGOING_LIST');
+  assert.equal(gasPayloads[0]?.pdfBase64, samplePdfB64, 'GAS Bridge wajib menerima pdfBase64 untuk arsip Google Drive');
+
+  const detailRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'GET',
+    action: 'get_outgoing_detail',
+    query: { unit: 'smk', id: 'out-pdf-archive-1' },
+    token: adminLogin.json.token
+  });
+  assert.equal(detailRes.status, 200);
+  const detailJson = await detailRes.json();
+  assert.equal(detailJson.item.archivedPdfBase64, samplePdfB64, 'get_outgoing_detail wajib mengembalikan PDF 1:1 beku');
+  assert.equal(detailJson.item.archivedPdfPageCount, 2);
+
+  // save_outgoing_pdf dapat meng-update PDF pada arsip yang disahkan (mis. setelah ACC Kepsek)
+  const updatedPdfB64 = Buffer.from('%PDF-1.4\n%UpdatedAccPdf\n%%EOF', 'utf8').toString('base64');
+  const updPdfRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'save_outgoing_pdf',
+    token: adminLogin.json.token,
+    fetchImpl: mockFetch,
+    body: {
+      unit: 'smk',
+      outgoingId: 'out-pdf-archive-1',
+      pdfBase64: updatedPdfB64,
+      archivedPdfMeta: { fileName: '001_PGL_ACC.pdf', pageCount: 3, sizeBytes: 42000 }
+    }
+  });
+  assert.equal(updPdfRes.status, 200);
+  const updPdfJson = await updPdfRes.json();
+  assert.equal(updPdfJson.item.archivedPdfPageCount, 3);
+
+  // Hapus arsip Surat Keluar turut menghapus blob PDF eksternalnya
+  const delRes = await callWorkspace({
+    wsStore,
+    verifyStore,
+    method: 'POST',
+    action: 'delete_outgoing',
+    token: adminLogin.json.token,
+    body: { unit: 'smk', outgoingId: 'out-pdf-archive-1', fromQrDelete: true }
+  });
+  assert.equal(delRes.status, 200);
+  const leftoverPdfBlob = await wsStore.get('u_smk__out_pdf_out-pdf-archive-1', { type: 'json' });
+  assert.equal(leftoverPdfBlob, null, 'Blob PDF eksternal wajib ikut terhapus saat Surat Keluar dihapus');
+});

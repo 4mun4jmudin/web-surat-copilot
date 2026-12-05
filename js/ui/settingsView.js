@@ -15,6 +15,9 @@ import {
   LATEST_OPENAI_DEFAULT_MODEL
 } from '../ai/client.js';
 import { canManageApiVault } from '../auth/permissions.js';
+import { exportCloudBackupData, restoreCloudBackupFile } from '../sync/workspaceClient.js';
+import { forcePollNow } from '../sync/liveSync.js';
+import { downloadFile } from '../utils/download.js';
 import { showToast } from './notification.js';
 import { uiIcon } from './icons.js';
 
@@ -228,6 +231,37 @@ export function renderSettingsView(container) {
             `;
           }).join('')}
         </div>
+
+        <!-- BACKUP & RESTORE DATA CLOUD 1-KLIK (ADMIN / MIGRASI VPS) -->
+        ${state.authUser?.role === 'admin' ? `
+          <div class="vault-card" style="margin-top: 22px; padding: 18px 20px; border: 1px solid #cbd5e1; background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap;">
+              <div style="flex: 1; min-width: 260px;">
+                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                  <span class="status-chip status-chip-blue" style="font-size: 11px;">${uiIcon('shieldCheck', 12)}<span>Khusus Administrator</span></span>
+                  <span class="status-chip status-chip-green" style="font-size: 11px;">Migrasi VPS Ready</span>
+                </div>
+                <h3 style="margin: 0; font-size: 16px; font-weight: 800; color: #0f172a;">Backup &amp; Restore Data Cloud 1-Klik</h3>
+                <p style="margin: 5px 0 0 0; font-size: 12.5px; color: #475569; line-height: 1.55;">
+                  Unduh seluruh data <strong>Gudang Surat, Arsip Surat Keluar, Surat Masuk, Kop, Profil Sekolah, &amp; Akun Pengguna (SMK + SMP)</strong> dalam satu berkas terkompresi (<code>.json.gz</code>) atau terenkripsi AES-256 (<code>.enc</code>). Siap digunakan untuk pemulihan bencana maupun migrasi ke server mandiri / Hostinger VPS.
+                </p>
+              </div>
+              <div style="min-width: 250px; display: grid; gap: 8px;">
+                <input type="password" id="input-backup-passphrase" class="form-control" placeholder="Sandi enkripsi opsional (kosong = .json.gz)" autocomplete="new-password" style="font-size: 12px;">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <button type="button" id="btn-export-cloud-backup" class="btn btn-primary" style="flex: 1; font-weight: 700; font-size: 12.5px;">
+                    ${uiIcon('download', 13)}<span>Unduh Cadangan</span>
+                  </button>
+                  <button type="button" id="btn-trigger-restore-backup" class="btn btn-secondary" style="flex: 1; font-weight: 600; font-size: 12.5px;">
+                    ${uiIcon('upload', 13)}<span>Pulihkan Data</span>
+                  </button>
+                  <input type="file" id="input-restore-backup-file" accept=".json,.gz,.enc,application/json,application/gzip" class="hidden">
+                </div>
+                <div id="backup-restore-status" style="font-size: 11.5px; color: #475569; min-height: 16px;"></div>
+              </div>
+            </div>
+          </div>
+        ` : ''}
 
         <!-- MODAL TAMBAH / EDIT KUNCI API -->
         <div id="modal-vault-form" class="modal-overlay hidden">
@@ -549,6 +583,76 @@ function bindSettingsEvents(container) {
       }
     };
   });
+
+  // Backup & Restore Cloud 1-Klik (Admin)
+  const btnExportBackup = container.querySelector('#btn-export-cloud-backup');
+  const btnTriggerRestore = container.querySelector('#btn-trigger-restore-backup');
+  const restoreFileInp = container.querySelector('#input-restore-backup-file');
+  const backupPassInp = container.querySelector('#input-backup-passphrase');
+  const backupStatusEl = container.querySelector('#backup-restore-status');
+
+  if (btnExportBackup) {
+    btnExportBackup.onclick = async () => {
+      btnExportBackup.disabled = true;
+      if (backupStatusEl) backupStatusEl.textContent = 'Mengumpulkan & mengompresi data cloud (SMK + SMP)...';
+      try {
+        const res = await exportCloudBackupData({ passphrase: backupPassInp?.value || '' });
+        if (!res.ok || !res.blob) {
+          showToast(res.error || 'Gagal membuat cadangan cloud.', 'error');
+          if (backupStatusEl) backupStatusEl.textContent = res.error || 'Gagal mengunduh cadangan.';
+          return;
+        }
+        downloadFile(res.blob, res.filename, res.encrypted ? 'application/octet-stream' : 'application/gzip');
+        const st = res.stats || {};
+        const msg = `✓ Cadangan ${res.encrypted ? 'terenkripsi AES-256' : 'terkompresi'} diunduh (${st.vaultCount || 0} gudang, ${st.outgoingCount || 0} keluar, ${st.incomingCount || 0} masuk, ${st.users || 0} akun).`;
+        if (backupStatusEl) backupStatusEl.textContent = msg;
+        showToast(msg, 'success');
+      } catch (err) {
+        showToast(err?.message || 'Gagal mengunduh cadangan.', 'error');
+      } finally {
+        btnExportBackup.disabled = false;
+      }
+    };
+  }
+
+  if (btnTriggerRestore && restoreFileInp) {
+    btnTriggerRestore.onclick = () => {
+      restoreFileInp.value = '';
+      restoreFileInp.click();
+    };
+    restoreFileInp.onchange = async () => {
+      const file = restoreFileInp.files?.[0];
+      if (!file) return;
+      if (!confirm(`Pulihkan seluruh data cloud dari "${file.name}"?\n\nData saat ini di unit SMK & SMP akan ditimpa oleh isi berkas cadangan tersebut.`)) {
+        return;
+      }
+      btnTriggerRestore.disabled = true;
+      if (backupStatusEl) backupStatusEl.textContent = `Memproses pemulihan dari ${file.name}...`;
+      try {
+        const res = await restoreCloudBackupFile(file, {
+          passphrase: backupPassInp?.value || '',
+          onProgress: ({ label }) => {
+            if (backupStatusEl && label) backupStatusEl.textContent = label;
+          }
+        });
+        if (!res?.ok) {
+          showToast(res?.error || 'Pemulihan cadangan gagal.', 'error');
+          if (backupStatusEl) backupStatusEl.textContent = res?.error || 'Pemulihan gagal.';
+          return;
+        }
+        const st = res.stats || {};
+        const okMsg = `✓ Data dipulihkan (${st.vaultCount || 0} gudang, ${st.outgoingCount || 0} keluar, ${st.incomingCount || 0} masuk). Menyegarkan workspace...`;
+        if (backupStatusEl) backupStatusEl.textContent = okMsg;
+        showToast(okMsg, 'success');
+        await forcePollNow().catch(() => {});
+        renderSettingsView(container);
+      } catch (err) {
+        showToast(err?.message || 'Gagal memulihkan berkas cadangan.', 'error');
+      } finally {
+        btnTriggerRestore.disabled = false;
+      }
+    };
+  }
 }
 
 function escapeHtml(str) {

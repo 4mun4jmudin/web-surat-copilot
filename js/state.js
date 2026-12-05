@@ -29,7 +29,7 @@ import { selectRelevantAiReferences } from './ai/knowledgeBase.js';
 import { DEFAULT_KOP_GALLERY, DEFAULT_KOP_DATA_URL, getDefaultKopGalleryForUnit, getUnifiedKopGallery, sanitizeSvgKopDataUrl } from './letters/defaultKop.js';
 import { detectLetterTypeCode, formatSequenceNumber, toRomanMonth, buildOrderedNomorSurat, normalizeLegacySuratTugasNomor, LETTER_TYPE_CODES } from './letters/numbering.js';
 import { formatIncomingCode, getNextIncomingSequence, sortIncomingLetters } from './letters/incoming.js';
-import { PAGE_NUMBERING_DEFAULT, normalizePageSetupOptions, clampMarginCm } from './letters/wordFormat.js';
+import { PAGE_NUMBERING_DEFAULT, HEADER_FOOTER_DEFAULT, WATERMARK_DEFAULT, normalizePageSetupOptions, clampMarginCm } from './letters/wordFormat.js';
 import {
   createChatSession,
   createChatMessage,
@@ -38,11 +38,13 @@ import {
 import { DEFAULT_ACCESS_PERMISSIONS } from './auth/permissions.js';
 import {
   clearStoredAuthToken,
+  fetchVaultDetailCloud,
   getActiveWorkspaceUnitId,
   getStoredAuthToken,
   savePrivateWorkspaceCloud,
   saveWorkspaceStatePatch,
-  setActiveWorkspaceUnitId
+  setActiveWorkspaceUnitId,
+  updateOutgoingQrPlacementCloud
 } from './sync/workspaceClient.js';
 
 const DB_NAME = 'ai_school_doc_builder_db';
@@ -309,7 +311,9 @@ function extractNormalizedSetupPatchFromDoc(docModel, baseOptions = {}, snapOpts
     ...(docModel.fontSize ? { fontSize: docModel.fontSize } : {}),
     ...(docModel.lineSpacing ? { lineSpacing: docModel.lineSpacing } : {}),
     ...(docModel.paragraphSpacing !== undefined ? { paragraphSpacing: docModel.paragraphSpacing } : {}),
-    ...(docModel.pageNumbering !== undefined ? { pageNumbering: docModel.pageNumbering } : {})
+    ...(docModel.pageNumbering !== undefined ? { pageNumbering: docModel.pageNumbering } : {}),
+    ...(docModel.headerFooter !== undefined ? { headerFooter: docModel.headerFooter } : {}),
+    ...(docModel.watermark !== undefined ? { watermark: docModel.watermark } : {})
   };
   const rawM = snapOpts?.margins || docModel.pageSetup?.margins || docModel.letterData?.options?.margins || docModel.customMargins;
   if (rawM && typeof rawM === 'object') {
@@ -1243,7 +1247,9 @@ class StateStore {
         lineSpacing: '1.15',
         paragraphSpacing: '6',
         showKop: true,
-        pageNumbering: { ...PAGE_NUMBERING_DEFAULT }
+        pageNumbering: { ...PAGE_NUMBERING_DEFAULT },
+        headerFooter: { ...HEADER_FOOTER_DEFAULT },
+        watermark: { ...WATERMARK_DEFAULT }
       };
 
       const leanCloudSchool = stripLargeProfileMedia(normalizedSchool);
@@ -1362,11 +1368,16 @@ class StateStore {
 
       if (nextPatch.outgoingLetters) {
         this.saveOutgoingLetters(nextPatch.outgoingLetters);
+        this._emitOutgoingUpdated('sync_delta', null);
         let verificationUpdated = false;
         const stdOutId = this.state.document?.verification?.outgoingId;
         if (stdOutId) {
           const matchedStd = nextPatch.outgoingLetters.find(x => x.id === stdOutId);
-          if (matchedStd && (
+          if (!matchedStd && this.state.document.verification.cloudSynced) {
+            this.state.document.verification = null;
+            this.state.document.qrPlacement = null;
+            verificationUpdated = true;
+          } else if (matchedStd && (
             matchedStd.verificationStatus !== this.state.document.verification.verificationStatus ||
             matchedStd.qrDataUrl !== this.state.document.verification.qrDataUrl
           )) {
@@ -1386,7 +1397,11 @@ class StateStore {
         const smartOutId = this.state.smartDocument?.verification?.outgoingId;
         if (smartOutId) {
           const matchedSmart = nextPatch.outgoingLetters.find(x => x.id === smartOutId);
-          if (matchedSmart && (
+          if (!matchedSmart && this.state.smartDocument.verification.cloudSynced) {
+            this.state.smartDocument.verification = null;
+            this.state.smartDocument.qrPlacement = null;
+            verificationUpdated = true;
+          } else if (matchedSmart && (
             matchedSmart.verificationStatus !== this.state.smartDocument.verification.verificationStatus ||
             matchedSmart.qrDataUrl !== this.state.smartDocument.verification.qrDataUrl
           )) {
@@ -1448,10 +1463,24 @@ class StateStore {
       if (!r?.id) return r;
       seenIds.add(r.id);
       const localMatch = localById.get(r.id);
+      let next = r;
       if (r.hasExternalSnapshot && !r.smartPagesSnapshot?.pages?.length && localMatch?.smartPagesSnapshot?.pages?.length) {
-        return { ...r, smartPagesSnapshot: localMatch.smartPagesSnapshot, pendingCloudSync: false, cloudSyncError: '' };
+        next = { ...next, smartPagesSnapshot: localMatch.smartPagesSnapshot, pendingCloudSync: false, cloudSyncError: '' };
       }
-      return r;
+      if (localMatch?.qrPlacement) {
+        const locQrTs = Date.parse(localMatch.qrPlacementUpdatedAt || '') || Number(localMatch.qrPlacementUpdatedAt) || 0;
+        const remQrTs = Date.parse(r.qrPlacementUpdatedAt || '') || Number(r.qrPlacementUpdatedAt) || 0;
+        if (localMatch.pendingQrPlacementSync || locQrTs > remQrTs || (localMatch.qrPlacement.customPositioned && !r.qrPlacement?.customPositioned)) {
+          next = {
+            ...next,
+            qrPlacement: localMatch.qrPlacement,
+            qrPlacementUpdatedAt: localMatch.qrPlacementUpdatedAt || Date.now(),
+            ...(localMatch.pendingQrPlacementSync ? { pendingQrPlacementSync: true } : {}),
+            ...(next.documentSnapshot ? { documentSnapshot: { ...next.documentSnapshot, qrPlacement: localMatch.qrPlacement } } : {})
+          };
+        }
+      }
+      return next;
     });
 
     for (const loc of localArr) {
@@ -1475,11 +1504,24 @@ class StateStore {
     }
     const list = this.getOutgoingLetters();
     const prev = list.find(x => x.id === item.id);
-    const hydratedItem = (
+    let hydratedItem = (
       item.hasExternalSnapshot && !item.smartPagesSnapshot?.pages?.length && prev?.smartPagesSnapshot?.pages?.length
     )
       ? { ...item, smartPagesSnapshot: prev.smartPagesSnapshot }
       : item;
+    if (prev?.qrPlacement) {
+      const prevQrTs = Date.parse(prev.qrPlacementUpdatedAt || '') || Number(prev.qrPlacementUpdatedAt) || 0;
+      const itemQrTs = Date.parse(item.qrPlacementUpdatedAt || '') || Number(item.qrPlacementUpdatedAt) || 0;
+      if (prev.pendingQrPlacementSync || prevQrTs > itemQrTs || (prev.qrPlacement.customPositioned && !item.qrPlacement?.customPositioned)) {
+        hydratedItem = {
+          ...hydratedItem,
+          qrPlacement: prev.qrPlacement,
+          qrPlacementUpdatedAt: prev.qrPlacementUpdatedAt || Date.now(),
+          ...(prev.pendingQrPlacementSync ? { pendingQrPlacementSync: true } : {}),
+          ...(hydratedItem.documentSnapshot ? { documentSnapshot: { ...hydratedItem.documentSnapshot, qrPlacement: prev.qrPlacement } } : {})
+        };
+      }
+    }
     const exists = Boolean(prev);
     const updated = (exists ? list.map(x => (x.id === hydratedItem.id ? hydratedItem : x)) : [hydratedItem, ...list]).sort((a, b) => {
       const yDiff = Number(b.year || 0) - Number(a.year || 0);
@@ -1488,21 +1530,80 @@ class StateStore {
     });
     this.setState({ outgoingLetters: updated }, false);
     this.saveOutgoingLetters(updated);
+    this._emitOutgoingUpdated('upsert', hydratedItem);
     return hydratedItem;
   }
 
+  _emitOutgoingUpdated(action = 'update', item = null) {
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('docbuilder:outgoing-updated', { detail: { action, item } }));
+    }
+  }
+
   buildPrivateWorkspaceSnapshot() {
-    const cleanChats = (Array.isArray(this.state.chatSessions) ? this.state.chatSessions : []).slice(0, 60).map((s) => ({
+    const cleanProfile = (sp) => {
+      if (!sp || typeof sp !== 'object') return sp;
+      const out = { ...sp };
+      if (typeof out.kopImage === 'string' && out.kopImage.length > 512) out.kopImage = '';
+      if (typeof out.logo === 'string' && out.logo.length > 512) out.logo = '';
+      if (typeof out.principalSignatureImage === 'string' && out.principalSignatureImage.length > 512) out.principalSignatureImage = '';
+      if (typeof out.adminFinanceSignatureImage === 'string' && out.adminFinanceSignatureImage.length > 512) out.adminFinanceSignatureImage = '';
+      if (typeof out.smpPrincipalSignatureImage === 'string' && out.smpPrincipalSignatureImage.length > 512) out.smpPrincipalSignatureImage = '';
+      if (out.smpProfile && typeof out.smpProfile === 'object') out.smpProfile = cleanProfile(out.smpProfile);
+      if (Array.isArray(out.kopGallery)) delete out.kopGallery;
+      return out;
+    };
+    const cleanDocMedia = (doc) => {
+      if (!doc || typeof doc !== 'object') return doc;
+      const out = { ...doc };
+      if (out.letterData && typeof out.letterData === 'object') {
+        out.letterData = {
+          ...out.letterData,
+          ...(typeof out.letterData.kopImage === 'string' && out.letterData.kopImage.length > 512 ? { kopImage: '' } : {}),
+          ...(out.letterData.schoolProfile ? { schoolProfile: cleanProfile(out.letterData.schoolProfile) } : {})
+        };
+      }
+      if (Array.isArray(out.blocks)) {
+        out.blocks = out.blocks.map((blk) => (blk?.type === 'letterKop' && blk.school
+          ? { ...blk, school: cleanProfile(blk.school) }
+          : blk));
+      }
+      return out;
+    };
+    const cleanSmartDoc = (sd) => {
+      if (!sd || typeof sd !== 'object') return sd;
+      return {
+        ...sd,
+        ...(sd.schoolProfile ? { schoolProfile: cleanProfile(sd.schoolProfile) } : {}),
+        ...(sd.pendingDocModel ? { pendingDocModel: cleanDocMedia(sd.pendingDocModel) } : {}),
+        ...(sd.verification ? {
+          verification: {
+            ...sd.verification,
+            ...(typeof sd.verification.signerSignatureImage === 'string' && sd.verification.signerSignatureImage.length > 512 ? { signerSignatureImage: '' } : {})
+          }
+        } : {})
+      };
+    };
+    const cleanChats = (Array.isArray(this.state.chatSessions) ? this.state.chatSessions : []).slice(0, 40).map((s) => ({
       ...s,
-      messages: (s.messages || []).map((m) => ({
-        ...m,
-        attachments: (m.attachments || []).map(({ base64Data, dataUrl, ...meta }) => meta)
-      }))
+      messages: (s.messages || []).slice(-30).map((m) => {
+        const cleanM = { ...m };
+        delete cleanM.appliedModel;
+        delete cleanM.rawDocModel;
+        delete cleanM.planSnapshot;
+        if (Array.isArray(cleanM.attachments)) {
+          cleanM.attachments = cleanM.attachments.map(({ base64Data, dataUrl, ...meta }) => meta);
+        }
+        if (typeof cleanM.text === 'string' && cleanM.text.length > 24000) {
+          cleanM.text = `${cleanM.text.slice(0, 24000)}…`;
+        }
+        return cleanM;
+      })
     }));
     return {
       unitId: this.getActiveUnitId(),
-      document: this.state.document || null,
-      smartDocument: this.state.smartDocument || null,
+      document: cleanDocMedia(this.state.document || null),
+      smartDocument: cleanSmartDoc(this.state.smartDocument || null),
       currentLetterForm: this.state.currentLetterForm || null,
       letterOptions: this.getLetterOptions(),
       activeVaultId: this.state.activeVaultId || null,
@@ -1644,7 +1745,13 @@ class StateStore {
       showKop: cur.showKop !== undefined ? Boolean(cur.showKop) : true,
       pageNumbering: cur.pageNumbering && typeof cur.pageNumbering === 'object'
         ? { ...PAGE_NUMBERING_DEFAULT, ...cur.pageNumbering }
-        : { ...PAGE_NUMBERING_DEFAULT }
+        : { ...PAGE_NUMBERING_DEFAULT },
+      headerFooter: cur.headerFooter && typeof cur.headerFooter === 'object'
+        ? { ...HEADER_FOOTER_DEFAULT, ...cur.headerFooter }
+        : { ...HEADER_FOOTER_DEFAULT },
+      watermark: cur.watermark && typeof cur.watermark === 'object'
+        ? { ...WATERMARK_DEFAULT, ...cur.watermark }
+        : { ...WATERMARK_DEFAULT }
     };
   }
 
@@ -2145,6 +2252,43 @@ class StateStore {
     );
   }
 
+  async hydrateVaultItemDetail(id) {
+    const vault = this.getLetterVault();
+    const target = vault.find(v => v.id === id);
+    if (!target) return null;
+    const alreadyHasBody = Boolean(
+      target.document ||
+      (Array.isArray(target.smartPagesSnapshot?.pages) && target.smartPagesSnapshot.pages.length > 0) ||
+      (Array.isArray(target.uploadedDocx?.paragraphs) && target.uploadedDocx.paragraphs.length > 0)
+    );
+    if (!target.hasExternalDetail && alreadyHasBody) return target;
+    if (alreadyHasBody && Array.isArray(target.versionHistory) && target.versionHistory.some(vh => vh?.document)) {
+      return target;
+    }
+    if (!getStoredAuthToken()) return target;
+    try {
+      const unitHint = target.unitId || this.getActiveUnitId();
+      const res = await fetchVaultDetailCloud(target.id, unitHint);
+      if (!res?.ok || !res.item) return target;
+      const hydrated = {
+        ...target,
+        ...res.item,
+        hasExternalDetail: Boolean(target.hasExternalDetail)
+      };
+      const updated = this.getLetterVault().map(v => (v.id === target.id ? hydrated : v));
+      this.suppressCloudSync = true;
+      try {
+        this.setState({ letterVault: updated }, false);
+        this.saveLetterVault(updated);
+      } finally {
+        this.suppressCloudSync = false;
+      }
+      return hydrated;
+    } catch {
+      return target;
+    }
+  }
+
   loadLetterToCanvas(id, { targetUnitId = '', targetEditor = 'auto', fallbackDocModel = null } = {}) {
     const vault = this.getLetterVault();
     const target = vault.find(v => v.id === id);
@@ -2155,7 +2299,7 @@ class StateStore {
     const hasSmartSnap = Boolean(Array.isArray(target.smartPagesSnapshot?.pages) && target.smartPagesSnapshot.pages.length > 0);
     const desiredEditor = (targetEditor === 'canvas' || targetEditor === 'smart')
       ? targetEditor
-      : ((target.preferSmartCanvas || hasSmartSnap || (target.document && this.isSmartTemplateDocument(target.document))) ? 'smart' : 'canvas');
+      : 'smart';
 
     const persistOpts = (syncedOpts) => {
       if (!syncedOpts || typeof localStorage === 'undefined') return;
@@ -2225,7 +2369,7 @@ class StateStore {
               meta: { title: rawBaseDoc?.meta?.title || target.title || 'Dokumen Word Pro', nomorSurat: target.nomorSurat || '' }
             };
         this.setState({
-          activeUploadedDocx: null,
+          activeUploadedDocx: clonedUpload,
           activeVaultId: null,
           activeSmartVaultId: id,
           docxViewMode: 'canvas',
@@ -2506,6 +2650,11 @@ class StateStore {
       cloudSyncError: entry.cloudSyncError || '',
       hasExternalSnapshot: Boolean(entry.hasExternalSnapshot),
       snapshotPageCount: Number(entry.snapshotPageCount) || 0,
+      archiveFormat: entry.archiveFormat === 'pdf' ? 'pdf' : 'docx',
+      hasArchivedPdf: Boolean(entry.hasArchivedPdf),
+      archivedPdfFileName: entry.archivedPdfFileName || '',
+      archivedPdfPageCount: Number(entry.archivedPdfPageCount) || 0,
+      archivedPdfSizeBytes: Number(entry.archivedPdfSizeBytes) || 0,
       authorizedAt: entry.authorizedAt || (entry.verificationStatus === 'sah' || entry.isVerifiedSah ? now.toISOString() : null),
       revokedAt: entry.revokedAt || null,
       revokedReason: entry.revokedReason || '',
@@ -2532,6 +2681,7 @@ class StateStore {
 
     this.setState({ outgoingLetters: updated }, false);
     this.saveOutgoingLetters(updated);
+    this._emitOutgoingUpdated('add', newEntry);
     // Otomatis majukan nomor surat di Lembar Kerja ke nomor urut berikutnya (kecuali diminta tahan saat langsung cetak)
     if (!entry.skipAutoAdvanceNumber) {
       this.syncActiveDocumentNumberToNextOutgoing(true);
@@ -2574,6 +2724,7 @@ class StateStore {
     if (!targetEntry) return null;
     this.setState({ outgoingLetters: updated }, false);
     this.saveOutgoingLetters(updated);
+    this._emitOutgoingUpdated('verify_update', targetEntry);
 
     // Sinkronkan badge pengesahan pada kanvas aktif bila merujuk verificationId / nomor yang sama
     if (this.state.document?.verification?.outgoingId === id) {
@@ -2623,7 +2774,7 @@ class StateStore {
 
   /**
    * Menyimpan konfigurasi posisi/lapisan/visibilitas Barcode QR mengambang pada kanvas aktif
-   * serta menyinkronkannya ke arsip Surat Keluar terkait bila sudah tercatat.
+   * serta menyinkronkannya ke arsip Surat Keluar lokal & Server Cloud bila sudah tercatat.
    */
   setActiveQrPlacement(qrPlacement, mode = 'standard') {
     const cleanPlacement = qrPlacement ? { ...qrPlacement } : null;
@@ -2640,24 +2791,102 @@ class StateStore {
 
     const outId = targetDoc.verification?.outgoingId;
     if (outId && cleanPlacement) {
+      const nowIso = new Date().toISOString();
       const list = this.getOutgoingLetters();
-      if (list.some(item => item.id === outId)) {
+      const matched = list.find(item => item.id === outId);
+      const targetUnitId = matched?.unitId || targetDoc.targetUnitId || this.getActiveUnitId();
+      if (matched) {
         const updated = list.map(item => (item.id === outId ? {
           ...item,
           qrPlacement: cleanPlacement,
+          qrPlacementUpdatedAt: nowIso,
+          pendingQrPlacementSync: true,
           ...(item.documentSnapshot ? { documentSnapshot: { ...item.documentSnapshot, qrPlacement: cleanPlacement } } : {})
         } : item));
         this.setState({ outgoingLetters: updated }, false);
         this.saveOutgoingLetters(updated);
       }
+      if (getStoredAuthToken()) {
+        this._pendingQrCloudPayload = { outgoingId: outId, qrPlacement: cleanPlacement, unitId: targetUnitId };
+        clearTimeout(this._qrCloudSyncTimer);
+        this._qrCloudSyncTimer = setTimeout(() => {
+          void this.flushPendingQrPlacementSync();
+        }, 320);
+      }
     }
   }
 
+  async flushPendingQrPlacementSync() {
+    clearTimeout(this._qrCloudSyncTimer);
+    this._qrCloudSyncTimer = null;
+    const pending = this._pendingQrCloudPayload;
+    if (!pending || !pending.outgoingId || !pending.qrPlacement || !getStoredAuthToken()) return false;
+    this._pendingQrCloudPayload = null;
+    try {
+      const res = await updateOutgoingQrPlacementCloud(pending.outgoingId, pending.qrPlacement, pending.unitId || '');
+      if (res?.ok && res.item) {
+        const list = this.getOutgoingLetters();
+        const updated = list.map(it => (it.id === pending.outgoingId ? {
+          ...it,
+          qrPlacement: res.item.qrPlacement || pending.qrPlacement,
+          qrPlacementUpdatedAt: res.item.qrPlacementUpdatedAt || new Date().toISOString(),
+          pendingQrPlacementSync: false,
+          ...(it.documentSnapshot ? { documentSnapshot: { ...it.documentSnapshot, qrPlacement: res.item.qrPlacement || pending.qrPlacement } } : {})
+        } : it));
+        this.setState({ outgoingLetters: updated }, false);
+        this.saveOutgoingLetters(updated);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
   removeOutgoingLetter(id) {
+    if (this._pendingQrCloudPayload?.outgoingId === id) {
+      clearTimeout(this._qrCloudSyncTimer);
+      this._qrCloudSyncTimer = null;
+      this._pendingQrCloudPayload = null;
+    }
     const updated = this.getOutgoingLetters().filter(item => item.id !== id);
     this.setState({ outgoingLetters: updated }, false);
     this.saveOutgoingLetters(updated);
+    if (this.db && id) {
+      try {
+        const tx = this.db.transaction([STORE_INCOMING_FILES], 'readwrite');
+        tx.objectStore(STORE_INCOMING_FILES).delete(`out_pdf_${id}`);
+      } catch {}
+    }
+    this._emitOutgoingUpdated('remove', { id });
     return updated;
+  }
+
+  saveOutgoingPdfCache(id, pdfPayload = {}) {
+    if (!id || !pdfPayload?.pdfBase64) return;
+    this.saveToIndexedDb(STORE_INCOMING_FILES, `out_pdf_${id}`, {
+      id,
+      pdfBase64: pdfPayload.pdfBase64,
+      fileName: pdfPayload.fileName || `${id}.pdf`,
+      pageCount: Number(pdfPayload.pageCount) || 1,
+      sizeBytes: Number(pdfPayload.sizeBytes) || 0,
+      cachedAt: new Date().toISOString()
+    });
+  }
+
+  getOutgoingPdfCache(id) {
+    return new Promise((resolve) => {
+      if (!this.db || !id) {
+        resolve(null);
+        return;
+      }
+      try {
+        const tx = this.db.transaction([STORE_INCOMING_FILES], 'readonly');
+        const req = tx.objectStore(STORE_INCOMING_FILES).get(`out_pdf_${id}`);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
   }
 
   saveOutgoingLetters(list) {
@@ -2703,7 +2932,7 @@ class StateStore {
     const syncedOpts = extractNormalizedSetupPatchFromDoc(clonedDoc, this.getLetterOptions(), target.smartPagesSnapshot?.letterOptions);
     const resolvedEditor = (targetEditor === 'canvas' || targetEditor === 'smart')
       ? targetEditor
-      : ((target.sourceMode === 'smart' || hasSnap) ? 'smart' : 'canvas');
+      : 'smart';
 
     if (syncedOpts && typeof localStorage !== 'undefined') {
       try {

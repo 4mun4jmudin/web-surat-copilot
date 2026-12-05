@@ -630,7 +630,9 @@ class VectorPdfDocument {
       ops: [],
       behindOps: [],
       frontOps: [],
-      usedImages: new Set()
+      usedImages: new Set(),
+      textLines: [],
+      signatureGaps: []
     };
     this.pages.push(page);
     return page;
@@ -722,6 +724,34 @@ class VectorPdfDocument {
         }
       }
     }
+  }
+
+  drawWatermarkText(page, text, {
+    fontKey = 'F2',
+    sizePt = 54,
+    rgb = [0.39, 0.45, 0.55],
+    opacity = 0.16
+  } = {}) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return;
+    this.useFont(fontKey);
+    const op = Math.max(0.06, Math.min(0.45, Number(opacity) || 0.16));
+    const fadedRgb = rgb.map(ch => Number((1 - (1 - ch) * op).toFixed(3)));
+    const availDiag = Math.min(page.ptW, page.ptH) * 0.78;
+    let chosenSize = sizePt;
+    let w = measureTextWidthPt(cleanText, fontKey, chosenSize);
+    if (w > availDiag && w > 0) {
+      chosenSize = Math.max(20, chosenSize * (availDiag / w));
+      w = measureTextWidthPt(cleanText, fontKey, chosenSize);
+    }
+    const cx = page.ptW / 2;
+    const cy = page.ptH / 2;
+    const enc = encodePdfString(cleanText);
+    this.pushOp(
+      page,
+      `q 0.7071 0.7071 -0.7071 0.7071 ${fmtNum(cx)} ${fmtNum(cy)} cm ${fmtRgbFill(fadedRgb)} BT /${fontKey} ${fmtNum(chosenSize)} Tf 1 0 0 1 ${fmtNum(-w / 2)} ${fmtNum(-chosenSize * 0.32)} Tm ${enc} Tj ET Q`,
+      'behind'
+    );
   }
 
   drawImage(page, imgEntry, x, yTop, wPt, hPt, layer = 'main') {
@@ -1038,6 +1068,17 @@ function drawLaidOutLine(pdfDoc, page, line, xBase, topY, align = 'left') {
     }
   }
 
+  let leadSpaceW = 0;
+  let hasWord = false;
+  let rawLineTxt = '';
+  for (const it of line.items) {
+    rawLineTxt += it.text;
+    if (!hasWord) {
+      if (it.type === 'space') leadSpaceW += it.width;
+      else if (it.type === 'word') hasWord = true;
+    }
+  }
+
   // Merge adjacent tokens with identical style to minimize PDF text operators
   let cursorX = xStart;
   let firstWordSeen = false;
@@ -1079,6 +1120,19 @@ function drawLaidOutLine(pdfDoc, page, line, xBase, topY, align = 'left') {
     });
     cursorX += bufW + (useWordSpacing * spaceCountInBuf);
     i = j;
+  }
+
+  const normLineTxt = rawLineTxt.replace(/\s+/g, ' ').trim();
+  if (hasWord && normLineTxt && Array.isArray(page.textLines)) {
+    page.textLines.push({
+      text: normLineTxt,
+      normLower: normLineTxt.toLowerCase(),
+      xLeft: xStart + leadSpaceW,
+      xRight: cursorX,
+      yTop: topY,
+      yBottom: topY + line.lineHeightPt,
+      baselineY
+    });
   }
 }
 
@@ -1241,7 +1295,7 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
 
   const paperSize = String(opts.paperSize || docModel.paperSize || (docModel.profile === 'suratdinasf4' ? 'f4' : 'a4')).toLowerCase();
   const orientation = String(opts.orientation || docModel.orientation || 'portrait').toLowerCase();
-  const rawMargins = opts.margins || docModel.margins || { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 };
+  const rawMargins = opts.margins || docModel.customMargins || docModel.margins || { top: 2.0, bottom: 2.0, left: 2.5, right: 2.0 };
   const normalizeM = (v, fb) => {
     const n = Number(v);
     if (!Number.isFinite(n) || n <= 0) return fb;
@@ -1254,8 +1308,13 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
 
   const baseFontFamily = opts.fontFamily || docModel.fontFamily || 'Times New Roman';
   const baseFontSizePt = Number(opts.fontSize || docModel.fontSize || 12) || 12;
-  const baseLineHeight = Number(opts.lineHeight || docModel.lineHeight || 1.15) || 1.15;
-  const pageNumberPos = opts.pageNumberPosition || docModel.pageNumberPosition || 'none';
+  const baseLineHeight = Number(opts.lineHeight || opts.lineSpacing || docModel.lineHeight || docModel.lineSpacing || 1.15) || 1.15;
+  const rawParaAfter = opts.paragraphSpacing ?? docModel.paragraphSpacing;
+  const defaultParaAfterPt = (rawParaAfter !== undefined && rawParaAfter !== null && Number.isFinite(Number(rawParaAfter)) && Number(rawParaAfter) >= 0)
+    ? Math.min(24, Number(rawParaAfter))
+    : 4.5;
+  const pnObj = opts.pageNumbering || docModel.pageNumbering || null;
+  const pageNumberPos = opts.pageNumberPosition || docModel.pageNumberPosition || (pnObj?.enabled ? (pnObj.position || 'bottom-center') : 'none');
   const { ptW, ptH } = getPaperPtSize(paperSize, orientation);
 
   const docPages = [];
@@ -1321,6 +1380,24 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
 
   const defaultQrDataUrl = options.qrDataUrl || letterData.qrImage || '';
   const blocks = Array.isArray(docModel.blocks) ? docModel.blocks : [];
+
+  // Evaluasi status Floating QR lebih awal agar blok letterSignature bisa memberi ruang vertikal yang cukup
+  const hasInlineQrDrawn = blocks.some(b =>
+    (b?.type === 'letterSignature' && b.signatureMode === 'qr' && (b.qrImage || defaultQrDataUrl)) ||
+    (b?.type === 'table' && Array.isArray(b.rows) && b.rows.some(r => {
+      const cells = Array.isArray(r) ? r : (r?.cells || []);
+      return cells.some(c => c && typeof c === 'object' && (c.qrSlot || (Array.isArray(c.paragraphs) && c.paragraphs.some(p => p?.qrSlot))));
+    }))
+  );
+  const floatingQrPlacement = options.qrPlacement || docModel.qrPlacement || letterData.qrPlacement || null;
+  const shouldDrawFloatingQr = Boolean(
+    floatingQrPlacement &&
+    floatingQrPlacement.enabled !== false &&
+    defaultQrDataUrl &&
+    options.signatureMode !== 'manual' &&
+    (!hasInlineQrDrawn || floatingQrPlacement.customPositioned)
+  );
+  const totalSigBlocks = blocks.filter(b => b?.type === 'letterSignature').length;
 
   for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
     const block = blocks[bIdx];
@@ -1427,7 +1504,7 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
           ? cmToPt(block.leftIndentCm)
           : (block.leftIndentTwips ? Number(block.leftIndentTwips) * TWIPS_TO_PT : 0);
         const spBefore = block.spacingBefore !== undefined ? Number(block.spacingBefore) * TWIPS_TO_PT : 0;
-        const spAfter = block.spacingAfter !== undefined ? Number(block.spacingAfter) * TWIPS_TO_PT : 4.5;
+        const spAfter = block.spacingAfter !== undefined ? Number(block.spacingAfter) * TWIPS_TO_PT : defaultParaAfterPt;
         const lh = block.lineSpacing ? Number(block.lineSpacing) : baseLineHeight;
         drawParagraph(runs, {
           align: block.alignment || 'left',
@@ -1987,8 +2064,10 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
   // Render helper: Signature Block (1 or 2 columns, Admin TTD, Kepsek TTD, QR, Keep-with-Next)
   async function renderSignatureBlock(sig) {
     const showLeft = Boolean(sig.showLeftAdminSig);
+    const showRight = sig.showRightKepsekSig !== false;
     const sigMode = sig.signatureMode || 'manual';
-    const qrSrc = sigMode === 'qr' ? (sig.qrImage || defaultQrDataUrl) : '';
+    const skipInlineQrForCustomFloat = Boolean(floatingQrPlacement?.customPositioned && shouldDrawFloatingQr);
+    const qrSrc = (!skipInlineQrForCustomFloat && sigMode === 'qr') ? (sig.qrImage || defaultQrDataUrl) : '';
     const leftSigSrc = (showLeft && sig.useAdminSigImage !== false) ? (sig.leftSignatureImage || '') : '';
     const rightSigSrc = sigMode === 'digital' ? (sig.rightSignatureImage || '') : '';
 
@@ -2001,7 +2080,30 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
     const qrSizePt = cmToPt(Number(sig.qrSizeCm) || 2.2);
     const adminSigH = leftSigImg ? cmToPt(Number(sig.adminSigSizeCm) || 1.9) : 0;
     const kepsekSigH = rightSigImg ? cmToPt(Number(sig.kepsekSigSizeCm) || 1.9) : 0;
-    const midSpaceH = Math.max(44, qrImg ? (qrSizePt + 14) : 0, adminSigH + 6, kepsekSigH + 6);
+
+    // Jika dokumen memakai Floating QR pada halaman tanda tangan ini, sediakan ruang celah yang memadai
+    // agar QR mengambang tidak terhimpit ke 44pt dan menimpa nama/NIP penandatangan.
+    let floatingReserveH = 0;
+    const targetQrPageIdx = Math.max(0, Number(floatingQrPlacement?.pageIndex) || 0);
+    const sigMayHostFloatingQr = Boolean(
+      (sigMode === 'manual' || skipInlineQrForCustomFloat) &&
+      shouldDrawFloatingQr &&
+      (totalSigBlocks <= 1 || currentPage.docPageIdx === targetQrPageIdx || currentPage.docPageIdx + 1 === targetQrPageIdx)
+    );
+    if (sigMayHostFloatingQr) {
+      const domAnchor = floatingQrPlacement?.domAnchor || null;
+      const explicitPt = (Number(floatingQrPlacement?.sizePx) || 94) * PX_TO_PT;
+      const fqrSizePt = floatingQrPlacement?.customPositioned
+        ? Math.max(36, Math.min(140, Number(domAnchor?.qrSizePt) > 0 ? Number(domAnchor.qrSizePt) : explicitPt))
+        : Math.max(57, Math.min(140, Math.max(Number(domAnchor?.qrSizePt) || 0, explicitPt)));
+      const capPad = floatingQrPlacement?.showCaption !== false ? 15 : 8;
+      const domGapH = (domAnchor?.inGapBetween && Number(domAnchor.gapHeightPt) > 0)
+        ? Math.min(165, Number(domAnchor.gapHeightPt))
+        : 0;
+      floatingReserveH = Math.max(76, Math.min(165, Math.max(fqrSizePt + capPad + 12, domGapH)));
+    }
+
+    const midSpaceH = Math.max(44, qrImg ? (qrSizePt + 14) : 0, adminSigH + 6, kepsekSigH + 6, floatingReserveH);
     const estimatedTotalH = baseFontSizePt * 5.2 + midSpaceH + 14;
 
     // Keep-with-Next: jangan pernah membelah blok tanda tangan ke 2 halaman
@@ -2009,9 +2111,27 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
     cursorY += 8;
 
     const totalW = currentPage.contentWidth;
-    const rightColW = totalW * (showLeft ? 0.45 : 0.44);
+    const hasCustomGap = Number.isFinite(Number(sig.sigGapPct));
+    const hasCustomLeft = Number.isFinite(Number(sig.leftColPct));
+    let leftColW = totalW * 0.45;
+    let rightColW = totalW * (showLeft ? 0.45 : 0.44);
+    if (showLeft) {
+      if (hasCustomLeft || hasCustomGap) {
+        const lp = hasCustomLeft ? Math.max(26, Math.min(50, Number(sig.leftColPct))) : 38;
+        const gp = hasCustomGap ? Math.min(Math.max(0, Number(sig.sigGapPct)), Math.max(0, 72 - lp)) : 18;
+        const rp = Math.max(28, 100 - lp - gp);
+        leftColW = totalW * (lp / 100);
+        rightColW = totalW * (rp / 100);
+      }
+    } else if (hasCustomLeft || hasCustomGap) {
+      const lp = hasCustomLeft
+        ? Math.max(42, Math.min(68, Number(sig.leftColPct)))
+        : Math.max(42, Math.min(68, 42 + Number(sig.sigGapPct)));
+      const rp = Math.max(30, 100 - lp);
+      leftColW = totalW * (lp / 100);
+      rightColW = totalW * (rp / 100);
+    }
     const rightColX = currentPage.marginLeft + totalW - rightColW;
-    const leftColW = totalW * 0.45;
     const leftColX = currentPage.marginLeft;
 
     const drawColLines = (colX, colW, startY, align, linesArr) => {
@@ -2034,10 +2154,13 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
 
     const topY = cursorY;
     const dateLine = [sig.city, sig.date].filter(Boolean).join(', ');
-    const rightTopEnd = drawColLines(rightColX, rightColW, topY, 'left', [
-      { text: dateLine },
-      { text: sig.title || 'Kepala Sekolah,' }
-    ]);
+    let rightTopEnd = topY;
+    if (showRight) {
+      rightTopEnd = drawColLines(rightColX, rightColW, topY, 'left', [
+        { text: dateLine },
+        { text: sig.title || 'Kepala Sekolah,' }
+      ]);
+    }
 
     let leftTopEnd = topY;
     if (showLeft) {
@@ -2056,7 +2179,7 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
       pdfDoc.drawImage(currentPage, leftSigImg, leftColX + (leftColW - drawW) / 2, mediaTopY, drawW, drawH);
     }
 
-    if (qrImg) {
+    if (showRight && qrImg) {
       pdfDoc.drawImage(currentPage, qrImg, rightColX, mediaTopY, qrSizePt, qrSizePt);
       const capText = sig.qrCaption || buildQrCaptionLines({
         signerRole: sig.signerRole || 'kepala_sekolah',
@@ -2068,7 +2191,7 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
           { text: capText, italic: true, sizePt: 8, color: '#166534' }
         ]);
       }
-    } else if (rightSigImg) {
+    } else if (showRight && rightSigImg) {
       const aspect = rightSigImg.width / Math.max(1, rightSigImg.height);
       const drawH = kepsekSigH;
       const drawW = Math.min(rightColW * 0.85, drawH * aspect);
@@ -2077,10 +2200,23 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
 
     const nameTopY = mediaTopY + midSpaceH;
     const nipText = formatSignerNipLine(sig.nip);
-    const rightBottomEnd = drawColLines(rightColX, rightColW, nameTopY, 'left', [
-      { text: sig.name || '', bold: true, underline: true },
-      { text: nipText }
-    ]);
+    let rightBottomEnd = nameTopY;
+    if (showRight) {
+      rightBottomEnd = drawColLines(rightColX, rightColW, nameTopY, 'left', [
+        { text: sig.name || '', bold: true, underline: true },
+        { text: nipText }
+      ]);
+      if (Array.isArray(currentPage.signatureGaps)) {
+        currentPage.signatureGaps.push({
+          x: rightColX,
+          width: rightColW,
+          gapTop: rightTopEnd + 2,
+          gapBottom: nameTopY,
+          title: sig.title || '',
+          name: sig.name || ''
+        });
+      }
+    }
 
     let leftBottomEnd = nameTopY;
     if (showLeft) {
@@ -2092,35 +2228,212 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
     cursorY = Math.max(rightBottomEnd, leftBottomEnd) + 8;
   }
 
-  // 6. Floating QR Overlay (jika dokumen memakai mode QR melayang di koordinat kustom)
-  // Hindari QR ganda jika sudah ada blok letterSignature mode 'qr' atau sel tabel qrSlot (kecuali customPositioned)
-  const hasInlineQrDrawn = blocks.some(b =>
-    (b?.type === 'letterSignature' && b.signatureMode === 'qr' && (b.qrImage || defaultQrDataUrl)) ||
-    (b?.type === 'table' && Array.isArray(b.rows) && b.rows.some(r => {
-      const cells = Array.isArray(r) ? r : (r?.cells || []);
-      return cells.some(c => c && typeof c === 'object' && (c.qrSlot || (Array.isArray(c.paragraphs) && c.paragraphs.some(p => p?.qrSlot))));
-    }))
-  );
-  const floatingQrPlacement = options.qrPlacement || letterData.qrPlacement || null;
-  const shouldDrawFloatingQr = Boolean(
-    floatingQrPlacement &&
-    floatingQrPlacement.enabled !== false &&
-    defaultQrDataUrl &&
-    options.signatureMode !== 'manual' &&
-    (!hasInlineQrDrawn || floatingQrPlacement.customPositioned)
-  );
+  // 6. Floating QR Overlay (presisi terkunci ke jangkar teks DOM kanvas / celah TTD agar tidak pernah bergeser)
+  const normalizeAnchorText = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const findBestAnchorLineOnPage = (pg, anchorRef, fallbackYPct = 68) => {
+    if (!pg || !Array.isArray(pg.textLines) || pg.textLines.length === 0 || !anchorRef?.text) return null;
+    const target = normalizeAnchorText(anchorRef.text);
+    if (!target) return null;
+    const targetWords = target.split(/[^a-z0-9]+/i).filter(w => w.length >= 2);
+    const printableW = Math.max(1, pg.contentWidth);
+    const printableH = Math.max(1, pg.ptH - pg.marginTop - pg.marginBottom);
+
+    let best = null;
+    let bestScore = -Infinity;
+    for (const ln of pg.textLines) {
+      const cand = ln.normLower || normalizeAnchorText(ln.text);
+      if (!cand) continue;
+      let textScore = 0;
+      if (cand === target) {
+        textScore = 100;
+      } else {
+        const minLen = Math.min(cand.length, target.length);
+        const maxLen = Math.max(cand.length, target.length);
+        if (minLen >= 5 && (cand.includes(target) || target.includes(cand))) {
+          textScore = 76 + (minLen / Math.max(1, maxLen)) * 18;
+        } else if (targetWords.length >= 2) {
+          const candWords = new Set(cand.split(/[^a-z0-9]+/i).filter(w => w.length >= 2));
+          if (candWords.size > 0) {
+            let hits = 0;
+            for (const w of targetWords) {
+              if (candWords.has(w)) hits++;
+            }
+            const overlap = hits / Math.max(targetWords.length, candWords.size);
+            if (overlap >= 0.6) textScore = 52 + overlap * 24;
+          }
+        }
+      }
+      if (textScore <= 0) continue;
+
+      const lnXPct = ((ln.xLeft - pg.marginLeft) / printableW) * 100;
+      const lnYPct = ((ln.yTop - pg.marginTop) / printableH) * 100;
+      const dxPen = Number.isFinite(anchorRef.lineXPct)
+        ? Math.min(35, Math.abs(lnXPct - anchorRef.lineXPct) * 0.7)
+        : 0;
+      const dyPen = Number.isFinite(anchorRef.lineYPct)
+        ? Math.min(20, Math.abs(lnYPct - anchorRef.lineYPct) * 0.25)
+        : Math.min(15, Math.abs(lnYPct - fallbackYPct) * 0.2);
+
+      const score = textScore - dxPen - dyPen;
+      if (score > bestScore) {
+        bestScore = score;
+        best = ln;
+      }
+    }
+    return bestScore >= 35 ? best : null;
+  };
+
+  const resolveFloatingQrPdfCoords = (targetIdx) => {
+    const basePage = docPages[targetIdx];
+    const showCaption = floatingQrPlacement.showCaption !== false;
+    const capH = showCaption ? 11.5 : 0;
+    const domAnchor = floatingQrPlacement.domAnchor && typeof floatingQrPlacement.domAnchor === 'object'
+      ? floatingQrPlacement.domAnchor
+      : null;
+    const explicitSizePt = (Number(floatingQrPlacement.sizePx) || 94) * PX_TO_PT;
+    const baseQrSizePt = floatingQrPlacement.customPositioned
+      ? Math.max(36, Math.min(140, Number(domAnchor?.qrSizePt) > 0 ? Number(domAnchor.qrSizePt) : explicitSizePt))
+      : Math.max(57, Math.min(140, Math.max(Number(domAnchor?.qrSizePt) || 0, explicitSizePt)));
+    const xPct = Math.max(-10, Math.min(95, Number(floatingQrPlacement.xPct) || 68));
+    const yPct = Math.max(-5, Math.min(95, Number(floatingQrPlacement.yPct) || 72));
+
+    const clampCoords = (pg, rawX, rawY, sz) => ({
+      page: pg,
+      qx: Math.max(8, Math.min(pg.ptW - sz - 8, rawX)),
+      qy: Math.max(8, Math.min(pg.ptH - sz - capH - 8, rawY)),
+      qrSizePt: sz
+    });
+
+    // 1. Coba kunci presisi ke jangkar teks DOM (prioritas halaman target, lalu halaman terdekat bila paginasi bergeser)
+    if (domAnchor) {
+      const pageOrder = [targetIdx];
+      for (let d = 1; d < docPages.length; d++) {
+        if (targetIdx + d < docPages.length) pageOrder.push(targetIdx + d);
+        if (targetIdx - d >= 0) pageOrder.push(targetIdx - d);
+      }
+
+      for (const pIdx of pageOrder) {
+        const pg = docPages[pIdx];
+        const aboveLine = domAnchor.anchorAbove ? findBestAnchorLineOnPage(pg, domAnchor.anchorAbove, yPct) : null;
+        const belowLine = domAnchor.anchorBelow ? findBestAnchorLineOnPage(pg, domAnchor.anchorBelow, yPct) : null;
+        const overlapLine = domAnchor.anchorOverlap ? findBestAnchorLineOnPage(pg, domAnchor.anchorOverlap, yPct) : null;
+
+        const fitInsideGap = (gapTop, gapBottom, xPos, ratioPref = 0.5) => {
+          const availGap = gapBottom - gapTop;
+          const pad = 3.0;
+          let effSize = baseQrSizePt;
+          let qyRaw;
+          if (availGap >= effSize + capH + pad * 2) {
+            const freeY = availGap - (effSize + capH) - pad * 2;
+            const ratio = Math.max(0, Math.min(1, Number.isFinite(Number(ratioPref)) ? Number(ratioPref) : 0.5));
+            qyRaw = gapTop + pad + freeY * ratio;
+          } else if (availGap >= 48 + capH + 4) {
+            effSize = Math.max(48, availGap - capH - 5);
+            qyRaw = gapTop + (availGap - effSize - capH) / 2;
+          } else {
+            qyRaw = gapTop + (availGap - effSize - capH) / 2;
+          }
+          return clampCoords(pg, xPos, qyRaw, effSize);
+        };
+
+        // Case A: QR berada rapi di dalam celah kosong antara baris atas & baris bawah (mis. Kepala Sekolah <-> Nama Kepsek)
+        if (domAnchor.inGapBetween && aboveLine && belowLine && belowLine.yTop >= aboveLine.yBottom - 2) {
+          const xAbove = aboveLine.xLeft + (Number(domAnchor.anchorAbove.deltaXPt) || 0);
+          const xBelow = belowLine.xLeft + (Number(domAnchor.anchorBelow.deltaXPt) || 0);
+          const qxRaw = Math.abs(aboveLine.xLeft - belowLine.xLeft) <= 14 ? (xAbove + xBelow) / 2 : xAbove;
+          return fitInsideGap(aboveLine.yBottom, belowLine.yTop, qxRaw, domAnchor.gapRatioY);
+        }
+
+        // Case B: User sengaja menumpuk QR di atas/belakang teks tertentu — namun jika mode front & >50% QR
+        // berada di atas garis nama (hanya menyerempet leading teks di kanvas), arahkan rapi ke celah TTD di atasnya
+        if (overlapLine) {
+          const dX = Number(domAnchor.anchorOverlap.deltaXPt) || 0;
+          const dY = Number(domAnchor.anchorOverlap.deltaYPt) || 0;
+          const qxRaw = overlapLine.xLeft + dX;
+          const isGrazingFromAbove = floatingQrPlacement.layer !== 'behind' && dY < -(baseQrSizePt * 0.5);
+          if (isGrazingFromAbove && Array.isArray(pg.signatureGaps)) {
+            const matchingGap = pg.signatureGaps.find(g =>
+              Math.abs(g.gapBottom - overlapLine.yTop) <= 16 &&
+              overlapLine.xLeft >= g.x - 16 &&
+              overlapLine.xLeft <= g.x + g.width + 16
+            );
+            if (matchingGap && (matchingGap.gapBottom - matchingGap.gapTop) >= 28) {
+              return fitInsideGap(matchingGap.gapTop, matchingGap.gapBottom, qxRaw, 0.5);
+            }
+          }
+          const qyRaw = overlapLine.yTop + dY;
+          return clampCoords(pg, qxRaw, qyRaw, baseQrSizePt);
+        }
+
+        // Case C: Hanya salah satu jangkar atas atau bawah yang cocok
+        if (aboveLine) {
+          const qxRaw = aboveLine.xLeft + (Number(domAnchor.anchorAbove.deltaXPt) || 0);
+          const qyRaw = aboveLine.yBottom + (Number(domAnchor.anchorAbove.deltaYPt) || 4);
+          if (floatingQrPlacement.layer !== 'behind' && Array.isArray(pg.signatureGaps)) {
+            const matchingGap = pg.signatureGaps.find(g =>
+              Math.abs(g.gapTop - aboveLine.yBottom) <= 16 &&
+              aboveLine.xLeft >= g.x - 16 &&
+              aboveLine.xLeft <= g.x + g.width + 16
+            );
+            if (matchingGap && qyRaw + baseQrSizePt + capH > matchingGap.gapBottom - 2) {
+              return fitInsideGap(matchingGap.gapTop, matchingGap.gapBottom, qxRaw, 0.5);
+            }
+          }
+          return clampCoords(pg, qxRaw, qyRaw, baseQrSizePt);
+        }
+        if (belowLine) {
+          const qxRaw = belowLine.xLeft + (Number(domAnchor.anchorBelow.deltaXPt) || 0);
+          const qyRaw = belowLine.yTop - (Number(domAnchor.anchorBelow.deltaBottomToTopPt) || 4) - baseQrSizePt;
+          if (floatingQrPlacement.layer !== 'behind' && Array.isArray(pg.signatureGaps)) {
+            const matchingGap = pg.signatureGaps.find(g =>
+              Math.abs(g.gapBottom - belowLine.yTop) <= 16 &&
+              belowLine.xLeft >= g.x - 16 &&
+              belowLine.xLeft <= g.x + g.width + 16
+            );
+            if (matchingGap && qyRaw < matchingGap.gapTop + 2) {
+              return fitInsideGap(matchingGap.gapTop, matchingGap.gapBottom, qxRaw, 0.5);
+            }
+          }
+          return clampCoords(pg, qxRaw, qyRaw, baseQrSizePt);
+        }
+      }
+    }
+
+    // 2. Fallback cerdas tanpa DOM (mis. unduh PDF dari arsip Surat Keluar) untuk penempatan otomatis:
+    // kunci rapi ke celah blok letterSignature agar tidak meleset menimpa nama
+    if (!floatingQrPlacement.customPositioned) {
+      const gapPage = (basePage.signatureGaps?.length > 0)
+        ? basePage
+        : [...docPages].reverse().find(pg => pg.signatureGaps?.length > 0);
+      if (gapPage) {
+        const g = gapPage.signatureGaps[gapPage.signatureGaps.length - 1];
+        const availGap = Math.max(0, g.gapBottom - g.gapTop);
+        const effSize = availGap >= 48 + capH + 4
+          ? Math.min(baseQrSizePt, Math.max(48, availGap - capH - 4))
+          : baseQrSizePt;
+        const qxRaw = g.x + Math.min(12, Math.max(0, (g.width - effSize) * 0.12));
+        const qyRaw = g.gapTop + Math.max(2, (availGap - effSize - capH) / 2);
+        return clampCoords(gapPage, qxRaw, qyRaw, effSize);
+      }
+    }
+
+    // 3. Fallback koordinat persentase murni
+    const printableW = basePage.contentWidth;
+    const printableH = basePage.ptH - basePage.marginTop - basePage.marginBottom;
+    const qxRaw = basePage.marginLeft + (printableW * xPct) / 100;
+    const qyRaw = basePage.marginTop + (printableH * yPct) / 100;
+    return clampCoords(basePage, qxRaw, qyRaw, baseQrSizePt);
+  };
+
   if (shouldDrawFloatingQr) {
     const qrImg = await pdfDoc.registerImage(defaultQrDataUrl, { preserveAlpha: false });
     if (qrImg && docPages.length > 0) {
       const targetIdx = Math.max(0, Math.min(docPages.length - 1, Number(floatingQrPlacement.pageIndex) || 0));
-      const targetPage = docPages[targetIdx];
-      const qrSizePt = Math.max(36, Math.min(140, (Number(floatingQrPlacement.sizePx) || 90) * PX_TO_PT));
-      const printableW = targetPage.contentWidth;
-      const printableH = targetPage.ptH - targetPage.marginTop - targetPage.marginBottom;
-      const xPct = Math.max(0, Math.min(95, Number(floatingQrPlacement.xPct) || 68));
-      const yPct = Math.max(0, Math.min(95, Number(floatingQrPlacement.yPct) || 72));
-      const qx = targetPage.marginLeft + (printableW * xPct) / 100;
-      const qy = targetPage.marginTop + (printableH * yPct) / 100;
+      const resolved = resolveFloatingQrPdfCoords(targetIdx);
+      const targetPage = resolved.page;
+      const qrSizePt = resolved.qrSizePt;
+      const qx = resolved.qx;
+      const qy = resolved.qy;
       const layer = floatingQrPlacement.layer === 'behind' ? 'behind' : 'front';
       pdfDoc.drawImage(targetPage, qrImg, qx, qy, qrSizePt, qrSizePt, layer);
       if (floatingQrPlacement.showCaption !== false) {
@@ -2129,16 +2442,67 @@ async function renderSingleDocModelIntoPdf(pdfDoc, docModel = {}, options = {}) 
           school,
           signerName: options.signerName || ''
         }).line1;
-        pdfDoc.drawTextSpan(targetPage, cap, qx, qy + qrSizePt + 8.5, {
-          fontKey: resolveFontKey(baseFontFamily, false, true),
-          sizePt: 7.5,
+        const capFontKey = resolveFontKey(baseFontFamily, false, true);
+        const capSizePt = 7.2;
+        const capW = measureTextWidthPt(cap, capFontKey, capSizePt);
+        const capX = Math.max(8, Math.min(targetPage.ptW - capW - 8, qx + (qrSizePt - capW) / 2));
+        pdfDoc.drawTextSpan(targetPage, cap, capX, qy + qrSizePt + 8.5, {
+          fontKey: capFontKey,
+          sizePt: capSizePt,
           rgb: [0.086, 0.396, 0.204]
         }, layer);
       }
     }
   }
 
-  // 7. Page Numbers (jika diaktifkan)
+  // 7. Page Numbers, Custom Header/Footer & Watermark
+  const hf = opts.headerFooter || docModel.headerFooter || docModel.pageSetup?.headerFooter || letterData.options?.headerFooter || null;
+  const wm = opts.watermark || docModel.watermark || docModel.pageSetup?.watermark || letterData.options?.watermark || null;
+
+  if (wm?.enabled && String(wm.text || '').trim()) {
+    const wmRgb = parseColorToRgb01(wm.color || '#64748B', [0.39, 0.45, 0.55]) || [0.39, 0.45, 0.55];
+    const wmFont = resolveFontKey('Arial', true, false);
+    docPages.forEach((pg) => {
+      pdfDoc.drawWatermarkText(pg, String(wm.text).trim(), {
+        fontKey: wmFont,
+        sizePt: 58,
+        rgb: wmRgb,
+        opacity: wm.opacity ?? 0.16
+      });
+    });
+  }
+
+  const hfFontKey = resolveFontKey(baseFontFamily, false, false);
+  const hfSizePt = 9;
+  const hfRgb = [0.28, 0.34, 0.42];
+  const headerStr = String(hf?.headerText || '').trim();
+  const footerStr = String(hf?.footerText || '').trim();
+  const showHfFirst = hf?.showOnFirstPage !== false;
+
+  if (headerStr || footerStr) {
+    docPages.forEach((pg, idx) => {
+      if (idx === 0 && !showHfFirst) return;
+      if (headerStr) {
+        const hw = measureTextWidthPt(headerStr, hfFontKey, hfSizePt);
+        const hAl = String(hf?.headerAlign || 'right').toLowerCase();
+        let hx = pg.marginLeft;
+        if (hAl === 'center') hx = pg.marginLeft + (pg.contentWidth - hw) / 2;
+        else if (hAl === 'right') hx = pg.ptW - pg.marginRight - hw - (pageNumberPos === 'top-right' ? 28 : 0);
+        const hy = Math.max(18, pg.marginTop * 0.55);
+        pdfDoc.drawTextSpan(pg, headerStr, hx, hy, { fontKey: hfFontKey, sizePt: hfSizePt, rgb: hfRgb });
+      }
+      if (footerStr) {
+        const fw = measureTextWidthPt(footerStr, hfFontKey, hfSizePt);
+        const fAl = String(hf?.footerAlign || 'left').toLowerCase();
+        let fx = pg.marginLeft;
+        if (fAl === 'center') fx = pg.marginLeft + (pg.contentWidth - fw) / 2;
+        else if (fAl === 'right') fx = pg.ptW - pg.marginRight - fw - (pageNumberPos === 'bottom-right' ? 28 : 0);
+        const fy = pg.ptH - Math.max(16, pg.marginBottom * 0.48);
+        pdfDoc.drawTextSpan(pg, footerStr, fx, fy, { fontKey: hfFontKey, sizePt: hfSizePt, rgb: hfRgb });
+      }
+    });
+  }
+
   if (pageNumberPos && pageNumberPos !== 'none') {
     docPages.forEach((pg, idx) => {
       const numLabel = String(idx + 1);

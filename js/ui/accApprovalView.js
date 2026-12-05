@@ -30,6 +30,7 @@ let activeFilterTab = 'pending'; // 'pending' | 'approved' | 'rejected' | 'all'
 let accSearchQuery = '';
 let accSortDesc = true;
 let mobileInfoDismissed = false;
+const selectedAccIds = new Set();
 
 function escHtml(str) {
   return String(str ?? '')
@@ -149,7 +150,27 @@ function renderAccCardsListHtml(items, { canApprove, allPendingCount }) {
     tata_usaha: 'Tata Usaha (TU)'
   };
 
+  const pendingVisibleIds = new Set(items.filter(isItemPending).map(i => i.id));
+  for (const id of [...selectedAccIds]) {
+    if (!pendingVisibleIds.has(id)) selectedAccIds.delete(id);
+  }
+  const allPendingSelected = canApprove && pendingVisibleIds.size > 0 && [...pendingVisibleIds].every(id => selectedAccIds.has(id));
+
   return `
+    ${canApprove && pendingVisibleIds.size > 0 ? `
+      <div class="acc-bulk-bar" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:10px 14px;margin-bottom:12px;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:#065f46;cursor:pointer;">
+          <input type="checkbox" id="chk-acc-select-all" ${allPendingSelected ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;">
+          <span>Pilih Semua Menunggu ACC (${pendingVisibleIds.size})</span>
+        </label>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span id="acc-bulk-count-pill" style="font-size:12px;font-weight:600;color:#047857;">${selectedAccIds.size} dipilih</span>
+          <button type="button" id="btn-acc-bulk-approve" class="btn btn-sm btn-primary acc-glow-btn" ${selectedAccIds.size === 0 ? 'disabled' : ''}>
+            ${uiIcon('checkCircle', 13)}<span>ACC &amp; Terbitkan QR Sekaligus (${selectedAccIds.size})</span>
+          </button>
+        </div>
+      </div>
+    ` : ''}
     <div class="acc-pro-cards-list">
       ${items.map(item => {
         const pending = isItemPending(item);
@@ -178,6 +199,11 @@ function renderAccCardsListHtml(items, { canApprove, allPendingCount }) {
         return `
           <article class="acc-pro-card ${cardStateClass}" data-acc-id="${escHtml(item.id)}">
             <div class="acc-pro-card-main">
+              ${canApprove && pending ? `
+                <label style="display:flex;align-items:center;padding-top:4px;cursor:pointer;" title="Centang untuk ACC Massal">
+                  <input type="checkbox" class="chk-acc-card" data-id="${escHtml(item.id)}" ${selectedAccIds.has(item.id) ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;">
+                </label>
+              ` : ''}
               <div class="acc-pro-doc-tile acc-doc-code-badge ${toneClass}" aria-hidden="true">
                 <span class="acc-doc-fold"></span>
                 <span class="acc-doc-code-text">${escHtml(shortType)}</span>
@@ -598,6 +624,74 @@ function bindAccCardActions(container, { onNavigateTab } = {}) {
     };
   }
 
+  const syncAccBulkBarUi = () => {
+    const bulkBtn = container.querySelector('#btn-acc-bulk-approve');
+    const pill = container.querySelector('#acc-bulk-count-pill');
+    const selectAllChk = container.querySelector('#chk-acc-select-all');
+    const chks = [...container.querySelectorAll('.chk-acc-card')];
+    const cnt = selectedAccIds.size;
+    if (pill) pill.textContent = `${cnt} dipilih`;
+    if (bulkBtn) {
+      bulkBtn.disabled = cnt === 0;
+      bulkBtn.innerHTML = `${uiIcon('checkCircle', 13)}<span>ACC &amp; Terbitkan QR Sekaligus (${cnt})</span>`;
+    }
+    if (selectAllChk && chks.length > 0) {
+      selectAllChk.checked = chks.every(c => c.checked);
+    }
+  };
+
+  container.querySelector('#chk-acc-select-all')?.addEventListener('change', (e) => {
+    const checked = Boolean(e.target.checked);
+    container.querySelectorAll('.chk-acc-card').forEach((chk) => {
+      chk.checked = checked;
+      if (checked) selectedAccIds.add(chk.dataset.id);
+      else selectedAccIds.delete(chk.dataset.id);
+    });
+    syncAccBulkBarUi();
+  });
+
+  container.querySelectorAll('.chk-acc-card').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      if (chk.checked) selectedAccIds.add(chk.dataset.id);
+      else selectedAccIds.delete(chk.dataset.id);
+      syncAccBulkBarUi();
+    });
+  });
+
+  const btnAccBulkApprove = container.querySelector('#btn-acc-bulk-approve');
+  if (btnAccBulkApprove) {
+    btnAccBulkApprove.onclick = async () => {
+      const ids = [...selectedAccIds];
+      if (ids.length === 0) return;
+      btnAccBulkApprove.disabled = true;
+      let okCount = 0;
+      let failCount = 0;
+      for (let idx = 0; idx < ids.length; idx++) {
+        const item = store.getOutgoingLetters().find(x => x.id === ids[idx]);
+        if (!item) { failCount += 1; continue; }
+        btnAccBulkApprove.innerHTML = `${uiIcon('loader', 13, 'spin-icon')}<span>Meng-ACC (${idx + 1}/${ids.length})...</span>`;
+        const res = await approveAccCloud({
+          outgoingId: item.id,
+          signerRole: item.signerRole || 'kepala_sekolah',
+          verificationOrigin: window.location.origin
+        });
+        if (res?.ok && res?.item) {
+          okCount += 1;
+          store.upsertOutgoingLetterFromCloud(res.item);
+          if (res.syncRev) setLastKnownSyncRev(res.syncRev);
+          selectedAccIds.delete(item.id);
+        } else {
+          failCount += 1;
+        }
+      }
+      showToast(
+        `ACC Massal selesai: ${okCount} surat disetujui & Barcode QR aktif${failCount > 0 ? ` (${failCount} gagal)` : ''}.`,
+        okCount > 0 ? 'success' : 'error'
+      );
+      renderAccApprovalView(container, { onNavigateTab });
+    };
+  }
+
   container.querySelectorAll('.btn-acc-preview').forEach(btn => {
     btn.onclick = () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
@@ -719,33 +813,21 @@ function bindAccCardActions(container, { onNavigateTab } = {}) {
       autoRunAi
     });
 
-    const isSmartDoc = Boolean(
-      Array.isArray(clonedSnap.pages) ||
-      String(clonedSnap?.letterData?.templateId || '').startsWith('smart_')
-    );
     const itemSchool = store.getEffectiveSchoolForDocument(clonedSnap || item);
-    if (isSmartDoc) {
-      const smartPages = Array.isArray(clonedSnap.pages)
-        ? clonedSnap.pages
-        : docModelToSmartPages(clonedSnap, itemSchool).pages;
-      store.setState({
-        smartDocument: {
-          pages: smartPages,
-          targetUnitId: itemSchool.unitId,
-          schoolProfile: itemSchool,
-          meta: clonedSnap.meta || { title: item.title, nomorSurat: item.nomorSurat }
-        },
-        activeSmartVaultId: null
-      }, false);
-      onNavigateTab?.('smart-canvas');
-    } else {
-      store.setState({
-        document: clonedSnap,
-        docxViewMode: 'canvas',
-        activeVaultId: null
-      }, false);
-      onNavigateTab?.('canvas');
-    }
+    const smartPages = Array.isArray(clonedSnap.pages)
+      ? clonedSnap.pages
+      : docModelToSmartPages(clonedSnap, itemSchool).pages;
+    store.setState({
+      document: clonedSnap,
+      smartDocument: {
+        pages: smartPages,
+        targetUnitId: itemSchool.unitId,
+        schoolProfile: itemSchool,
+        meta: clonedSnap.meta || { title: item.title, nomorSurat: item.nomorSurat }
+      },
+      activeSmartVaultId: null
+    }, false);
+    onNavigateTab?.('smart-canvas');
   };
 
   container.querySelectorAll('.btn-acc-ai-fix').forEach(btn => {

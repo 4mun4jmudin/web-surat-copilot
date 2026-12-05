@@ -139,9 +139,11 @@ export function syncZoomedPaperBox({
   if (!zoomBoxEl || !stackEl) return;
   const { widthCm } = getPaperDimensionsCm(paperSize, orientation);
   const baseWidthPx = Math.round(widthCm * 37.795);
-  const scaledW = Math.round(baseWidthPx * zoom);
+  const isTwoPage = stackEl.classList.contains('is-two-page-view');
+  const effectiveStackWidthPx = isTwoPage ? (baseWidthPx * 2 + 28) : baseWidthPx;
+  const scaledW = Math.round(effectiveStackWidthPx * zoom);
   zoomBoxEl.style.width = `${scaledW}px`;
-  stackEl.style.width = `${baseWidthPx}px`;
+  stackEl.style.width = `${effectiveStackWidthPx}px`;
   stackEl.style.transformOrigin = 'top left';
   requestAnimationFrame(() => {
     if (!zoomBoxEl.isConnected || !stackEl.isConnected) return;
@@ -154,19 +156,29 @@ export function syncZoomedPaperBox({
 
 /**
  * Merender Penggaris Horizontal CM (akurat sesuai kertas, margin kiri/kanan, & zoom)
+ * Mendukung drag interaktif untuk Margin Kiri, Margin Kanan, dan Inden Baris Pertama Paragraf.
  */
 export function renderHorizontalCmRuler(rulerEl, {
   paperSize = 'a4',
   orientation = 'portrait',
   margins = { left: 2.5, right: 2.0 },
-  zoom = 1
+  firstLineIndentCm = 0,
+  zoom = 1,
+  onChangeMargins = null,
+  onChangeFirstLineIndent = null,
+  guideHostEl = null
 } = {}) {
   if (!rulerEl) return;
   const { widthCm } = getPaperDimensionsCm(paperSize, orientation);
-  const leftM = Number(margins?.left ?? 2.5);
-  const rightM = Number(margins?.right ?? 2.0);
+  let leftM = Number(margins?.left ?? 2.5);
+  let rightM = Number(margins?.right ?? 2.0);
+  let indentCm = Number(firstLineIndentCm ?? 0);
+  if (!Number.isFinite(indentCm)) indentCm = 0;
+
   const zoomPxPerCm = 37.795 * zoom;
-  rulerEl.style.width = `${Math.round(widthCm * zoomPxPerCm)}px`;
+  const totalPx = Math.round(widthCm * zoomPxPerCm);
+  rulerEl.style.width = `${totalPx}px`;
+  rulerEl.classList.toggle('is-interactive', Boolean(onChangeMargins || onChangeFirstLineIndent));
 
   const ticks = [];
   const totalHalfSteps = Math.floor(widthCm * 2);
@@ -178,32 +190,150 @@ export function renderHorizontalCmRuler(rulerEl, {
       `<span class="wcr-tick ${isMajor ? 'is-major' : ''}" style="left:${pct.toFixed(2)}%;">${isMajor && cm > 0 && cm < widthCm ? `<i>${cm}</i>` : ''}</span>`
     );
   }
-  const leftPct = Math.min(45, (leftM / widthCm) * 100);
-  const rightPct = Math.min(45, (rightM / widthCm) * 100);
+  const leftPct = Math.max(2, Math.min(45, (leftM / widthCm) * 100));
+  const rightPct = Math.max(2, Math.min(45, (rightM / widthCm) * 100));
+  const indentAbsCm = Math.max(0.2, Math.min(widthCm - rightM - 0.5, leftM + indentCm));
+  const indentPct = Math.max(1, Math.min(96, (indentAbsCm / widthCm) * 100));
+
   rulerEl.innerHTML = `
     <div class="wcr-margin-shade is-left" style="width:${leftPct.toFixed(2)}%;" title="Margin Kiri: ${leftM} cm"></div>
     <div class="wcr-margin-shade is-right" style="width:${rightPct.toFixed(2)}%;" title="Margin Kanan: ${rightM} cm"></div>
     ${ticks.join('')}
-    <span class="wcr-marker is-left" style="left:${leftPct.toFixed(2)}%;" title="Batas Margin Kiri (${leftM} cm)"></span>
-    <span class="wcr-marker is-right" style="right:${rightPct.toFixed(2)}%;" title="Batas Margin Kanan (${rightM} cm)"></span>
+    <button type="button" class="wcr-marker is-left" data-ruler-handle="left-margin" style="left:${leftPct.toFixed(2)}%;" title="Geser Margin Kiri (${leftM.toFixed(1)} cm)">▲</button>
+    <button type="button" class="wcr-indent-marker" data-ruler-handle="first-indent" style="left:${indentPct.toFixed(2)}%;" title="Geser Inden Baris Pertama (${indentCm.toFixed(1)} cm)">▼</button>
+    <button type="button" class="wcr-marker is-right" data-ruler-handle="right-margin" style="right:${rightPct.toFixed(2)}%;" title="Geser Margin Kanan (${rightM.toFixed(1)} cm)">▲</button>
   `;
+
+  if (typeof onChangeMargins !== 'function' && typeof onChangeFirstLineIndent !== 'function') {
+    return;
+  }
+
+  const hostPaperArea =
+    guideHostEl ||
+    rulerEl.closest('.ws-center-scroll, .smart-canvas-shell, .word-workspace-main')?.querySelector('.ws-paper-zoom-box, .smart-pages-stack, .word-desk') ||
+    null;
+
+  const ensureRulerGuideLine = (pctFromLeft, labelText) => {
+    if (!hostPaperArea) return;
+    if (getComputedStyle(hostPaperArea).position === 'static') {
+      hostPaperArea.style.position = 'relative';
+    }
+    let guide = hostPaperArea.querySelector('.wcr-drag-guide-line');
+    if (!guide) {
+      guide = document.createElement('div');
+      guide.className = 'wcr-drag-guide-line';
+      hostPaperArea.appendChild(guide);
+    }
+    guide.style.left = `${pctFromLeft.toFixed(2)}%`;
+    guide.innerHTML = `<span class="wcr-drag-guide-pill">${labelText}</span>`;
+  };
+
+  const clearRulerGuideLine = () => {
+    hostPaperArea?.querySelectorAll('.wcr-drag-guide-line').forEach(el => el.remove());
+  };
+
+  const attachHandleDrag = (handleEl, kind) => {
+    if (!handleEl) return;
+    handleEl.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rulerRect = rulerEl.getBoundingClientRect();
+      if (rulerRect.width <= 20) return;
+
+      const shadeLeftEl = rulerEl.querySelector('.wcr-margin-shade.is-left');
+      const shadeRightEl = rulerEl.querySelector('.wcr-margin-shade.is-right');
+      const indentHandleEl = rulerEl.querySelector('[data-ruler-handle="first-indent"]');
+      let committedLeft = leftM;
+      let committedRight = rightM;
+      let committedIndent = indentCm;
+      let moved = false;
+
+      handleEl.classList.add('is-dragging');
+
+      const onMove = (mEv) => {
+        moved = true;
+        const relX = Math.max(0, Math.min(rulerRect.width, mEv.clientX - rulerRect.left));
+        const rawCm = (relX / rulerRect.width) * widthCm;
+        const snappedCm = Math.round(rawCm * 10) / 10;
+
+        if (kind === 'left-margin') {
+          const maxLeft = Math.max(1, Number((widthCm - committedRight - 4).toFixed(1)));
+          committedLeft = Math.max(0.5, Math.min(Math.min(6.5, maxLeft), snappedCm));
+          const pct = (committedLeft / widthCm) * 100;
+          handleEl.style.left = `${pct.toFixed(2)}%`;
+          if (shadeLeftEl) shadeLeftEl.style.width = `${pct.toFixed(2)}%`;
+          if (indentHandleEl) {
+            const nextIndAbs = Math.max(0.2, committedLeft + committedIndent);
+            indentHandleEl.style.left = `${((nextIndAbs / widthCm) * 100).toFixed(2)}%`;
+          }
+          ensureRulerGuideLine(pct, `Margin Kiri: ${committedLeft.toFixed(1)} cm`);
+        } else if (kind === 'right-margin') {
+          const fromRightCm = Math.round((widthCm - rawCm) * 10) / 10;
+          const maxRight = Math.max(1, Number((widthCm - committedLeft - 4).toFixed(1)));
+          committedRight = Math.max(0.5, Math.min(Math.min(6.5, maxRight), fromRightCm));
+          const pctRight = (committedRight / widthCm) * 100;
+          handleEl.style.right = `${pctRight.toFixed(2)}%`;
+          if (shadeRightEl) shadeRightEl.style.width = `${pctRight.toFixed(2)}%`;
+          ensureRulerGuideLine(100 - pctRight, `Margin Kanan: ${committedRight.toFixed(1)} cm`);
+        } else if (kind === 'first-indent') {
+          const maxInd = Math.max(0.5, Number((widthCm - committedLeft - committedRight - 1).toFixed(1)));
+          const relIndent = Math.round((rawCm - committedLeft) * 10) / 10;
+          committedIndent = Math.max(-1.5, Math.min(Math.min(4.0, maxInd), relIndent));
+          const pctAbs = ((committedLeft + committedIndent) / widthCm) * 100;
+          handleEl.style.left = `${pctAbs.toFixed(2)}%`;
+          ensureRulerGuideLine(pctAbs, `Inden Baris 1: ${committedIndent.toFixed(1)} cm`);
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        handleEl.classList.remove('is-dragging');
+        clearRulerGuideLine();
+        if (!moved) return;
+        leftM = committedLeft;
+        rightM = committedRight;
+        indentCm = committedIndent;
+        if ((kind === 'left-margin' || kind === 'right-margin') && typeof onChangeMargins === 'function') {
+          onChangeMargins({ left: committedLeft, right: committedRight });
+        } else if (kind === 'first-indent' && typeof onChangeFirstLineIndent === 'function') {
+          onChangeFirstLineIndent(committedIndent);
+        }
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  };
+
+  if (typeof onChangeMargins === 'function') {
+    attachHandleDrag(rulerEl.querySelector('[data-ruler-handle="left-margin"]'), 'left-margin');
+    attachHandleDrag(rulerEl.querySelector('[data-ruler-handle="right-margin"]'), 'right-margin');
+  }
+  if (typeof onChangeFirstLineIndent === 'function') {
+    attachHandleDrag(rulerEl.querySelector('[data-ruler-handle="first-indent"]'), 'first-indent');
+  }
 }
 
 /**
  * Merender Penggaris Vertikal CM di samping kertas dokumen
+ * Mendukung drag interaktif untuk Margin Atas & Margin Bawah.
  */
 export function renderVerticalCmRuler(vRulerEl, {
   paperSize = 'a4',
   orientation = 'portrait',
   margins = { top: 2.0, bottom: 2.0 },
-  zoom = 1
+  zoom = 1,
+  onChangeVerticalMargins = null,
+  guideHostEl = null
 } = {}) {
   if (!vRulerEl) return;
   const { heightCm } = getPaperDimensionsCm(paperSize, orientation);
-  const topM = Number(margins?.top ?? 2.0);
-  const bottomM = Number(margins?.bottom ?? 2.0);
+  let topM = Number(margins?.top ?? 2.0);
+  let bottomM = Number(margins?.bottom ?? 2.0);
   const zoomPxPerCm = 37.795 * zoom;
   vRulerEl.style.height = `${Math.round(heightCm * zoomPxPerCm)}px`;
+  vRulerEl.classList.toggle('is-interactive', typeof onChangeVerticalMargins === 'function');
 
   const ticks = [];
   const totalHalfSteps = Math.floor(heightCm * 2);
@@ -215,13 +345,99 @@ export function renderVerticalCmRuler(vRulerEl, {
       `<span class="wvr-tick ${isMajor ? 'is-major' : ''}" style="top:${pct.toFixed(2)}%;">${isMajor && cm > 0 && cm < heightCm ? `<i>${cm}</i>` : ''}</span>`
     );
   }
-  const topPct = Math.min(40, (topM / heightCm) * 100);
-  const bottomPct = Math.min(40, (bottomM / heightCm) * 100);
+  const topPct = Math.max(2, Math.min(40, (topM / heightCm) * 100));
+  const bottomPct = Math.max(2, Math.min(40, (bottomM / heightCm) * 100));
   vRulerEl.innerHTML = `
     <div class="wvr-margin-shade is-top" style="height:${topPct.toFixed(2)}%;" title="Margin Atas: ${topM} cm"></div>
     <div class="wvr-margin-shade is-bottom" style="height:${bottomPct.toFixed(2)}%;" title="Margin Bawah: ${bottomM} cm"></div>
     ${ticks.join('')}
+    <button type="button" class="wvr-marker is-top" data-vruler-handle="top-margin" style="top:${topPct.toFixed(2)}%;" title="Geser Margin Atas (${topM.toFixed(1)} cm)">▶</button>
+    <button type="button" class="wvr-marker is-bottom" data-vruler-handle="bottom-margin" style="bottom:${bottomPct.toFixed(2)}%;" title="Geser Margin Bawah (${bottomM.toFixed(1)} cm)">▶</button>
   `;
+
+  if (typeof onChangeVerticalMargins !== 'function') return;
+
+  const hostPaperArea =
+    guideHostEl ||
+    vRulerEl.closest('.ws-center-scroll, .smart-canvas-shell, .word-workspace-main')?.querySelector('.ws-paper-zoom-box, .smart-pages-stack, .word-desk') ||
+    null;
+
+  const ensureVGuide = (pctFromTop, labelText) => {
+    if (!hostPaperArea) return;
+    if (getComputedStyle(hostPaperArea).position === 'static') {
+      hostPaperArea.style.position = 'relative';
+    }
+    let guide = hostPaperArea.querySelector('.wvr-drag-guide-line');
+    if (!guide) {
+      guide = document.createElement('div');
+      guide.className = 'wvr-drag-guide-line';
+      hostPaperArea.appendChild(guide);
+    }
+    guide.style.top = `${pctFromTop.toFixed(2)}%`;
+    guide.innerHTML = `<span class="wvr-drag-guide-pill">${labelText}</span>`;
+  };
+
+  const clearVGuide = () => {
+    hostPaperArea?.querySelectorAll('.wvr-drag-guide-line').forEach(el => el.remove());
+  };
+
+  const attachVDrag = (handleEl, kind) => {
+    if (!handleEl) return;
+    handleEl.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rulerRect = vRulerEl.getBoundingClientRect();
+      if (rulerRect.height <= 30) return;
+      const shadeTopEl = vRulerEl.querySelector('.wvr-margin-shade.is-top');
+      const shadeBottomEl = vRulerEl.querySelector('.wvr-margin-shade.is-bottom');
+      let committedTop = topM;
+      let committedBottom = bottomM;
+      let moved = false;
+
+      handleEl.classList.add('is-dragging');
+
+      const onMove = (mEv) => {
+        moved = true;
+        const relY = Math.max(0, Math.min(rulerRect.height, mEv.clientY - rulerRect.top));
+        const rawCm = (relY / rulerRect.height) * heightCm;
+        const snappedCm = Math.round(rawCm * 10) / 10;
+
+        if (kind === 'top-margin') {
+          const maxTop = Math.max(1, Number((heightCm - committedBottom - 6).toFixed(1)));
+          committedTop = Math.max(0.5, Math.min(Math.min(6.0, maxTop), snappedCm));
+          const pct = (committedTop / heightCm) * 100;
+          handleEl.style.top = `${pct.toFixed(2)}%`;
+          if (shadeTopEl) shadeTopEl.style.height = `${pct.toFixed(2)}%`;
+          ensureVGuide(pct, `Margin Atas: ${committedTop.toFixed(1)} cm`);
+        } else {
+          const fromBottomCm = Math.round((heightCm - rawCm) * 10) / 10;
+          const maxBottom = Math.max(1, Number((heightCm - committedTop - 6).toFixed(1)));
+          committedBottom = Math.max(0.5, Math.min(Math.min(6.0, maxBottom), fromBottomCm));
+          const pctBottom = (committedBottom / heightCm) * 100;
+          handleEl.style.bottom = `${pctBottom.toFixed(2)}%`;
+          if (shadeBottomEl) shadeBottomEl.style.height = `${pctBottom.toFixed(2)}%`;
+          ensureVGuide(100 - pctBottom, `Margin Bawah: ${committedBottom.toFixed(1)} cm`);
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        handleEl.classList.remove('is-dragging');
+        clearVGuide();
+        if (!moved) return;
+        topM = committedTop;
+        bottomM = committedBottom;
+        onChangeVerticalMargins({ top: committedTop, bottom: committedBottom });
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  };
+
+  attachVDrag(vRulerEl.querySelector('[data-vruler-handle="top-margin"]'), 'top-margin');
+  attachVDrag(vRulerEl.querySelector('[data-vruler-handle="bottom-margin"]'), 'bottom-margin');
 }
 
 /**
@@ -604,6 +820,157 @@ export async function toggleAppFullscreen() {
   } catch {
     return Boolean(document.fullscreenElement);
   }
+}
+
+export function clearCanvasSnapGuides(hostEl) {
+  if (!hostEl) return;
+  hostEl.querySelectorAll(':scope > .canvas-snap-guide-v, :scope > .canvas-snap-guide-h').forEach(el => el.remove());
+}
+
+/**
+ * Mengumpulkan titik magnet (garis bantu vertikal & horizontal) di dalam halaman kanvas:
+ * - Tengah horizontal halaman
+ * - Rata kiri / tengah blok Tanda Tangan ("Kepala Sekolah", nama penandatangan)
+ * - Titik tengah ruang TTD (antara baris jabatan dan nama penandatangan)
+ */
+export function collectSheetSnapTargets(sheetEl, containerRect) {
+  const xTargets = [];
+  const yTargets = [];
+  if (!containerRect || containerRect.width <= 10 || containerRect.height <= 10) {
+    return { xTargets, yTargets };
+  }
+
+  xTargets.push({
+    px: containerRect.left + containerRect.width / 2,
+    pct: 50,
+    align: 'center',
+    label: 'Tengah Halaman'
+  });
+
+  if (!sheetEl) return { xTargets, yTargets };
+
+  const sigTables = [...sheetEl.querySelectorAll('table[data-smart-role="signature"], table.smart-sig-table, .signature-block, .sheet-signature-wrapper .sig-box')];
+  sigTables.forEach((sigRoot) => {
+    const cells = sigRoot.matches('table')
+      ? [...sigRoot.querySelectorAll('td, th')]
+      : [sigRoot];
+    cells.forEach((cell) => {
+      const text = (cell.textContent || '').trim();
+      if (!text) return;
+      const cellRect = cell.getBoundingClientRect();
+      if (cellRect.width < 20 || cellRect.height < 12) return;
+
+      const centerXPct = ((cellRect.left + cellRect.width / 2 - containerRect.left) / containerRect.width) * 100;
+      xTargets.push({
+        px: cellRect.left + cellRect.width / 2,
+        pct: centerXPct,
+        align: 'center',
+        label: 'Tengah Kolom TTD'
+      });
+
+      const leftPct = ((cellRect.left - containerRect.left) / containerRect.width) * 100;
+      xTargets.push({
+        px: cellRect.left,
+        pct: leftPct,
+        align: 'left',
+        label: 'Rata Kiri TTD'
+      });
+
+      const blocks = [...cell.querySelectorAll('p, div, span, strong, #editable-sig-title, #editable-sig-name')];
+      let roleLineRect = null;
+      let nameLineRect = null;
+      for (const el of blocks) {
+        const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!t) continue;
+        if (!roleLineRect && (el.id === 'editable-sig-title' || (/kepala|ketua|mengetahui|tata usaha|panitia/i.test(t) && t.length < 70))) {
+          roleLineRect = el.getBoundingClientRect();
+        }
+        if (el.id === 'editable-sig-name' || el.classList?.contains('font-bold-underline') || /<u>/i.test(el.innerHTML) || (el.tagName === 'STRONG' && !/mengetahui|kepala/i.test(t))) {
+          nameLineRect = el.getBoundingClientRect();
+        }
+      }
+      if (roleLineRect && roleLineRect.width > 12) {
+        xTargets.push({
+          px: roleLineRect.left,
+          pct: ((roleLineRect.left - containerRect.left) / containerRect.width) * 100,
+          align: 'left',
+          label: 'Rata Kiri Jabatan TTD'
+        });
+        xTargets.push({
+          px: roleLineRect.left + roleLineRect.width / 2,
+          pct: ((roleLineRect.left + roleLineRect.width / 2 - containerRect.left) / containerRect.width) * 100,
+          align: 'center',
+          label: 'Tengah Jabatan TTD'
+        });
+      }
+      if (roleLineRect && nameLineRect && nameLineRect.top > roleLineRect.bottom + 8) {
+        const midY = (roleLineRect.bottom + nameLineRect.top) / 2;
+        yTargets.push({
+          px: midY,
+          pct: ((midY - containerRect.top) / containerRect.height) * 100,
+          align: 'center',
+          label: 'Tengah Ruang TTD'
+        });
+      }
+    });
+  });
+
+  return { xTargets, yTargets };
+}
+
+/**
+ * Menghitung koreksi snap (dalam screen px) terhadap candidate box rect, lalu merender garis bantu visual.
+ */
+export function computeCanvasSnapAdjustment(hostEl, containerRect, candidateRect, targets, thresholdPx = 7) {
+  let snapDx = 0;
+  let snapDy = 0;
+  let matchedX = null;
+  let matchedY = null;
+
+  const candCenterX = candidateRect.left + candidateRect.width / 2;
+  const candCenterY = candidateRect.top + candidateRect.height / 2;
+
+  let bestDistX = thresholdPx + 1;
+  for (const t of targets?.xTargets || []) {
+    const compareX = t.align === 'left' ? candidateRect.left : candCenterX;
+    const diff = t.px - compareX;
+    if (Math.abs(diff) < bestDistX) {
+      bestDistX = Math.abs(diff);
+      snapDx = diff;
+      matchedX = t;
+    }
+  }
+
+  let bestDistY = thresholdPx + 1;
+  for (const t of targets?.yTargets || []) {
+    const compareY = t.align === 'top' ? candidateRect.top : candCenterY;
+    const diff = t.px - compareY;
+    if (Math.abs(diff) < bestDistY) {
+      bestDistY = Math.abs(diff);
+      snapDy = diff;
+      matchedY = t;
+    }
+  }
+
+  clearCanvasSnapGuides(hostEl);
+  if (hostEl && (matchedX || matchedY)) {
+    if (matchedX) {
+      const lineV = document.createElement('div');
+      lineV.className = 'canvas-snap-guide-v';
+      lineV.style.left = `${matchedX.pct.toFixed(2)}%`;
+      lineV.innerHTML = `<span class="canvas-snap-label">${matchedX.label}</span>`;
+      hostEl.appendChild(lineV);
+    }
+    if (matchedY) {
+      const lineH = document.createElement('div');
+      lineH.className = 'canvas-snap-guide-h';
+      lineH.style.top = `${matchedY.pct.toFixed(2)}%`;
+      lineH.innerHTML = `<span class="canvas-snap-label">${matchedY.label}</span>`;
+      hostEl.appendChild(lineH);
+    }
+  }
+
+  return { snapDx, snapDy, matchedX, matchedY };
 }
 
 export { STORAGE_KEYS };

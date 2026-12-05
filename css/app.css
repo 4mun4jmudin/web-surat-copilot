@@ -4635,6 +4635,298 @@ body.word-table-dragging {
   word-break: break-word;
 }
 
+.archive-format-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #bbf7d0;
+}
+
+.archive-format-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .archive-format-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.archive-format-badge {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #4338ca;
+  background: #e0e7ff;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: 4px;
+}
+
+.archive-format-dl-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid #d1fae5;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #065f46;
+  cursor: pointer;
+}
+
+.archive-format-dl-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: #156c3b;
+  cursor: pointer;
+}
+
+.qr-size-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qr-size-choice-grid.has-custom {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.qr-size-choice-grid .signer-role-title {
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+@media (max-width: 560px) {
+  .qr-size-choice-grid,
+  .qr-size-choice-grid.has-custom {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Modal Pengesahan & Catat Surat Keluar Enterprise 2-Kolom */
+.modal-box.authorize-modal-wide,
+.modal-card.authorize-modal-wide {
+  width: min(880px, calc(100vw - 28px)) !important;
+  max-width: 880px !important;
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 !important;
+  border-radius: 14px !important;
+}
+
+.authorize-modal-wide > .modal-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.authorize-modal-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.authorize-header-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.authorize-header-badge.is-qr-ready {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.authorize-header-badge.is-locked {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
+}
+
+.authorize-modal-wide > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px !important;
+  background: #ffffff;
+}
+
+.authorize-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 840px) {
+  .authorize-two-col {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+
+.authorize-panel-meta {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.authorize-panel-security {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.authorize-panel-heading {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.authorize-tip-note {
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.authorize-tip-note.is-ready {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.authorize-status-strip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #bbf7d0;
+}
+
+.authorize-status-strip strong {
+  display: block;
+  font-size: 12px;
+  color: #14532d;
+}
+
+.authorize-status-strip small {
+  display: block;
+  font-size: 11px;
+  color: #166534;
+  margin-top: 2px;
+  line-height: 1.38;
+}
+
+.authorize-modal-wide > .modal-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+.authorize-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.btn-qr-only {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1.5px solid #10b981;
+  font-weight: 700;
+  border-radius: 8px;
+  padding: 8px 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  transition: all 0.15s ease;
+}
+
+.btn-qr-only:hover:not(:disabled) {
+  background: #d1fae5;
+  border-color: #059669;
+}
+
+.btn-qr-only:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-save-only {
+  background: #ffffff;
+  color: #334155;
+  border: 1.5px solid #cbd5e1;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 8px 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  transition: all 0.15s ease;
+}
+
+.btn-save-only:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.btn-save-only:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Modal Pilih Barcode QR vs TTD Manual Pulpen */
 .choice-status-banner {
   padding: 10px 12px;
@@ -5238,6 +5530,298 @@ body.verify-mode .app-header {
   margin-top: 2px;
   line-height: 1.3;
   word-break: break-word;
+}
+
+.archive-format-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #bbf7d0;
+}
+
+.archive-format-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .archive-format-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.archive-format-badge {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #4338ca;
+  background: #e0e7ff;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: 4px;
+}
+
+.archive-format-dl-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid #d1fae5;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #065f46;
+  cursor: pointer;
+}
+
+.archive-format-dl-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: #156c3b;
+  cursor: pointer;
+}
+
+.qr-size-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qr-size-choice-grid.has-custom {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.qr-size-choice-grid .signer-role-title {
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+@media (max-width: 560px) {
+  .qr-size-choice-grid,
+  .qr-size-choice-grid.has-custom {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Modal Pengesahan & Catat Surat Keluar Enterprise 2-Kolom */
+.modal-box.authorize-modal-wide,
+.modal-card.authorize-modal-wide {
+  width: min(880px, calc(100vw - 28px)) !important;
+  max-width: 880px !important;
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 !important;
+  border-radius: 14px !important;
+}
+
+.authorize-modal-wide > .modal-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.authorize-modal-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.authorize-header-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.authorize-header-badge.is-qr-ready {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.authorize-header-badge.is-locked {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
+}
+
+.authorize-modal-wide > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px !important;
+  background: #ffffff;
+}
+
+.authorize-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 840px) {
+  .authorize-two-col {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+
+.authorize-panel-meta {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.authorize-panel-security {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.authorize-panel-heading {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.authorize-tip-note {
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.authorize-tip-note.is-ready {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.authorize-status-strip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #bbf7d0;
+}
+
+.authorize-status-strip strong {
+  display: block;
+  font-size: 12px;
+  color: #14532d;
+}
+
+.authorize-status-strip small {
+  display: block;
+  font-size: 11px;
+  color: #166534;
+  margin-top: 2px;
+  line-height: 1.38;
+}
+
+.authorize-modal-wide > .modal-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+.authorize-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.btn-qr-only {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1.5px solid #10b981;
+  font-weight: 700;
+  border-radius: 8px;
+  padding: 8px 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  transition: all 0.15s ease;
+}
+
+.btn-qr-only:hover:not(:disabled) {
+  background: #d1fae5;
+  border-color: #059669;
+}
+
+.btn-qr-only:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-save-only {
+  background: #ffffff;
+  color: #334155;
+  border: 1.5px solid #cbd5e1;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 8px 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  transition: all 0.15s ease;
+}
+
+.btn-save-only:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.btn-save-only:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Modal Pilih Barcode QR vs TTD Manual Pulpen */
@@ -7604,7 +8188,7 @@ tr.outgoing-row.is-pending-acc-row {
   body:not(.role-tu) header.app-header:not(.is-mobile-menu-open) .nav-tab[data-tab="outgoing"] { display: inline-flex !important; order: 2; }
   body:not(.role-tu) header.app-header:not(.is-mobile-menu-open) .nav-tab[data-tab="vault"] { display: inline-flex !important; order: 3; }
 
-  body.role-tu header.app-header:not(.is-mobile-menu-open) .nav-tab[data-tab="canvas"] { display: inline-flex !important; order: 1; }
+  body.role-tu header.app-header:not(.is-mobile-menu-open) .nav-tab[data-tab="smart-canvas"] { display: inline-flex !important; order: 1; }
   body.role-tu header.app-header:not(.is-mobile-menu-open) .nav-tab[data-tab="acc-queue"] { display: inline-flex !important; order: 2; }
   body.role-tu header.app-header:not(.is-mobile-menu-open) .nav-tab[data-tab="outgoing"] { display: inline-flex !important; order: 3; }
 
@@ -7623,8 +8207,7 @@ tr.outgoing-row.is-pending-acc-row {
   body.kepsek-mobile-locked .nav-tab[data-tab="school"] { order: -4; }
   body.kepsek-mobile-locked .nav-tab[data-tab="settings"] { order: -3; }
   body.kepsek-mobile-locked .nav-tab[data-tab="access"] { order: -2; }
-  body.kepsek-mobile-locked .nav-tab[data-tab="canvas"] { order: 10; }
-  body.kepsek-mobile-locked .nav-tab[data-tab="smart-canvas"] { order: 11; }
+  body.kepsek-mobile-locked .nav-tab[data-tab="smart-canvas"] { order: 10; }
 
   header.app-header .header-actions {
     display: none;
@@ -11167,10 +11750,72 @@ tr.outgoing-row.is-pending-acc-row {
   color: #15803d;
   transform: translateX(-50%);
   pointer-events: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  line-height: 1;
 }
 
 .wcr-marker.is-right {
   transform: translateX(50%);
+}
+
+.wcr-indent-marker {
+  position: absolute;
+  top: 0;
+  font-size: 9px;
+  color: #0284c7;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  line-height: 1;
+}
+
+.ws-cm-ruler.is-interactive .wcr-marker,
+.ws-cm-ruler.is-interactive .wcr-indent-marker {
+  pointer-events: auto;
+  cursor: ew-resize;
+  z-index: 5;
+  padding: 2px 4px;
+}
+
+.ws-cm-ruler.is-interactive .wcr-marker:hover,
+.ws-cm-ruler.is-interactive .wcr-marker.is-dragging,
+.ws-cm-ruler.is-interactive .wcr-indent-marker:hover,
+.ws-cm-ruler.is-interactive .wcr-indent-marker.is-dragging {
+  transform: translateX(-50%) scale(1.25);
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.3));
+}
+
+.ws-cm-ruler.is-interactive .wcr-marker.is-right:hover,
+.ws-cm-ruler.is-interactive .wcr-marker.is-right.is-dragging {
+  transform: translateX(50%) scale(1.25);
+}
+
+.wcr-drag-guide-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px dashed #0284c7;
+  pointer-events: none;
+  z-index: 45;
+}
+
+.wcr-drag-guide-pill {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
 }
 
 .smart-pages-stack.is-format-painter-cursor .smart-editable-page,
@@ -12746,7 +13391,322 @@ tr.outgoing-row.is-pending-acc-row {
     background: transparent !important;
   }
   #sig-floating-wrap-toolbar,
-  #doc-floating-img-toolbar {
+  #doc-floating-img-toolbar,
+  .canvas-snap-guide-v,
+  .canvas-snap-guide-h,
+  .wcr-drag-guide-line,
+  .vpdf-preview-overlay {
     display: none !important;
   }
+  .sheet-watermark-layer,
+  .sheet-custom-header,
+  .sheet-custom-footer {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* =========================================================================
+   PAKET 1: SNAP GUIDES, WATERMARK/HEADER/FOOTER, TWO-PAGE VIEW & VPDF PREVIEW
+   ========================================================================= */
+
+.canvas-snap-guide-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px dashed #10b981;
+  pointer-events: none;
+  z-index: 60;
+}
+
+.canvas-snap-guide-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1.5px dashed #0ea5e9;
+  pointer-events: none;
+  z-index: 60;
+}
+
+.canvas-snap-label {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.sheet-watermark-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  font-weight: 800;
+  font-size: 62pt;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transform: rotate(-42deg);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sheet-custom-header {
+  position: absolute;
+  top: 0.65cm;
+  left: var(--margin-left, 2.5cm);
+  right: var(--margin-right, 2cm);
+  font-size: 8.5pt;
+  color: #64748b;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-custom-footer {
+  position: absolute;
+  bottom: 0.65cm;
+  left: var(--margin-left, 2.5cm);
+  right: var(--margin-right, 2cm);
+  font-size: 8.5pt;
+  color: #64748b;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Two-Page Side-by-Side View (Word Pro & Lembar Kerja) */
+.smart-pages-stack.is-two-page-view,
+#word-sheet-wrapper.is-two-page-view {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  justify-content: center;
+  align-items: start;
+  gap: 24px 28px;
+}
+
+/* Interactive Vertical CM Ruler Handles */
+.word-cm-vruler.is-interactive {
+  overflow: visible;
+}
+
+.word-cm-vruler .wvr-marker {
+  position: absolute;
+  left: -1px;
+  font-size: 9px;
+  color: #15803d;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  line-height: 1;
+}
+
+.word-cm-vruler.is-interactive .wvr-marker {
+  pointer-events: auto;
+  cursor: ns-resize;
+  z-index: 6;
+  padding: 3px 2px;
+}
+
+.word-cm-vruler.is-interactive .wvr-marker:hover,
+.word-cm-vruler.is-interactive .wvr-marker.is-dragging {
+  transform: translateY(-50%) scale(1.25);
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.3));
+}
+
+.wvr-drag-guide-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1.5px dashed #0284c7;
+  pointer-events: none;
+  z-index: 45;
+}
+
+.wvr-drag-guide-pill {
+  position: absolute;
+  top: 4px;
+  left: 10px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
+}
+
+/* Modal Pratinjau Cetak PDF Vektor 1:1 */
+.vpdf-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(3px);
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.vpdf-preview-dialog {
+  width: min(1160px, 96vw);
+  height: min(92vh, 960px);
+  background: #f8fafc;
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.45);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+}
+
+.vpdf-preview-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.vpdf-preview-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vpdf-preview-title-wrap h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.vpdf-preview-subtitle {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.vpdf-preview-badge {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.vpdf-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vpdf-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f1f5f9;
+  padding: 3px 6px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+}
+
+.vpdf-page-indicator {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e293b;
+  min-width: 72px;
+  text-align: center;
+}
+
+.vpdf-zoom-select {
+  height: 30px;
+  padding: 2px 8px;
+  font-size: 12px;
+  width: auto;
+}
+
+#vpdf-toggle-all.is-active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.vpdf-preview-body {
+  flex: 1;
+  overflow: auto;
+  padding: 20px;
+  background: #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.vpdf-page-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.vpdf-page-caption {
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+  background: rgba(255, 255, 255, 0.82);
+  padding: 2px 10px;
+  border-radius: 99px;
+}
+
+.vpdf-page-canvas {
+  background: #ffffff;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+  border-radius: 2px;
+}
+
+.vpdf-loading-state {
+  margin: auto;
+  padding: 20px 28px;
+  background: #ffffff;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+
+.vpdf-loading-state.is-error {
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
 }

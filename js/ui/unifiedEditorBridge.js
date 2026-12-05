@@ -3,29 +3,82 @@
  * & AutoRecover / Riwayat Versi IndexedDB di Word Pro, Lembar Kerja, dan Mail Merge.
  */
 
-import {
-  createUnifiedEditor,
-  docModelToEditorJson,
-  editorJsonToDocModel,
-  validateEditorJsonWithSchema,
-  createAutoRecoverController,
-  listAutoRecoverSnapshots,
-  saveAutoRecoverSnapshot,
-  deleteAutoRecoverSnapshot
-} from '../editor/unifiedEditor.bundle.js';
 import { showToast } from './notification.js';
 import { escapeHtmlText } from '../utils/htmlAst.js';
 
-export {
-  createUnifiedEditor,
-  docModelToEditorJson,
-  editorJsonToDocModel,
-  validateEditorJsonWithSchema,
-  createAutoRecoverController,
-  listAutoRecoverSnapshots,
-  saveAutoRecoverSnapshot,
-  deleteAutoRecoverSnapshot
-};
+let unifiedBundlePromise = null;
+function loadUnifiedBundle() {
+  if (!unifiedBundlePromise) {
+    unifiedBundlePromise = import('../editor/unifiedEditor.bundle.js');
+  }
+  return unifiedBundlePromise;
+}
+
+export async function createUnifiedEditor(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.createUnifiedEditor(...args);
+}
+
+export async function docModelToEditorJson(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.docModelToEditorJson(...args);
+}
+
+export async function editorJsonToDocModel(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.editorJsonToDocModel(...args);
+}
+
+export async function validateEditorJsonWithSchema(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.validateEditorJsonWithSchema(...args);
+}
+
+export async function listAutoRecoverSnapshots(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.listAutoRecoverSnapshots(...args);
+}
+
+export async function saveAutoRecoverSnapshot(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.saveAutoRecoverSnapshot(...args);
+}
+
+export async function deleteAutoRecoverSnapshot(...args) {
+  const mod = await loadUnifiedBundle();
+  return mod.deleteAutoRecoverSnapshot(...args);
+}
+
+export function createAutoRecoverController(options = {}) {
+  let innerPromise = null;
+  let disposed = false;
+  const ensureCtrl = async () => {
+    if (disposed) return null;
+    if (!innerPromise) {
+      innerPromise = loadUnifiedBundle().then((mod) => {
+        if (disposed) return null;
+        return mod.createAutoRecoverController(options);
+      });
+    }
+    return innerPromise;
+  };
+  // Tunda pemuatan bundle ProseMirror sampai interval AutoRecover pertama atau aksi pengguna
+  const warmDelay = Math.max(4000, Math.min(15000, Math.floor((Number(options.intervalMs) || 30000) * 0.5)));
+  const warmTimer = typeof setTimeout !== 'undefined' ? setTimeout(() => {
+    ensureCtrl().catch(() => {});
+  }, warmDelay) : null;
+  return {
+    async saveNow(reason = 'manual', force = true) {
+      const ctrl = await ensureCtrl();
+      return ctrl?.saveNow?.(reason, force) || null;
+    },
+    dispose() {
+      disposed = true;
+      if (warmTimer) clearTimeout(warmTimer);
+      innerPromise?.then((ctrl) => ctrl?.dispose?.()).catch(() => {});
+    }
+  };
+}
 
 const REASON_LABELS = {
   auto: 'AutoRecover (30 dtk)',
@@ -148,7 +201,7 @@ export async function openAutoRecoverModal({
  * dengan Undo/Redo transaksional 150 langkah, tabel ProseMirror (merge/split/tambah baris-kolom),
  * format teks tanpa execCommand, dan sinkronisasi lossless kembali ke DocumentModel.
  */
-export function openProseMirrorWorkspaceModal({
+export async function openProseMirrorWorkspaceModal({
   docModel,
   title = 'Editor Terpadu ProseMirror / Tiptap',
   onApplyDocModel = null
@@ -253,6 +306,9 @@ export function openProseMirrorWorkspaceModal({
   document.body.appendChild(overlay);
   const host = overlay.querySelector('#pm-editor-host');
   const wordCountEl = overlay.querySelector('#pm-word-count');
+  if (host) {
+    host.innerHTML = '<div style="padding:32px;text-align:center;color:#64748B;font-family:sans-serif;font-size:13px;">Memuat mesin editor ProseMirror / Tiptap v3...</div>';
+  }
 
   const syncToolbarState = (state) => {
     const map = {
@@ -274,14 +330,30 @@ export function openProseMirrorWorkspaceModal({
     });
   };
 
-  const unified = createUnifiedEditor({
-    element: host,
-    initialDocModel: docModel,
-    onUpdate: ({ wordCount }) => {
-      if (wordCountEl) wordCountEl.textContent = `${wordCount} kata`;
-    },
-    onSelectionUpdate: syncToolbarState
-  });
+  let unified = null;
+  const closeEarly = () => {
+    try { unified?.destroy?.(); } catch {}
+    overlay.remove();
+  };
+  overlay.querySelector('#pm-btn-cancel')?.addEventListener('click', closeEarly);
+
+  try {
+    const mod = await loadUnifiedBundle();
+    if (!overlay.isConnected || !host) return null;
+    host.innerHTML = '';
+    unified = mod.createUnifiedEditor({
+      element: host,
+      initialDocModel: docModel,
+      onUpdate: ({ wordCount }) => {
+        if (wordCountEl) wordCountEl.textContent = `${wordCount} kata`;
+      },
+      onSelectionUpdate: syncToolbarState
+    });
+  } catch (err) {
+    closeEarly();
+    showToast(`Gagal memuat editor ProseMirror: ${err?.message || 'error'}`, 'error');
+    return null;
+  }
 
   if (wordCountEl) wordCountEl.textContent = `${unified.getWordCount()} kata`;
   syncToolbarState(unified.getActiveState());
@@ -315,12 +387,7 @@ export function openProseMirrorWorkspaceModal({
     });
   });
 
-  const cleanup = () => {
-    try { unified.destroy(); } catch {}
-    overlay.remove();
-  };
-
-  overlay.querySelector('#pm-btn-cancel')?.addEventListener('click', cleanup);
+  const cleanup = closeEarly;
   overlay.querySelector('#pm-btn-apply')?.addEventListener('click', () => {
     const nextModel = unified.getDocumentModel();
     cleanup();

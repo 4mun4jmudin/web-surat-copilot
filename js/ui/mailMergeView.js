@@ -1257,13 +1257,19 @@ export function renderMailMergeView(container, { onNavigateTab = null } = {}) {
         const recSchool = built.envelope?.documentSnapshot?.letterData?.schoolProfile || opts.schoolProfile || {};
         const recKop = built.envelope?.documentSnapshot?.letterData?.kopImage || recSchool.kopImage || '';
         const recPages = Array.isArray(built.envelope?.smartPagesSnapshot?.pages) ? built.envelope.smartPagesSnapshot.pages : [];
+        const recRecipientName = built.envelope?.recipientName
+          || (session.template.recipientField ? resolveRowValue(units[idx]?.primaryRow, session.template.recipientField) : units[idx]?.key)
+          || `Penerima ${idx + 1}`;
         recPages.forEach((p, pIdx) => {
           combinedPages.push({
             id: `mm-out-${idx + 1}-${pIdx + 1}`,
             html: String(p?.html || '<p><br></p>'),
             showKop: pIdx === 0 && pageSetup.showKop !== false,
             kopImage: pIdx === 0 ? recKop : '',
-            targetUnitId: built.targetUnitId || recSchool.unitId || 'smk'
+            targetUnitId: built.targetUnitId || recSchool.unitId || 'smk',
+            recipientIndex: idx,
+            recipientName: String(recRecipientName || `Penerima ${idx + 1}`).trim(),
+            nomorSurat: built.nomorSurat || ''
           });
         });
         if (idx % 25 === 24) {

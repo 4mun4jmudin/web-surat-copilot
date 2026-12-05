@@ -415,6 +415,7 @@ export async function exportPaperSheetsToPdf({
   orientation = 'portrait',
   fileName = 'dokumen.pdf',
   scale = 1.5,
+  autoDownload = true,
   onProgress = null
 } = {}) {
   if (typeof document === 'undefined') {
@@ -497,8 +498,10 @@ export async function exportPaperSheetsToPdf({
   }
 
   const pdfBlob = buildPdfFromJpegPages(renderedJpegPages, 'blob');
-  downloadFile(pdfBlob, fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);
-  return { pageCount: renderedJpegPages.length, sizeBytes: pdfBlob.size, vector: false };
+  if (autoDownload) {
+    downloadFile(pdfBlob, fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);
+  }
+  return { pageCount: renderedJpegPages.length, sizeBytes: pdfBlob.size, blob: pdfBlob, vector: false };
 }
 
 /**
@@ -515,6 +518,8 @@ export async function exportDocModelToVectorPdf({
   fontSize,
   lineHeight,
   pageNumberPosition,
+  headerFooter = null,
+  watermark = null,
   qrDataUrl = '',
   qrPlacement = null,
   signatureMode = 'manual',
@@ -535,6 +540,8 @@ export async function exportDocModelToVectorPdf({
     fontSize,
     lineHeight,
     pageNumberPosition,
+    headerFooter,
+    watermark,
     qrDataUrl,
     qrPlacement,
     signatureMode,

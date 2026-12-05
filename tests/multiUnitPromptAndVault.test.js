@@ -346,11 +346,11 @@ test('Gudang Surat & Salin Surat Keluar Mendukung Pilihan Editor (Halaman Kerja 
     assert.match(store.state.smartDocument.meta.nomorSurat, /\/002\/ST\.SMKITA\//);
     assert.equal(store.state.outgoingLetters[0].nomorSurat, '421.3/001/ST.SMKITA/XI/2026');
 
-    // 4. Pastikan UI modal pilihan editor tersedia di Vault & Surat Keluar
+    // 4. Pastikan Vault & Surat Keluar langsung mengarah ke editor tunggal Word Pro (tanpa modal pemilih 2 kanvas lagi)
     const vaultSrc = fs.readFileSync(path.resolve('js/ui/vaultView.js'), 'utf8');
     const outSrc = fs.readFileSync(path.resolve('js/ui/outgoingLettersView.js'), 'utf8');
-    assert.ok(vaultSrc.includes('data-pick-editor="canvas"') && vaultSrc.includes('data-pick-editor="smart"'));
-    assert.ok(outSrc.includes('data-clone-editor="canvas"') && outSrc.includes('data-clone-editor="smart"'));
+    assert.ok(vaultSrc.includes('data-pick-editor="smart"') && !vaultSrc.includes('data-pick-editor="canvas"'));
+    assert.ok(outSrc.includes("targetEditor: 'smart'") && !outSrc.includes('data-clone-editor="canvas"'));
   } finally {
     store.setState(prevState, false);
   }

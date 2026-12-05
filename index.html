@@ -17,9 +17,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" href="img/logo.png">
   <link rel="apple-touch-icon" href="img/icon-192.png">
-  <link rel="stylesheet" href="css/app.css?v=20261203_u41">
-  <link rel="stylesheet" href="css/enterprise-redesign.css?v=20261203_u41">
-  <link rel="stylesheet" href="css/mail-merge-enterprise.css?v=20261203_u41">
+  <link rel="stylesheet" href="css/app.css?v=20261205_u54">
+  <link rel="stylesheet" href="css/enterprise-redesign.css?v=20261205_u54">
+  <link rel="stylesheet" href="css/mail-merge-enterprise.css?v=20261205_u54">
   <style id="critical-layout-fix">
     @media screen {
       html,
@@ -219,6 +219,14 @@
               <path d="M9 11h3" />
             </svg>
           </button>
+          <button type="button" id="header-btn-preview-print" class="hdr-icon-btn" title="Pratinjau Cetak PDF Vektor 1:1 (Ctrl+Shift+P)"
+            aria-label="Pratinjau Cetak">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
           <button type="button" id="header-btn-print" class="hdr-icon-btn" title="Cetak Dokumen (Ctrl+P)"
             aria-label="Cetak Dokumen">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
@@ -367,21 +375,10 @@
         </div>
       </div>
 
-      <!-- ROW 2: MODULE NAVIGATION (SELURUH 11 MODUL TERINTEGRASI + OVERFLOW MENU) -->
+      <!-- ROW 2: MODULE NAVIGATION (10 MODUL TERINTEGRASI + OVERFLOW MENU) -->
       <nav class="app-nav-header" id="app-module-nav" aria-label="Navigasi Modul Aplikasi">
-        <button class="btn btn-sm nav-tab active" data-tab="canvas" title="Lembar Kerja Persuratan Word">
-          <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-            <polyline points="14 2 14 8 20 8" />
-            <line x1="16" y1="13" x2="8" y2="13" />
-            <line x1="16" y1="17" x2="8" y2="17" />
-            <line x1="10" y1="9" x2="8" y2="9" />
-          </svg>
-          <span>Lembar Kerja</span>
-        </button>
-        <button class="btn btn-sm nav-tab" data-tab="smart-canvas"
-          title="Word Pro — Editor Dokumen Bebas Multi-Halaman">
+        <button class="btn btn-sm nav-tab active" data-tab="smart-canvas"
+          title="Editor Surat Word Pro — Kanvas Tunggal Multi-Halaman Terpadu">
           <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" />
@@ -571,7 +568,7 @@
   <script src="vendor/docx-preview.min.js"></script>
 
   <!-- APLIKASI UTAMA (ES MODULES MURNI) -->
-  <script type="module" src="js/main.js?v=20261203_u41"></script>
+  <script type="module" src="js/main.js?v=20261205_u54"></script>
 </body>
 
 </html>

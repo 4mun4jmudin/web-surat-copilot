@@ -931,13 +931,10 @@ function initChatController(rootEl, config = {}) {
             <div class="aichat-action-bar">
               ${isCreate ? `
                 <button type="button" class="aichat-btn-primary" data-msg-act="apply" data-msg-id="${esc(m.id)}" data-ws="smart-canvas">
-                  ${uiIcon('check', 13)} <span>Terapkan di Word Pro</span>
-                </button>
-                <button type="button" class="aichat-btn-sec" data-msg-act="apply" data-msg-id="${esc(m.id)}" data-ws="canvas">
-                  ${uiIcon('doc', 13)} <span>Terapkan di Lembar Kerja</span>
+                  ${uiIcon('check', 13)} <span>Terapkan ke Word Pro</span>
                 </button>
               ` : `
-                <button type="button" class="aichat-btn-primary" data-msg-act="apply" data-msg-id="${esc(m.id)}" data-ws="${esc(session.targetWorkspace === 'canvas' ? 'canvas' : 'smart-canvas')}">
+                <button type="button" class="aichat-btn-primary" data-msg-act="apply" data-msg-id="${esc(m.id)}" data-ws="smart-canvas">
                   ${uiIcon('check', 13)} <span>Terapkan Perubahan AI</span>
                 </button>
               `}
@@ -1172,8 +1169,7 @@ function initChatController(rootEl, config = {}) {
                   <select class="aichat-ctx-select" data-chat-select="ai-mode">${aiModeOptionsHtml}</select>
                   <select class="aichat-ctx-select" data-chat-select="unit">${unitOptionsHtml}</select>
                   <select class="aichat-ctx-select" data-chat-select="workspace">
-                    <option value="smart-canvas" ${activeSession.targetWorkspace === 'smart-canvas' ? 'selected' : ''}>Target: Word Pro</option>
-                    <option value="canvas" ${activeSession.targetWorkspace === 'canvas' ? 'selected' : ''}>Target: Lembar Kerja</option>
+                    <option value="smart-canvas" ${activeSession.targetWorkspace !== 'none' ? 'selected' : ''}>Target: Word Pro</option>
                     <option value="none" ${activeSession.targetWorkspace === 'none' ? 'selected' : ''}>Konsultasi Umum</option>
                   </select>
                   <label class="aichat-autoapply-toggle" title="Jika aktif, AI langsung menerapkan perubahan ke editor sekaligus mencatat tombol Undo">

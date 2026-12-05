@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { DOMParser as XmlDomParser } from '@xmldom/xmldom';
 import {
   parseSmartPageHtmlToBlocks,
@@ -500,4 +501,22 @@ test('Preservasi Spasi, &nbsp;, dan Tab saat Simpan ke Gudang -> Buka Ulang -> E
     store.removeLetterVaultEntry(entry.id);
     store.setActiveVaultId(null, 'smart');
   }
+});
+
+test('Konsolidasi Kanvas Tunggal Word Pro: tidak ada 2 tab ganda & seluruh fitur Lembar Kerja terporting lengkap', () => {
+  const indexHtml = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const mainJs = fs.readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  const smartJs = fs.readFileSync(new URL('../js/ui/smartWordCanvas.js', import.meta.url), 'utf8');
+
+  assert.ok(!indexHtml.includes('data-tab="canvas"'), 'Tab ganda Lembar Kerja harus sudah disatukan dari navigasi utama');
+  assert.ok(indexHtml.includes('data-tab="smart-canvas"'), 'Tab utama Word Pro harus tersedia di navigasi');
+  assert.ok(!mainJs.includes("from './ui/wordCanvas.js'"), 'main.js cukup memuat 1 editor Word Pro tanpa bundle ganda');
+  assert.ok(mainJs.includes("case 'smart-canvas':"), 'main.js merutekan editor aktif ke Word Pro');
+
+  assert.ok(smartJs.includes('id="smart-btn-insert-rincian"'), 'Word Pro memiliki tombol sisipkan Rincian Identitas');
+  assert.ok(smartJs.includes('id="smart-btn-quick-upload-kop"'), 'Word Pro memiliki tombol 1-klik Unggah Kop');
+  assert.ok(smartJs.includes('id="smart-imported-docx-banner"'), 'Word Pro memiliki banner dokumen impor .docx + mode Asli Word');
+  assert.ok(smartJs.includes('id="smart-docx-ai-polish"'), 'Word Pro memiliki tombol Rapihkan AI untuk dokumen impor');
+  assert.ok(smartJs.includes('id="smart-post-print-bar"'), 'Word Pro memiliki bar konfirmasi pasca-cetak Surat Keluar');
+  assert.ok(!smartJs.includes('id="smart-btn-pull-canvas1"'), 'Tombol salin dari kanvas lama yang usang sudah dibersihkan');
 });

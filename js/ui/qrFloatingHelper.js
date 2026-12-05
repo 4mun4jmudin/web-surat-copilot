@@ -10,6 +10,11 @@
  */
 
 import { buildQrCaptionLines } from '../letters/verification.js';
+import {
+  collectSheetSnapTargets,
+  computeCanvasSnapAdjustment,
+  clearCanvasSnapGuides
+} from './workspaceShellHelper.js';
 
 const PAPER_DIMS_MM = {
   a4: { w: 210, h: 297 },
@@ -64,6 +69,37 @@ export function computePrintableDimsMm({ paperSize = 'a4', orientation = 'portra
   };
 }
 
+function sanitizeAnchorRef(ref) {
+  if (!ref || typeof ref !== 'object') return null;
+  const text = normalizeSigScanText(ref.text || '').slice(0, 140);
+  if (!text) return null;
+  const out = { text };
+  if (Number.isFinite(Number(ref.deltaXPt))) out.deltaXPt = Number(Number(ref.deltaXPt).toFixed(2));
+  if (Number.isFinite(Number(ref.deltaYPt))) out.deltaYPt = Number(Number(ref.deltaYPt).toFixed(2));
+  if (Number.isFinite(Number(ref.deltaBottomToTopPt))) out.deltaBottomToTopPt = Number(Number(ref.deltaBottomToTopPt).toFixed(2));
+  if (Number.isFinite(Number(ref.lineXPct))) out.lineXPct = Number(Number(ref.lineXPct).toFixed(2));
+  if (Number.isFinite(Number(ref.lineYPct))) out.lineYPct = Number(Number(ref.lineYPct).toFixed(2));
+  return out;
+}
+
+export function sanitizeQrDomAnchor(raw = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  const anchorAbove = sanitizeAnchorRef(raw.anchorAbove);
+  const anchorBelow = sanitizeAnchorRef(raw.anchorBelow);
+  const anchorOverlap = sanitizeAnchorRef(raw.anchorOverlap);
+  if (!anchorAbove && !anchorBelow && !anchorOverlap) return null;
+  return {
+    pageIndex: Math.max(0, Math.round(Number(raw.pageIndex) || 0)),
+    qrSizePt: Number.isFinite(Number(raw.qrSizePt)) ? Number(clampNum(raw.qrSizePt, 24, 180, 64).toFixed(2)) : null,
+    inGapBetween: Boolean(raw.inGapBetween && anchorAbove && anchorBelow && !anchorOverlap),
+    gapHeightPt: Number.isFinite(Number(raw.gapHeightPt)) ? Number(clampNum(raw.gapHeightPt, 0, 320, 0).toFixed(2)) : 0,
+    gapRatioY: Number(clampNum(raw.gapRatioY, 0, 1, 0.5).toFixed(4)),
+    anchorAbove,
+    anchorBelow,
+    anchorOverlap
+  };
+}
+
 /**
  * Menormalkan metadata posisi & visibilitas Barcode QR mengambang.
  */
@@ -72,15 +108,17 @@ export function normalizeQrPlacement(raw = null, pageCount = 1) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const layerRaw = String(src.layer || 'front').toLowerCase();
   const layer = layerRaw === 'behind' ? 'behind' : (layerRaw === 'top_bottom' ? 'top_bottom' : 'front');
+  const domAnchor = sanitizeQrDomAnchor(src.domAnchor);
   return {
     pageIndex: Math.min(maxPageIdx, Math.max(0, Math.round(Number(src.pageIndex) || 0))),
     xPct: Number(clampNum(src.xPct, -12, 98, 68).toFixed(2)),
     yPct: Number(clampNum(src.yPct, -8, 98, 64).toFixed(2)),
-    sizePx: Math.round(clampNum(src.sizePx, 48, 220, 86)),
+    sizePx: Math.round(clampNum(src.sizePx, 48, 220, 94)),
     layer,
     visibleOnCanvas: src.visibleOnCanvas !== false,
     showCaption: src.showCaption !== false,
-    customPositioned: Boolean(src.customPositioned)
+    customPositioned: Boolean(src.customPositioned),
+    ...(domAnchor ? { domAnchor } : {})
   };
 }
 
@@ -308,7 +346,7 @@ export function findPreferredSignatureQrPlacement(docModel = null, pageCount = 1
     pageIndex: targetPage,
     xPct: best ? best.xPct : 66,
     yPct: best ? best.yPct : 62,
-    sizePx: 86,
+    sizePx: 94,
     layer: 'front',
     visibleOnCanvas: true,
     showCaption: true,
@@ -364,7 +402,7 @@ function collectVisualTextSegments(rootEl) {
   return segments;
 }
 
-function measureContainerSignatureGap(containerEl, signerTokens, stageRect, zoomScale, fallbackSizePx, anchorSlotRect = null) {
+function measureContainerSignatureGap(containerEl, signerTokens, stageRect, zoomScale, fallbackSizePx, anchorSlotRect = null, preserveExplicitSize = false) {
   const segments = collectVisualTextSegments(containerEl);
   const cRect = typeof containerEl?.getBoundingClientRect === 'function' ? containerEl.getBoundingClientRect() : anchorSlotRect;
   if (!cRect) return null;
@@ -410,21 +448,24 @@ function measureContainerSignatureGap(containerEl, signerTokens, stageRect, zoom
     stageRect,
     zoomScale,
     fallbackSizePx,
-    hasNameBelow: Boolean(nameSeg)
+    hasNameBelow: Boolean(nameSeg),
+    preserveExplicitSize
   });
 }
 
-function computePlacementFromGap({ gapTop, gapBottom, centerX, stageRect, zoomScale, fallbackSizePx, hasNameBelow = true }) {
+function computePlacementFromGap({ gapTop, gapBottom, centerX, stageRect, zoomScale, fallbackSizePx, hasNameBelow = true, preserveExplicitSize = false }) {
   const safeZoom = Math.max(0.25, zoomScale || 1);
   const gapPx = Math.max(0, gapBottom - gapTop);
   const gapUnscaled = gapPx / safeZoom;
 
   let sizePx = fallbackSizePx;
   const captionMargin = 14;
-  if (hasNameBelow && gapUnscaled >= 22 && gapUnscaled < fallbackSizePx + captionMargin) {
-    sizePx = Math.round(clampNum(gapUnscaled - 10, 50, fallbackSizePx, fallbackSizePx));
-  } else if (hasNameBelow && gapUnscaled > 0 && gapUnscaled < 22) {
-    sizePx = Math.min(fallbackSizePx, 58);
+  if (!preserveExplicitSize) {
+    if (hasNameBelow && gapUnscaled >= 22 && gapUnscaled < fallbackSizePx + captionMargin) {
+      sizePx = Math.round(clampNum(gapUnscaled - 6, 76, fallbackSizePx, fallbackSizePx));
+    } else if (hasNameBelow && gapUnscaled > 0 && gapUnscaled < 22) {
+      sizePx = Math.min(fallbackSizePx, 76);
+    }
   }
 
   const visualBoxW = sizePx * safeZoom;
@@ -454,10 +495,11 @@ function computePlacementFromGap({ gapTop, gapBottom, centerX, stageRect, zoomSc
  * Mengukur posisi area tanda tangan aktual di DOM (baik slot eksplisit maupun deteksi
  * otomatis nama Kepsek/TU, jabatan, dan blok TTD bebas di Word Pro) agar QR presisi di ruang TTD.
  */
-export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fallbackSizePx = 86, options = {}) {
+export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fallbackSizePx = 94, options = {}) {
   if (!Array.isArray(stages) || stages.length === 0) return currentPlacement;
   if (currentPlacement?.customPositioned) return currentPlacement;
 
+  const preserveExplicitSize = Boolean(options?.preserveExplicitSize);
   const school = options?.school || {};
   const signerTokens = buildKnownSignerTokens(school);
   const domCandidates = [];
@@ -489,7 +531,8 @@ export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fa
           stageRect,
           zoomScale,
           fallbackSizePx,
-          hasNameBelow: Boolean(nameEl)
+          hasNameBelow: Boolean(nameEl),
+          preserveExplicitSize
         });
         domCandidates.push({ pageIndex: idx, ...fit, score: 100 });
         continue;
@@ -497,7 +540,7 @@ export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fa
 
       const tdHost = targetEl.closest('td, .word-sig-box');
       if (tdHost) {
-        const fit = measureContainerSignatureGap(tdHost, signerTokens, stageRect, zoomScale, fallbackSizePx, tRect.height > 12 ? tRect : null);
+        const fit = measureContainerSignatureGap(tdHost, signerTokens, stageRect, zoomScale, fallbackSizePx, tRect.height > 12 ? tRect : null, preserveExplicitSize);
         if (fit) {
           domCandidates.push({ pageIndex: idx, ...fit, score: 100 });
           continue;
@@ -536,7 +579,8 @@ export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fa
               stageRect,
               zoomScale,
               fallbackSizePx,
-              hasNameBelow: true
+              hasNameBelow: true,
+              preserveExplicitSize
             });
             domCandidates.push({ pageIndex: idx, ...fit, score: 99 });
             continue;
@@ -576,7 +620,7 @@ export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fa
       const hasRole = SIGNATURE_ROLE_RE.test(tdText);
       if (!hasName && !hasRole) continue;
 
-      const fit = measureContainerSignatureGap(td, signerTokens, stageRect, zoomScale, fallbackSizePx);
+      const fit = measureContainerSignatureGap(td, signerTokens, stageRect, zoomScale, fallbackSizePx, null, preserveExplicitSize);
       if (fit) {
         const isRightMost = rowCells.length >= 2 && rowCells.indexOf(td) === rowCells.length - 1;
         domCandidates.push({
@@ -684,6 +728,310 @@ export function calibratePlacementFromDom(stages = [], currentPlacement = {}, fa
   }, stages.length);
 }
 
+const ANCHOR_SKIP_CLASSES = [
+  'floating-qr-box',
+  'floating-qr-stage',
+  'no-print',
+  'smart-page-badge',
+  'word-page-badge',
+  'sig-drag-badge',
+  'doc-img-size-badge',
+  'sheet-kop-container',
+  'smart-kop-header',
+  'sheet-kop-header',
+  'smart-kop-wrapper'
+];
+
+function shouldSkipAnchorElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = String(el.tagName || '').toUpperCase();
+  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return true;
+  if (el.getAttribute?.('data-smart-role') === 'kop') return true;
+  if (el.classList) {
+    for (const cls of ANCHOR_SKIP_CLASSES) {
+      if (el.classList.contains(cls)) return true;
+    }
+  }
+  return false;
+}
+
+function collectVisualTextLinesForAnchor(rootEl, zoomScale = 1) {
+  if (!rootEl) return [];
+  const doc = rootEl.ownerDocument;
+  const segs = [];
+
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const txt = normalizeSigScanText(node.nodeValue || '');
+      if (txt) {
+        const hostEl = node.parentElement || node.parentNode;
+        const rect = getTrimmedTextNodeRect(node, doc)
+          || (hostEl && typeof hostEl.getBoundingClientRect === 'function'
+            ? hostEl.getBoundingClientRect()
+            : null);
+        if (rect && rect.width > 0.5 && rect.height > 0.5) {
+          segs.push({
+            text: txt,
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            height: rect.height
+          });
+        }
+      }
+      return;
+    }
+    if (node.nodeType === 1) {
+      if (shouldSkipAnchorElement(node)) return;
+      const children = node.childNodes || [];
+      for (let i = 0; i < children.length; i++) walk(children[i]);
+    }
+  };
+  walk(rootEl);
+
+  if (segs.length === 0) return [];
+
+  const safeZoom = Math.max(0.25, zoomScale || 1);
+  const yBucket = Math.max(2, 4 * safeZoom);
+  segs.sort((a, b) => {
+    const ya = Math.round(((a.top + a.bottom) / 2) / yBucket);
+    const yb = Math.round(((b.top + b.bottom) / 2) / yBucket);
+    if (ya !== yb) return ya - yb;
+    return a.left - b.left;
+  });
+
+  // Gabungkan text node inline pada baris & kolom yang sama (mis. <strong><u>Dian </u></strong><span>Nurhamdani</span>)
+  // sambil tetap memisahkan kolom kiri & kanan pada tabel 2 kolom (celah horizontal > 28px).
+  const lines = [];
+  const maxSameColGap = 28 * safeZoom;
+  for (const seg of segs) {
+    const segMidY = (seg.top + seg.bottom) / 2;
+    let merged = false;
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i--) {
+      const ln = lines[i];
+      const lnMidY = (ln.top + ln.bottom) / 2;
+      const yTol = Math.max(5 * safeZoom, Math.min(ln.bottom - ln.top, seg.height) * 0.65);
+      const horizGap = seg.left - ln.right;
+      if (Math.abs(segMidY - lnMidY) <= yTol && horizGap >= -6 * safeZoom && horizGap <= maxSameColGap) {
+        const needsSpace = horizGap > 1.5 * safeZoom && !/\s$/.test(ln.text) && !/^\s/.test(seg.text);
+        ln.text = normalizeSigScanText(`${ln.text}${needsSpace ? ' ' : ''}${seg.text}`);
+        ln.left = Math.min(ln.left, seg.left);
+        ln.right = Math.max(ln.right, seg.right);
+        ln.top = Math.min(ln.top, seg.top);
+        ln.bottom = Math.max(ln.bottom, seg.bottom);
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      lines.push({
+        text: seg.text,
+        left: seg.left,
+        right: seg.right,
+        top: seg.top,
+        bottom: seg.bottom
+      });
+    }
+  }
+  return lines;
+}
+
+/**
+ * Mengukur jangkar teks visual (baris di atas, di bawah, atau yang tertindih QR) langsung dari DOM kanvas
+ * agar mesin PDF Vektor menempatkan Barcode QR pada posisi persis seperti yang dilihat & diedit user di kanvas,
+ * tanpa pernah bergeser menimpa nama penandatangan / NIP saat pratinjau cetak atau unduh PDF.
+ */
+export function measureQrDomAnchor(pageSheetOrStageEls = [], placement = null) {
+  const list = Array.from(pageSheetOrStageEls || []).filter(Boolean);
+  if (list.length === 0 || !placement || typeof placement !== 'object') return null;
+
+  const p = normalizeQrPlacement(placement, list.length);
+  const rawTarget = list[Math.max(0, Math.min(list.length - 1, p.pageIndex))];
+  if (!rawTarget) return null;
+
+  const isStageEl = Boolean(rawTarget.classList?.contains('floating-qr-stage'));
+  const sheet = isStageEl
+    ? (rawTarget.closest?.('.smart-paper-sheet, .word-paper-sheet') || rawTarget.parentElement)
+    : rawTarget;
+  const stage = isStageEl
+    ? rawTarget
+    : (sheet?.querySelector?.(':scope > .floating-qr-stage') || sheet?.querySelector?.('.floating-qr-stage') || null);
+  if (!sheet || typeof sheet.getBoundingClientRect !== 'function') return null;
+
+  let stageRect = stage && typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
+  let stageOffsetW = stage?.offsetWidth || 0;
+  if (!stageRect || stageRect.width <= 10 || stageRect.height <= 10) {
+    const sRect = sheet.getBoundingClientRect();
+    if (!sRect || sRect.width <= 10 || sRect.height <= 10) return null;
+    const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(sheet)
+      : null;
+    const padL = cs ? (parseFloat(cs.paddingLeft) || 0) : 0;
+    const padR = cs ? (parseFloat(cs.paddingRight) || 0) : 0;
+    const padT = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
+    const padB = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+    const zoomEst = sheet.offsetWidth > 10 ? (sRect.width / sheet.offsetWidth) : 1;
+    stageRect = {
+      left: sRect.left + padL * zoomEst,
+      top: sRect.top + padT * zoomEst,
+      right: sRect.right - padR * zoomEst,
+      bottom: sRect.bottom - padB * zoomEst,
+      width: Math.max(10, sRect.width - (padL + padR) * zoomEst),
+      height: Math.max(10, sRect.height - (padT + padB) * zoomEst)
+    };
+    stageOffsetW = Math.max(10, (sheet.offsetWidth || sRect.width) - padL - padR);
+  }
+
+  const zoomScale = stageOffsetW > 10
+    ? Math.max(0.25, stageRect.width / stageOffsetW)
+    : 1;
+  const pxToPt = 0.75 / zoomScale;
+
+  // Ukur kotak gambar QR aktual di DOM jika terpasang & cocok dengan sizePx, else hitung dari koordinat persentase
+  const padPx = p.layer === 'front' ? 2 : 0;
+  const expectedImgCssPx = Math.max(12, p.sizePx - padPx * 2);
+  let qrWidth = expectedImgCssPx * zoomScale;
+  let qrHeight = qrWidth;
+  let qrLeft = stageRect.left + (stageRect.width * p.xPct) / 100 + padPx * zoomScale;
+  let qrTop = stageRect.top + (stageRect.height * p.yPct) / 100 + padPx * zoomScale;
+  let captionH = p.showCaption !== false ? 12 * zoomScale : 0;
+
+  const liveImg = stage?.querySelector?.('.floating-qr-box .floating-qr-img');
+  if (liveImg && typeof liveImg.getBoundingClientRect === 'function') {
+    const ir = liveImg.getBoundingClientRect();
+    if (ir && ir.width > 8 && ir.height > 8) {
+      qrLeft = ir.left;
+      qrTop = ir.top;
+      qrWidth = ir.width;
+      qrHeight = ir.height;
+      const capEl = stage.querySelector('.floating-qr-box .floating-qr-caption');
+      if (capEl && typeof capEl.getBoundingClientRect === 'function') {
+        const cr = capEl.getBoundingClientRect();
+        captionH = cr && cr.height > 0 ? Math.max(0, cr.bottom - ir.bottom) : 0;
+      } else {
+        captionH = 0;
+      }
+    }
+  }
+
+  const qrRight = qrLeft + qrWidth;
+  const qrBottom = qrTop + qrHeight;
+  const qrTotalBottom = qrBottom + captionH;
+  const qrCenterX = (qrLeft + qrRight) / 2;
+  const qrCenterY = (qrTop + qrBottom) / 2;
+
+  const lines = collectVisualTextLinesForAnchor(sheet, zoomScale);
+  if (lines.length === 0) return null;
+
+  const horizDist = (ln) => {
+    const ov = Math.min(ln.right, qrRight) - Math.max(ln.left, qrLeft);
+    if (ov >= 0) return 0;
+    return Math.min(Math.abs(ln.left - qrRight), Math.abs(qrLeft - ln.right));
+  };
+
+  const maxColDist = 85 * zoomScale;
+  const tightColDist = 24 * zoomScale;
+  // Kompensasi quiet-zone putih bawaan PNG QR (~14-16%) + leading font DOM agar QR yang duduk rapi di celah TTD
+  // tidak pernah salah dikira "menimpa" baris jabatan di atas atau nama penandatangan di bawah.
+  const qrCorePad = Math.max(10 * zoomScale, qrHeight * 0.16);
+  const coreTop = qrTop + qrCorePad;
+  const coreBottom = qrBottom - qrCorePad;
+
+  const colLines = lines.filter(ln => horizDist(ln) <= maxColDist);
+  if (colLines.length === 0) return null;
+
+  // 1. Hanya anggap "sengaja menimpa teks" jika titik tengah vertikal baris teks benar-benar masuk ke inti pola QR
+  let overlapLine = null;
+  let bestOverlapScore = -Infinity;
+  for (const ln of colLines) {
+    if (horizDist(ln) > 18 * zoomScale) continue;
+    const lnMidY = (ln.top + ln.bottom) / 2;
+    if (lnMidY > coreTop && lnMidY < coreBottom) {
+      const distFromCenter = Math.abs(lnMidY - qrCenterY);
+      const score = 1000 - distFromCenter * 5 - horizDist(ln);
+      if (score > bestOverlapScore) {
+        bestOverlapScore = score;
+        overlapLine = ln;
+      }
+    }
+  }
+
+  // 2. Cari baris teks terdekat di atas & di bawah QR (mis. "Kepala Sekolah" <-> "Yangyang Budiman, S.Pd.")
+  const pickClosestVertical = (candidates, preferSide) => {
+    if (candidates.length === 0) return null;
+    const tight = candidates.filter(ln => horizDist(ln) <= tightColDist);
+    const pool = tight.length > 0 ? tight : candidates;
+    pool.sort((a, b) => {
+      const dy = preferSide === 'above' ? (b.bottom - a.bottom) : (a.top - b.top);
+      if (Math.abs(dy) > 6 * zoomScale) return dy;
+      return Math.abs(((a.left + a.right) / 2) - qrCenterX) - Math.abs(((b.left + b.right) / 2) - qrCenterX);
+    });
+    return pool[0];
+  };
+
+  const abovePool = colLines.filter((ln) => {
+    if (ln === overlapLine) return false;
+    const lnMidY = (ln.top + ln.bottom) / 2;
+    return lnMidY < qrCenterY && (ln.bottom <= coreTop + 4 * zoomScale || lnMidY <= coreTop);
+  });
+  const belowPool = colLines.filter((ln) => {
+    if (ln === overlapLine) return false;
+    const lnMidY = (ln.top + ln.bottom) / 2;
+    return lnMidY > qrCenterY && (ln.top >= coreBottom - 4 * zoomScale || lnMidY >= coreBottom);
+  });
+  const above = pickClosestVertical(abovePool, 'above');
+  const below = pickClosestVertical(belowPool, 'below');
+
+  const rawGapPx = (above && below) ? (below.top - above.bottom) : 0;
+  const inGapBetween = Boolean(
+    above &&
+    below &&
+    !overlapLine &&
+    rawGapPx >= 18 * zoomScale &&
+    rawGapPx <= 280 * zoomScale
+  );
+
+  const gapHeightPt = (above && below && rawGapPx > 0)
+    ? Number((rawGapPx * pxToPt).toFixed(2))
+    : 0;
+  const visualBlockH = Math.max(qrHeight, qrTotalBottom - qrTop);
+  const freeY = rawGapPx - visualBlockH;
+  const gapRatioY = (inGapBetween && freeY > 2 * zoomScale)
+    ? clampNum((qrTop - above.bottom) / freeY, 0, 1, 0.5)
+    : 0.5;
+
+  return sanitizeQrDomAnchor({
+    pageIndex: p.pageIndex,
+    qrSizePt: Number((qrWidth * pxToPt).toFixed(2)),
+    inGapBetween,
+    gapHeightPt,
+    gapRatioY,
+    anchorAbove: above ? {
+      text: above.text,
+      deltaXPt: (qrLeft - above.left) * pxToPt,
+      deltaYPt: (qrTop - above.bottom) * pxToPt,
+      lineXPct: ((above.left - stageRect.left) / stageRect.width) * 100,
+      lineYPct: ((above.top - stageRect.top) / stageRect.height) * 100
+    } : null,
+    anchorBelow: below ? {
+      text: below.text,
+      deltaXPt: (qrLeft - below.left) * pxToPt,
+      deltaBottomToTopPt: (below.top - qrBottom) * pxToPt,
+      lineXPct: ((below.left - stageRect.left) / stageRect.width) * 100,
+      lineYPct: ((below.top - stageRect.top) / stageRect.height) * 100
+    } : null,
+    anchorOverlap: overlapLine ? {
+      text: overlapLine.text,
+      deltaXPt: (qrLeft - overlapLine.left) * pxToPt,
+      deltaYPt: (qrTop - overlapLine.top) * pxToPt,
+      lineXPct: ((overlapLine.left - stageRect.left) / stageRect.width) * 100,
+      lineYPct: ((overlapLine.top - stageRect.top) / stageRect.height) * 100
+    } : null
+  });
+}
+
 /**
  * Menghasilkan markup HTML elemen Barcode QR mengambang untuk kanvas interaktif maupun pratinjau/cetak.
  */
@@ -733,7 +1081,7 @@ export function buildFloatingQrElementHtml({
 /**
  * Menghasilkan markup HTML menu konteks klik kanan (ala MS Word) untuk mengatur Barcode QR.
  */
-export function buildFloatingQrContextMenuHtml({ placement = {}, pageCount = 1 } = {}) {
+export function buildFloatingQrContextMenuHtml({ placement = {}, pageCount = 1, allowLifecycleActions = true } = {}) {
   const p = normalizeQrPlacement(placement, pageCount);
   const totalPages = Math.max(1, Number(pageCount) || 1);
   const pageBtnsHtml = totalPages > 1
@@ -788,9 +1136,9 @@ export function buildFloatingQrContextMenuHtml({ placement = {}, pageCount = 1 }
       </div>
       <div class="fqr-ctx-size-controls">
         <button type="button" class="fqr-ctx-step-btn" data-qr-action="step-size" data-delta="-8" title="Perkecil">−</button>
-        <button type="button" class="fqr-ctx-pill ${p.sizePx <= 74 ? 'active' : ''}" data-qr-action="set-size" data-size="70">Kecil</button>
-        <button type="button" class="fqr-ctx-pill ${p.sizePx > 74 && p.sizePx < 102 ? 'active' : ''}" data-qr-action="set-size" data-size="86">Normal</button>
-        <button type="button" class="fqr-ctx-pill ${p.sizePx >= 102 ? 'active' : ''}" data-qr-action="set-size" data-size="112">Besar</button>
+        <button type="button" class="fqr-ctx-pill ${p.sizePx <= 82 ? 'active' : ''}" data-qr-action="set-size" data-size="76">Kecil</button>
+        <button type="button" class="fqr-ctx-pill ${p.sizePx > 82 && p.sizePx < 104 ? 'active' : ''}" data-qr-action="set-size" data-size="94">Normal</button>
+        <button type="button" class="fqr-ctx-pill ${p.sizePx >= 104 ? 'active' : ''}" data-qr-action="set-size" data-size="114">Besar</button>
         <button type="button" class="fqr-ctx-step-btn" data-qr-action="step-size" data-delta="8" title="Perbesar">+</button>
       </div>
     </div>
@@ -804,6 +1152,18 @@ export function buildFloatingQrContextMenuHtml({ placement = {}, pageCount = 1 }
         <span>Sembunyikan di Kanvas</span>
       </button>
     </div>
+    ${allowLifecycleActions ? `
+      <div class="fqr-ctx-group fqr-ctx-divider">
+        <button type="button" class="fqr-ctx-item" data-qr-action="regenerate-qr">
+          <span class="fqr-ctx-check">🔄</span>
+          <span>Refresh / Ganti Barcode Baru</span>
+        </button>
+        <button type="button" class="fqr-ctx-item fqr-ctx-item-danger" data-qr-action="remove-qr" title="Hapus Barcode QR dari kanvas sekaligus hapus data pengesahan di Surat Keluar agar bisa disahkan ulang">
+          <span class="fqr-ctx-check">🗑️</span>
+          <span>Hapus Barcode &amp; Data Pengesahan</span>
+        </button>
+      </div>
+    ` : ''}
   `.trim();
 }
 
@@ -857,7 +1217,9 @@ export function mountInteractiveFloatingQr({
   docModel = null,
   school = {},
   getZoomScale = () => 1,
-  onPlacementChange = null
+  onPlacementChange = null,
+  onRefreshQr = null,
+  onRemoveQr = null
 } = {}) {
   closeActiveQrContextMenu();
   const stageEls = Array.from(stages || []).filter(Boolean);
@@ -889,9 +1251,8 @@ export function mountInteractiveFloatingQr({
   let isRepositioningBehind = false;
 
   const commit = (nextPatch, reRender = false) => {
-    const merged = normalizeQrPlacement({ ...placement, ...nextPatch }, stageEls.length);
+    let merged = normalizeQrPlacement({ ...placement, ...nextPatch }, stageEls.length);
     placement = merged;
-    if (typeof onPlacementChange === 'function') onPlacementChange(merged);
     if (reRender) {
       if (merged.visibleOnCanvas === false) {
         closeActiveQrContextMenu();
@@ -900,6 +1261,12 @@ export function mountInteractiveFloatingQr({
         renderAtStage(merged);
       }
     }
+    const freshAnchor = measureQrDomAnchor(stageEls, merged);
+    if (freshAnchor) {
+      merged = normalizeQrPlacement({ ...merged, domAnchor: freshAnchor }, stageEls.length);
+      placement = merged;
+    }
+    if (typeof onPlacementChange === 'function') onPlacementChange(merged);
     return merged;
   };
 
@@ -912,7 +1279,8 @@ export function mountInteractiveFloatingQr({
     menuEl.setAttribute('contenteditable', 'false');
     menuEl.innerHTML = buildFloatingQrContextMenuHtml({
       placement,
-      pageCount: stageEls.length
+      pageCount: stageEls.length,
+      allowLifecycleActions: Boolean(typeof onRefreshQr === 'function' || typeof onRemoveQr === 'function')
     });
 
     const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
@@ -1012,15 +1380,15 @@ export function mountInteractiveFloatingQr({
         } else if (act === 'step-size') {
           const delta = Number(btn.dataset.delta || 0);
           const nextSize = Math.round(clampNum(placement.sizePx + delta, 48, 190, placement.sizePx));
-          commit({ sizePx: nextSize, customPositioned: true }, false);
           const curBox = stageEls[placement.pageIndex]?.querySelector('[data-floating-qr="true"]');
           if (curBox) curBox.style.width = `${nextSize}px`;
+          commit({ sizePx: nextSize, customPositioned: true }, false);
           syncMenuSizeUi();
         } else if (act === 'set-size') {
           const nextSize = Math.round(clampNum(Number(btn.dataset.size), 48, 190, placement.sizePx));
-          commit({ sizePx: nextSize, customPositioned: true }, false);
           const curBox = stageEls[placement.pageIndex]?.querySelector('[data-floating-qr="true"]');
           if (curBox) curBox.style.width = `${nextSize}px`;
+          commit({ sizePx: nextSize, customPositioned: true }, false);
           syncMenuSizeUi();
         } else if (act === 'toggle-caption') {
           closeActiveQrContextMenu();
@@ -1029,6 +1397,17 @@ export function mountInteractiveFloatingQr({
           isRepositioningBehind = false;
           closeActiveQrContextMenu();
           commit({ visibleOnCanvas: false }, true);
+        } else if (act === 'regenerate-qr') {
+          closeActiveQrContextMenu();
+          if (typeof onRefreshQr === 'function') {
+            void onRefreshQr({ placement, verification });
+          }
+        } else if (act === 'remove-qr') {
+          isRepositioningBehind = false;
+          closeActiveQrContextMenu();
+          if (typeof onRemoveQr === 'function') {
+            void onRemoveQr({ placement, verification });
+          }
         }
       });
     });
@@ -1241,8 +1620,24 @@ export function mountInteractiveFloatingQr({
             const minTop = -boxRect.height * 0.3;
             const maxTop = curRect.height - boxRect.height * 0.2;
 
-            const rawLeft = clampNum(mEv.clientX - grabOffsetX - curRect.left, minLeft, maxLeft, 0);
-            const rawTop = clampNum(mEv.clientY - grabOffsetY - curRect.top, minTop, maxTop, 0);
+            let rawLeft = clampNum(mEv.clientX - grabOffsetX - curRect.left, minLeft, maxLeft, 0);
+            let rawTop = clampNum(mEv.clientY - grabOffsetY - curRect.top, minTop, maxTop, 0);
+
+            if (mEv.altKey) {
+              clearCanvasSnapGuides(curStage);
+            } else {
+              const sheetEl = curStage.closest('.smart-paper-sheet, .word-paper-sheet, .letter-paper') || curStage.parentElement;
+              const targets = collectSheetSnapTargets(sheetEl, curRect);
+              const candidateRect = {
+                left: curRect.left + rawLeft,
+                top: curRect.top + rawTop,
+                width: boxRect.width,
+                height: boxRect.height
+              };
+              const { snapDx, snapDy } = computeCanvasSnapAdjustment(curStage, curRect, candidateRect, targets, 7);
+              rawLeft = clampNum(rawLeft + snapDx, minLeft, maxLeft, rawLeft);
+              rawTop = clampNum(rawTop + snapDy, minTop, maxTop, rawTop);
+            }
 
             lastX = Number(((rawLeft / curRect.width) * 100).toFixed(2));
             lastY = Number(((rawTop / curRect.height) * 100).toFixed(2));
@@ -1250,6 +1645,7 @@ export function mountInteractiveFloatingQr({
             box.style.top = `${lastY}%`;
           },
           onEnd: () => {
+            stageEls.forEach(st => clearCanvasSnapGuides(st));
             if (!didDrag) return;
             const movedBetweenPages = currentStageIdx !== placement.pageIndex;
             commit({

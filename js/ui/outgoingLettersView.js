@@ -9,13 +9,16 @@ import { store } from '../state.js';
 import { renderDocx } from '../docx/render.js';
 import { prepareDocModelForDocxExport } from '../letters/imageMedia.js';
 import { exportPaperSheetsToPdf, exportDocModelToVectorPdf } from '../utils/pdfExport.js';
+import { runBatchPdfZipInWorker, runBatchDocxZipInWorker } from '../workers/workerClient.js';
+import { createZipPackage } from '../utils/zip.js';
 import { sanitizeDocumentHtml, sanitizeSafeUrl } from '../utils/htmlSanitizer.js';
 import { hydrateCombinedMailMergeMedia } from '../letters/mailMerge.js';
 import { resolveSchoolProfileForUnit } from '../letters/schoolProfile.js';
 import { downloadFile } from '../utils/download.js';
 import { showToast } from './notification.js';
 import { LETTER_TYPE_CODES } from '../letters/numbering.js';
-import { buildDocumentDownloadFilename } from '../letters/smartNaming.js';
+import { normalizeHeaderFooter, normalizeWatermark } from '../letters/wordFormat.js';
+import { buildDocumentDownloadFilename, sanitizeFilenamePart } from '../letters/smartNaming.js';
 import {
   SIGNER_ROLE_OPTIONS,
   applySignatureModeToDocModel,
@@ -31,7 +34,11 @@ import {
   createSahkanProgressController,
   buildPrintQrBoxHtml,
   runSafeWindowPrint,
-  normalizeMarginToCm
+  normalizeMarginToCm,
+  base64ToPdfBlob,
+  printPdfBase64Direct,
+  renderPdfBase64ToCanvasGallery,
+  buildFrozenOutgoingVectorPdf
 } from './printChoiceModal.js';
 import { docModelToSmartPages, buildDocModelFromSmartPagesData, escapeHtmlText } from './smartWordCanvas.js';
 import { DEFAULT_KOP_DATA_URL } from '../letters/defaultKop.js';
@@ -62,6 +69,7 @@ import {
   recordOutgoingCloud,
   requestAccCloud,
   revokeOutgoingCloud,
+  saveOutgoingPdfCloud,
   syncDriveCloud
 } from '../sync/workspaceClient.js';
 import { setLastKnownSyncRev } from '../sync/liveSync.js';
@@ -83,6 +91,7 @@ let outgoingYearFilter = 'all';
 let outgoingSortMode = 'seq_desc';
 let showDeleteActions = false;
 let activeAltDHandler = null;
+const selectedOutgoingIds = new Set();
 
 function resolveOutgoingUnitId(item = {}) {
   if (!item || typeof item !== 'object') return 'smk';
@@ -275,7 +284,7 @@ export function renderOutgoingLettersView(container) {
             <div class="kpi-icon-box kpi-icon-green">${OUT_SVG_DOC(19)}</div>
             <div style="flex: 1; min-width: 0;">
               <div style="font-size: 12px; color: #475569; font-weight: 600;">Total Surat Keluar Tercatat</div>
-              <div class="kpi-value" style="font-size: 26px; font-weight: 800; color: #0f172a; line-height: 1.2; margin-top: 3px;">${allOutgoing.length}</div>
+              <div id="out-kpi-total" class="kpi-value" style="font-size: 26px; font-weight: 800; color: #0f172a; line-height: 1.2; margin-top: 3px;">${allOutgoing.length}</div>
               <div style="font-size: 11px; color: #64748b; margin-top: 3px;">Arsip resmi terkunci permanen</div>
             </div>
             <div class="kpi-watermark" style="color: #16a34a;">${OUT_SVG_DOC(48)}</div>
@@ -286,10 +295,10 @@ export function renderOutgoingLettersView(container) {
             <div style="flex: 1; min-width: 0;">
               <div style="font-size: 12px; color: #475569; font-weight: 600;">Nomor Urut Tersusun</div>
               <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 3px;">
-                <span class="kpi-value" style="font-size: 24px; font-weight: 800; color: #0f172a; line-height: 1.2;">${lastSeq > 0 ? `#${String(lastSeq).padStart(3, '0')}` : '#000'}</span>
-                <span class="status-chip status-chip-green" style="font-size: 10.5px; padding: 2px 8px;">Berikutnya #${String(nextSeqInfo.sequenceNumber).padStart(3, '0')} &rsaquo;</span>
+                <span id="out-kpi-last-seq" class="kpi-value" style="font-size: 24px; font-weight: 800; color: #0f172a; line-height: 1.2;">${lastSeq > 0 ? `#${String(lastSeq).padStart(3, '0')}` : '#000'}</span>
+                <span id="out-kpi-next-seq" class="status-chip status-chip-green" style="font-size: 10.5px; padding: 2px 8px;">Berikutnya #${String(nextSeqInfo.sequenceNumber).padStart(3, '0')} &rsaquo;</span>
               </div>
-              <div style="font-size: 11px; color: #64748b; margin-top: 3px;">Otomatis berurutan per tahun (${nextSeqInfo.year})</div>
+              <div id="out-kpi-year" style="font-size: 11px; color: #64748b; margin-top: 3px;">Otomatis berurutan per tahun (${nextSeqInfo.year})</div>
             </div>
           </div>
 
@@ -297,7 +306,7 @@ export function renderOutgoingLettersView(container) {
             <div class="kpi-icon-box kpi-icon-amber">${OUT_SVG_CAL(19)}</div>
             <div style="flex: 1; min-width: 0;">
               <div style="font-size: 12px; color: #475569; font-weight: 600;">Surat Keluar Bulan Ini</div>
-              <div class="kpi-value" style="font-size: 26px; font-weight: 800; color: #b45309; line-height: 1.2; margin-top: 3px;">${thisMonthCount}</div>
+              <div id="out-kpi-month" class="kpi-value" style="font-size: 26px; font-weight: 800; color: #b45309; line-height: 1.2; margin-top: 3px;">${thisMonthCount}</div>
               <div style="font-size: 11px; color: #64748b; margin-top: 3px;">Periode bulan berjalan</div>
             </div>
             <div class="kpi-watermark" style="color: #f59e0b;">${OUT_SVG_CAL(48)}</div>
@@ -307,7 +316,7 @@ export function renderOutgoingLettersView(container) {
             <div class="kpi-icon-box kpi-icon-purple">${OUT_SVG_USERS(19)}</div>
             <div style="flex: 1; min-width: 0;">
               <div style="font-size: 12px; color: #475569; font-weight: 600;">Atas Nama / Penerima Unik</div>
-              <div class="kpi-value" style="font-size: 26px; font-weight: 800; color: #6d28d9; line-height: 1.2; margin-top: 3px;">${uniqueRecipients}</div>
+              <div id="out-kpi-recipients" class="kpi-value" style="font-size: 26px; font-weight: 800; color: #6d28d9; line-height: 1.2; margin-top: 3px;">${uniqueRecipients}</div>
               <div style="font-size: 11px; color: #64748b; margin-top: 3px;">Siswa, Guru, atau Instansi tujuan</div>
             </div>
             <div class="kpi-watermark" style="color: #8b5cf6;">${OUT_SVG_USERS(48)}</div>
@@ -375,6 +384,23 @@ export function renderOutgoingLettersView(container) {
             <span><strong>Mode Hapus Surat Keluar Aktif:</strong> Tombol eksekusi <b>Hapus</b> kini ditampilkan pada setiap baris daftar Surat Keluar.</span>
           </div>
           <button type="button" id="btn-exit-delete-mode" class="btn btn-sm btn-secondary" style="border-color: #fca5a5; color: #991b1b;">Sembunyikan Tombol Hapus (Alt+D)</button>
+        </div>
+
+        <!-- BAR AKSI MASSAL (BULK ACTIONS) SURAT KELUAR -->
+        <div id="out-bulk-action-bar" class="hidden" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700;color:#1e3a8a;">
+            <span id="out-bulk-count-badge" class="status-chip status-chip-blue" style="font-size:12px;">0 dipilih</span>
+            <span>Aksi Massal Surat Terpilih:</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btn-out-bulk-zip-pdf" class="btn btn-sm btn-primary" title="Unduh semua surat terpilih menjadi satu file ZIP berisi PDF Vektor">
+              ${uiIcon('filePdf', 13)}<span>Unduh ZIP PDF Sekaligus</span>
+            </button>
+            <button type="button" id="btn-out-bulk-drive" class="btn btn-sm btn-success" title="Arsipkan semua surat terpilih ke Google Drive sekolah sekaligus">
+              ${uiIcon('folder', 13)}<span>Arsip ke Google Drive Sekaligus</span>
+            </button>
+            <button type="button" id="btn-out-bulk-clear" class="btn btn-sm btn-secondary">Batal Pilih</button>
+          </div>
         </div>
 
         <!-- DAFTAR SURAT KELUAR (TABEL DASHBOARD / EMPTY STATE) -->
@@ -455,9 +481,75 @@ export function renderOutgoingLettersView(container) {
 
   updateOutgoingListInPlace(container);
   bindOutgoingEvents(container);
+
+  if (typeof window !== 'undefined') {
+    if (container.__outgoingLiveSyncHandler) {
+      window.removeEventListener('docbuilder:outgoing-updated', container.__outgoingLiveSyncHandler);
+    }
+    const onOutgoingLiveSync = () => {
+      if (!document.body.contains(container) || !container.querySelector('#outgoing-list-area')) {
+        window.removeEventListener('docbuilder:outgoing-updated', onOutgoingLiveSync);
+        return;
+      }
+      updateOutgoingListInPlace(container);
+    };
+    container.__outgoingLiveSyncHandler = onOutgoingLiveSync;
+    window.addEventListener('docbuilder:outgoing-updated', onOutgoingLiveSync);
+  }
+}
+
+function updateOutgoingDashboardKpis(container) {
+  const allOutgoing = store.getOutgoingLetters();
+  const nextSeqInfo = store.getNextFormattedOutgoingNomor();
+  const uniqueRecipients = new Set(
+    allOutgoing
+      .map(x => (x.recipientName || '').trim().toLowerCase())
+      .filter(x => x && x !== '-')
+  ).size;
+  const now = new Date();
+  const currentMonth = now.getMonth();
+  const currentYear = now.getFullYear();
+  const thisMonthCount = allOutgoing.filter(item => {
+    const d = item.recordedAt ? new Date(item.recordedAt) : null;
+    return d && !isNaN(d.getTime()) && d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+  }).length;
+  const lastSeq = allOutgoing.length > 0
+    ? Math.max(...allOutgoing.map(i => Number(i.sequenceNumber) || 0))
+    : 0;
+
+  const elTotal = container.querySelector('#out-kpi-total');
+  const elLastSeq = container.querySelector('#out-kpi-last-seq');
+  const elNextSeq = container.querySelector('#out-kpi-next-seq');
+  const elYear = container.querySelector('#out-kpi-year');
+  const elMonth = container.querySelector('#out-kpi-month');
+  const elRecipients = container.querySelector('#out-kpi-recipients');
+
+  if (elTotal) elTotal.textContent = String(allOutgoing.length);
+  if (elLastSeq) elLastSeq.textContent = lastSeq > 0 ? `#${String(lastSeq).padStart(3, '0')}` : '#000';
+  if (elNextSeq) elNextSeq.textContent = `Berikutnya #${String(nextSeqInfo.sequenceNumber).padStart(3, '0')} ›`;
+  if (elYear) elYear.textContent = `Otomatis berurutan per tahun (${nextSeqInfo.year})`;
+  if (elMonth) elMonth.textContent = String(thisMonthCount);
+  if (elRecipients) elRecipients.textContent = String(uniqueRecipients);
+
+  const typeSelect = container.querySelector('#select-outgoing-type');
+  if (typeSelect) {
+    const typeCodesInUse = Array.from(new Set(allOutgoing.map(i => (i.typeCode || '').toUpperCase()).filter(Boolean)));
+    const curTypeVal = outgoingTypeFilter;
+    typeSelect.innerHTML = `<option value="all" ${curTypeVal === 'all' ? 'selected' : ''}>Semua Kode Surat</option>${typeCodesInUse.map(code => {
+      const label = LETTER_TYPE_CODES[code]?.label || code;
+      return `<option value="${escapeHtml(code)}" ${curTypeVal === code ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    }).join('')}`;
+  }
+  const yearSelect = container.querySelector('#select-outgoing-year');
+  if (yearSelect) {
+    const yearsInUse = collectAvailableAgendaYears(allOutgoing, (item) => item.tanggalSurat || item.recordedAt);
+    const curYearVal = outgoingYearFilter;
+    yearSelect.innerHTML = `<option value="all" ${curYearVal === 'all' ? 'selected' : ''}>Semua Tahun</option>${yearsInUse.map(y => `<option value="${escapeHtml(y)}" ${curYearVal === y ? 'selected' : ''}>${escapeHtml(y)}</option>`).join('')}`;
+  }
 }
 
 function updateOutgoingListInPlace(container) {
+  updateOutgoingDashboardKpis(container);
   const listArea = container.querySelector('#outgoing-list-area');
   if (!listArea) return;
 
@@ -494,15 +586,33 @@ function updateOutgoingListInPlace(container) {
     return;
   }
 
+  const visibleIdSet = new Set(items.map(i => i.id));
+  for (const id of [...selectedOutgoingIds]) {
+    if (!visibleIdSet.has(id)) selectedOutgoingIds.delete(id);
+  }
+  const bulkBar = container.querySelector('#out-bulk-action-bar');
+  const bulkCountEl = container.querySelector('#out-bulk-count-badge');
+  const syncBulkBarUi = () => {
+    const count = selectedOutgoingIds.size;
+    if (bulkBar) bulkBar.classList.toggle('hidden', count === 0);
+    if (bulkCountEl) bulkCountEl.textContent = `${count} surat dipilih`;
+  };
+  syncBulkBarUi();
+
+  const allChecked = items.length > 0 && items.every(i => selectedOutgoingIds.has(i.id));
+
   listArea.innerHTML = `
     <div class="ui-card" style="padding: 0; overflow: hidden;">
       <div class="responsive-table-wrap">
         <table class="enterprise-table responsive-data-table outgoing-list-table">
           <thead>
             <tr>
+              <th style="width: 36px; text-align: center;">
+                <input type="checkbox" id="chk-out-select-all" title="Pilih semua surat yang tampil" ${allChecked ? 'checked' : ''} style="width:15px;height:15px;cursor:pointer;">
+              </th>
               <th style="width: 7%; min-width: 72px;">Urut</th>
               <th style="width: 21%; min-width: 185px;">Nomor &amp; Status Surat</th>
-              <th style="width: 29%; min-width: 220px;">Judul &amp; Keperluan Surat</th>
+              <th style="width: 27%; min-width: 210px;">Judul &amp; Keperluan Surat</th>
               <th style="width: 16%; min-width: 145px;">Atas Nama / Pihak</th>
               <th style="width: 14%; min-width: 130px;">Tanggal &amp; Pejabat</th>
               <th style="width: 13%; min-width: 185px; text-align: right;">
@@ -546,10 +656,13 @@ function updateOutgoingListInPlace(container) {
                       ? `<span class="status-chip" style="background:#eff6ff;color:#1d4ed8;font-size:10px;padding:2px 6px;" title="Tersinkron ke server & verifikasi publik Netlify">${uiIcon('cloudCheck', 11)}<span>Online</span></span>`
                       : `<span class="status-chip" style="background:#fef3c7;color:#b45309;font-size:10px;padding:2px 6px;" title="Belum tersinkron ke cloud; klik QR untuk Sync">${uiIcon('alertTriangle', 11)}<span>Lokal</span></span>`)
                   : '');
-              const driveLink = item.driveDocxUrl || item.driveJsonUrl || '';
+              const driveLink = item.drivePdfUrl || item.driveDocxUrl || item.driveJsonUrl || '';
               const driveChipHtml = item.driveSynced && driveLink
                 ? `<a href="${escapeHtml(driveLink)}" target="_blank" rel="noopener" class="status-chip" style="background:#ecfdf5;color:#15803d;font-size:10px;padding:2px 6px;text-decoration:none;" title="Buka arsip file di Google Drive">${uiIcon('folder', 11)}<span>Drive</span>${uiIcon('externalLink', 10)}</a>`
                 : '';
+              const formatChipHtml = (item.hasArchivedPdf || item.archiveFormat === 'pdf')
+                ? `<span class="status-chip" style="background:#eef2ff;color:#4338ca;font-size:10px;padding:2px 6px;" title="Arsip dikunci dalam bentuk PDF Vektor 1:1 (Anti-Rusak)">${uiIcon('filePdf', 10)}<span>PDF 1:1</span></span>`
+                : `<span class="status-chip" style="background:#f8fafc;color:#475569;border:1px solid #e2e8f0;font-size:10px;padding:2px 6px;" title="Tersimpan sebagai Dokumen Word (.docx) &amp; Draf"><span>.docx</span></span>`;
               const mmQrCount = Array.isArray(item.mailMergeVerifications) ? item.mailMergeVerifications.length : 0;
               const qrBtnLabel = isPendingAcc
                 ? (canApprove ? `${uiIcon('checkCircle', 12)}<span>ACC</span>` : `${uiIcon('clock', 12)}<span>ACC</span>`)
@@ -558,6 +671,9 @@ function updateOutgoingListInPlace(container) {
                 : (isSah && !isRevoked ? `${uiIcon('qrCode', 12)}<span>QR</span>` : `${uiIcon('shieldCheck', 12)}<span>Sahkan</span>`);
               return `
               <tr class="outgoing-row ${isPendingAcc ? 'is-pending-acc-row' : ''}">
+                <td data-label="Pilih" style="text-align: center;">
+                  <input type="checkbox" class="chk-out-row" data-id="${escapeHtml(item.id)}" ${selectedOutgoingIds.has(item.id) ? 'checked' : ''} style="width:15px;height:15px;cursor:pointer;" aria-label="Pilih surat ${escapeHtml(item.nomorSurat)}">
+                </td>
                 <td data-label="Urut" style="font-weight: 700; color: #2563EB; font-variant-numeric: tabular-nums;">
                   <div class="td-value-stack">
                     <span>#${String(item.sequenceNumber || 0).padStart(3, '0')}</span>
@@ -575,6 +691,7 @@ function updateOutgoingListInPlace(container) {
                     </div>
                     <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:5px;">
                       ${statusChipHtml}
+                      ${formatChipHtml}
                       ${cloudChipHtml}
                       ${driveChipHtml}
                     </div>
@@ -605,7 +722,7 @@ function updateOutgoingListInPlace(container) {
                     <button type="button" class="btn btn-sm btn-secondary btn-out-view" data-id="${escapeHtml(item.id)}" title="Lihat pratinjau surat (Read-Only)">${uiIcon('eye', 13)}<span>Lihat</span></button>
                     <button type="button" class="btn btn-sm ${isPendingAcc && canApprove ? 'btn-primary acc-glow-btn' : 'btn-secondary'} btn-out-qr" data-id="${escapeHtml(item.id)}" title="Kelola Pengesahan SAH &amp; Barcode QR">${qrBtnLabel}</button>
                     <button type="button" class="btn btn-sm btn-secondary btn-square-sm btn-out-print" data-id="${escapeHtml(item.id)}" title="Cetak (Pilih Barcode QR atau Kosongan TTD Manual)">${uiIcon('printer', 13)}</button>
-                    <button type="button" class="btn btn-sm btn-secondary btn-square-sm btn-out-pdf" data-id="${escapeHtml(item.id)}" title="Unduh berkas PDF resmi">${uiIcon('filePdf', 13)}</button>
+                    <button type="button" class="btn btn-sm btn-secondary ${item.isCombinedMailMerge ? '' : 'btn-square-sm '}btn-out-pdf" data-id="${escapeHtml(item.id)}" title="${item.isCombinedMailMerge ? 'Unduh Mail Merge ke PDF / ZIP Per Nama' : 'Unduh berkas PDF resmi'}">${uiIcon('filePdf', 13)}${item.isCombinedMailMerge ? '<span>PDF / ZIP</span>' : ''}</button>
                     <button type="button" class="btn btn-sm btn-success btn-square-sm btn-out-download" data-id="${escapeHtml(item.id)}" title="Unduh berkas .docx resmi (Pilih QR atau TTD Manual)">${uiIcon('download', 13)}</button>
                     <button type="button" class="btn btn-sm btn-secondary btn-out-clone" data-id="${escapeHtml(item.id)}" title="Salin isi surat sebagai draf baru di Lembar Kerja (tanpa mengubah arsip ini)">${uiIcon('copy', 13)}<span>Salin</span></button>
                     ${showDeleteActions && canDelete ? `<button type="button" class="btn btn-sm btn-danger btn-out-delete" data-id="${escapeHtml(item.id)}" title="Hapus data Surat Keluar ini">${uiIcon('trash', 13)}<span>Hapus</span></button>` : ''}
@@ -625,14 +742,36 @@ function updateOutgoingListInPlace(container) {
 
 async function ensureOutgoingSnapshotLoaded(rawItem) {
   if (!rawItem) return rawItem;
-  if (rawItem.smartPagesSnapshot?.pages?.length > 0) return rawItem;
-  if (rawItem.hasExternalSnapshot && getStoredAuthToken()) {
-    const res = await fetchOutgoingDetailCloud(rawItem.id, rawItem.unitId || '');
-    if (res.ok && res.item) {
-      return store.upsertOutgoingLetterFromCloud(res.item);
+  let item = { ...rawItem };
+  if (item.hasArchivedPdf && !item.archivedPdfBase64) {
+    const cachedPdf = await store.getOutgoingPdfCache(item.id);
+    if (cachedPdf?.pdfBase64) {
+      item.archivedPdfBase64 = cachedPdf.pdfBase64;
+      item.archivedPdfFileName = item.archivedPdfFileName || cachedPdf.fileName || '';
+      item.archivedPdfPageCount = item.archivedPdfPageCount || cachedPdf.pageCount || 1;
+      item.archivedPdfSizeBytes = item.archivedPdfSizeBytes || cachedPdf.sizeBytes || 0;
     }
   }
-  return rawItem;
+  const needsSnapFetch = Boolean(item.hasExternalSnapshot && !item.smartPagesSnapshot?.pages?.length);
+  const needsPdfFetch = Boolean(item.hasArchivedPdf && !item.archivedPdfBase64);
+  if ((needsSnapFetch || needsPdfFetch) && getStoredAuthToken()) {
+    const res = await fetchOutgoingDetailCloud(item.id, item.unitId || '');
+    if (res.ok && res.item) {
+      const { archivedPdfBase64, ...metaItem } = res.item;
+      const merged = store.upsertOutgoingLetterFromCloud(metaItem);
+      if (archivedPdfBase64) {
+        store.saveOutgoingPdfCache(item.id, {
+          pdfBase64: archivedPdfBase64,
+          fileName: res.item.archivedPdfFileName || '',
+          pageCount: res.item.archivedPdfPageCount || 1,
+          sizeBytes: res.item.archivedPdfSizeBytes || 0
+        });
+        return { ...merged, archivedPdfBase64 };
+      }
+      return merged;
+    }
+  }
+  return item;
 }
 
 async function syncPendingOutgoingItemToCloud(item, container) {
@@ -780,8 +919,8 @@ function bindOutgoingEvents(container) {
 
   if (btnGoCanvas) {
     btnGoCanvas.addEventListener('click', () => {
-      const canvasTab = document.querySelector('.nav-tab[data-tab="canvas"]');
-      if (canvasTab) canvasTab.click();
+      const smartTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
+      if (smartTab) smartTab.click();
     });
   }
 
@@ -870,6 +1009,165 @@ function bindOutgoingRowActions(container) {
   if (btnCloseDelModal) btnCloseDelModal.onclick = closeDelModal;
   if (btnCancelDel) btnCancelDel.onclick = closeDelModal;
 
+  const refreshBulkSelectionUi = () => {
+    const bulkBar = container.querySelector('#out-bulk-action-bar');
+    const bulkCountEl = container.querySelector('#out-bulk-count-badge');
+    const selectAllChk = container.querySelector('#chk-out-select-all');
+    const rowChks = [...container.querySelectorAll('.chk-out-row')];
+    const count = selectedOutgoingIds.size;
+    if (bulkBar) bulkBar.classList.toggle('hidden', count === 0);
+    if (bulkCountEl) bulkCountEl.textContent = `${count} surat dipilih`;
+    if (selectAllChk && rowChks.length > 0) {
+      selectAllChk.checked = rowChks.every(c => c.checked);
+    }
+  };
+
+  container.querySelector('#chk-out-select-all')?.addEventListener('change', (e) => {
+    const checked = Boolean(e.target.checked);
+    container.querySelectorAll('.chk-out-row').forEach((chk) => {
+      chk.checked = checked;
+      if (checked) selectedOutgoingIds.add(chk.dataset.id);
+      else selectedOutgoingIds.delete(chk.dataset.id);
+    });
+    refreshBulkSelectionUi();
+  });
+
+  container.querySelectorAll('.chk-out-row').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      if (chk.checked) selectedOutgoingIds.add(chk.dataset.id);
+      else selectedOutgoingIds.delete(chk.dataset.id);
+      refreshBulkSelectionUi();
+    });
+  });
+
+  const btnBulkClear = container.querySelector('#btn-out-bulk-clear');
+  if (btnBulkClear) {
+    btnBulkClear.onclick = () => {
+      selectedOutgoingIds.clear();
+      container.querySelectorAll('.chk-out-row, #chk-out-select-all').forEach(c => { c.checked = false; });
+      refreshBulkSelectionUi();
+    };
+  }
+
+  const btnBulkZipPdf = container.querySelector('#btn-out-bulk-zip-pdf');
+  if (btnBulkZipPdf) {
+    btnBulkZipPdf.onclick = async () => {
+      const ids = [...selectedOutgoingIds];
+      if (ids.length === 0) return;
+      const itemsToExport = ids
+        .map(id => store.getOutgoingLetters().find(x => x.id === id))
+        .filter(Boolean);
+      if (itemsToExport.length === 0) return;
+
+      const prog = createSahkanProgressController({
+        title: 'Unduh ZIP PDF Surat Keluar',
+        completeTitle: 'Paket ZIP PDF Siap Diunduh!',
+        failTitle: 'Gagal Membuat ZIP PDF',
+        subtitle: `Mengemas ${itemsToExport.length} surat terpilih...`,
+        steps: [
+          'Mengambil snapshot dokumen',
+          'Merender PDF Vektor setiap surat',
+          'Mengemas semua PDF ke arsip .zip'
+        ]
+      });
+
+      btnBulkZipPdf.disabled = true;
+      try {
+        const zipFiles = {};
+        let successCount = 0;
+        const usedNames = new Set();
+
+        for (let idx = 0; idx < itemsToExport.length; idx++) {
+          const item = itemsToExport[idx];
+          const pct = Math.round(((idx + 0.5) / itemsToExport.length) * 85);
+          prog.update(pct, `Memproses (${idx + 1}/${itemsToExport.length}): ${item.nomorSurat || item.title}...`, 1);
+          const outRes = await exportOutgoingItemToPdf(item, { autoDownload: false, silent: true });
+          if (outRes?.blob && outRes?.pdfName) {
+            let entryName = outRes.pdfName;
+            let suffix = 2;
+            while (usedNames.has(entryName)) {
+              entryName = outRes.pdfName.replace(/\.pdf$/i, `_${suffix}.pdf`);
+              suffix += 1;
+            }
+            usedNames.add(entryName);
+            zipFiles[entryName] = new Uint8Array(await outRes.blob.arrayBuffer());
+            successCount += 1;
+          }
+        }
+
+        if (successCount === 0) {
+          throw new Error('Tidak ada dokumen valid yang berhasil dirender menjadi PDF.');
+        }
+
+        prog.update(92, `Mengompres ${successCount} berkas PDF ke arsip ZIP...`, 2);
+        const zipBlob = await createZipPackage(zipFiles, 'blob');
+        const dateSlug = new Date().toISOString().slice(0, 10);
+        const zipName = `Arsip_PDF_Surat_Keluar_${dateSlug}.zip`;
+        downloadFile(zipBlob, zipName, 'application/zip');
+        await prog.complete(`✓ ${successCount} berkas PDF dikemas dalam "${zipName}".`);
+        showToast(`✓ Berhasil mengunduh ${successCount} PDF dalam satu arsip ZIP.`, 'success');
+      } catch (err) {
+        await prog.fail(err?.message || 'Gagal menyusun ZIP PDF.');
+        showToast(err?.message || 'Gagal menyusun ZIP PDF massal.', 'error');
+      } finally {
+        btnBulkZipPdf.disabled = false;
+      }
+    };
+  }
+
+  const btnBulkDrive = container.querySelector('#btn-out-bulk-drive');
+  if (btnBulkDrive) {
+    btnBulkDrive.onclick = async () => {
+      const ids = [...selectedOutgoingIds];
+      if (ids.length === 0) return;
+      if (!getStoredAuthToken()) {
+        showToast('Masuk dengan akun sekolah terlebih dahulu untuk arsip Google Drive.', 'warning');
+        return;
+      }
+      const prog = createSahkanProgressController({
+        title: 'Arsip Massal ke Google Drive',
+        completeTitle: 'Arsip Google Drive Selesai!',
+        failTitle: 'Arsip Drive Terganggu',
+        subtitle: `Mengarsipkan ${ids.length} surat terpilih ke Drive...`,
+        steps: [
+          'Menyiapkan koneksi Google Drive',
+          'Mengunggah surat ke folder unit',
+          'Menyegarkan status arsip'
+        ]
+      });
+
+      btnBulkDrive.disabled = true;
+      let okCount = 0;
+      let failCount = 0;
+      try {
+        for (let idx = 0; idx < ids.length; idx++) {
+          const item = store.getOutgoingLetters().find(x => x.id === ids[idx]);
+          if (!item) { failCount += 1; continue; }
+          prog.update(10 + Math.round(((idx + 0.5) / ids.length) * 80), `Mengarsipkan (${idx + 1}/${ids.length}): ${item.nomorSurat || item.title}...`, 1);
+          const unitId = resolveOutgoingUnitId(item);
+          const syncRes = await syncDriveCloud({ mode: 'single_outgoing', outgoingId: item.id, unitId });
+          if (syncRes?.ok) {
+            okCount += 1;
+            if (syncRes.item) store.upsertOutgoingLetterFromCloud(syncRes.item);
+            else store.upsertOutgoingLetterFromCloud({ ...item, driveSynced: true });
+            if (syncRes.syncRev) setLastKnownSyncRev(syncRes.syncRev);
+          } else {
+            failCount += 1;
+          }
+        }
+        selectedOutgoingIds.clear();
+        await prog.complete(`✓ ${okCount} surat terarsip ke Google Drive${failCount > 0 ? ` (${failCount} gagal)` : ''}.`);
+        showToast(`Arsip Drive massal selesai: ${okCount} berhasil${failCount > 0 ? `, ${failCount} gagal` : ''}.`, okCount > 0 ? 'success' : 'warning');
+        renderOutgoingLettersView(container);
+      } catch (err) {
+        await prog.fail(err?.message || 'Gagal mengarsipkan ke Google Drive.');
+        showToast(err?.message || 'Gagal arsip Drive massal.', 'error');
+      } finally {
+        btnBulkDrive.disabled = false;
+      }
+    };
+  }
+
   container.querySelectorAll('.btn-out-delete').forEach(btn => {
     btn.addEventListener('click', () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
@@ -924,46 +1222,66 @@ function bindOutgoingRowActions(container) {
       modal.dataset.activeId = item.id;
       modal.classList.remove('hidden');
 
-      if (item.hasExternalSnapshot && !item.smartPagesSnapshot?.pages?.length && getStoredAuthToken()) {
-        modalBody.innerHTML = `<div style="padding:48px 24px;text-align:center;color:#475569;font-size:13.5px;">${uiIcon('loader', 20, 'spin-icon')}<div style="margin-top:10px;font-weight:600;">Memuat seluruh halaman arsip (${item.mergeCount || item.snapshotPageCount || ''} surat) dari Server Cloud...</div></div>`;
+      const needsCloudDetail = Boolean(
+        ((item.hasExternalSnapshot && !item.smartPagesSnapshot?.pages?.length) || (item.hasArchivedPdf && !item.archivedPdfBase64))
+      );
+      if (needsCloudDetail) {
+        modalBody.innerHTML = `<div style="padding:48px 24px;text-align:center;color:#475569;font-size:13.5px;">${uiIcon('loader', 20, 'spin-icon')}<div style="margin-top:10px;font-weight:600;">${item.hasArchivedPdf ? 'Memuat Arsip PDF Vektor 1:1...' : `Memuat seluruh halaman arsip (${item.mergeCount || item.snapshotPageCount || ''} surat) dari Server Cloud...`}</div></div>`;
         item = await ensureOutgoingSnapshotLoaded(item);
         if (modal.dataset.activeId !== item.id || modal.classList.contains('hidden')) return;
       }
-
-      modalBody.innerHTML = renderReadOnlyDocumentHtml(item);
 
       if (modalBody._previewResizeObserver) {
         try { modalBody._previewResizeObserver.disconnect(); } catch {}
         modalBody._previewResizeObserver = null;
       }
-      const runPreviewSync = () => {
-        if (!modal || modal.classList.contains('hidden') || modal.dataset.activeId !== item.id) return;
-        syncOutgoingPreviewContainer(modalBody, item);
-      };
-      requestAnimationFrame(() => {
-        runPreviewSync();
-        requestAnimationFrame(runPreviewSync);
-      });
-      setTimeout(runPreviewSync, 80);
-      if (typeof ResizeObserver !== 'undefined') {
-        const ro = new ResizeObserver(() => runPreviewSync());
-        ro.observe(modalBody);
-        modalBody._previewResizeObserver = ro;
+
+      if (item.archivedPdfBase64) {
+        try {
+          await renderPdfBase64ToCanvasGallery(item.archivedPdfBase64, modalBody, {
+            pageCountHint: item.archivedPdfPageCount || 1,
+            sizeBytes: item.archivedPdfSizeBytes || 0
+          });
+        } catch (pdfErr) {
+          console.warn('[Outgoing PDF Preview] Fallback ke HTML snapshot:', pdfErr);
+          modalBody.innerHTML = renderReadOnlyDocumentHtml(item);
+        }
+      } else {
+        modalBody.innerHTML = renderReadOnlyDocumentHtml(item);
+
+        const runPreviewSync = () => {
+          if (!modal || modal.classList.contains('hidden') || modal.dataset.activeId !== item.id) return;
+          syncOutgoingPreviewContainer(modalBody, item);
+        };
+        requestAnimationFrame(() => {
+          runPreviewSync();
+          requestAnimationFrame(runPreviewSync);
+        });
+        setTimeout(runPreviewSync, 80);
+        if (typeof ResizeObserver !== 'undefined') {
+          const ro = new ResizeObserver(() => runPreviewSync());
+          ro.observe(modalBody);
+          modalBody._previewResizeObserver = ro;
+        }
       }
 
       if (btnModalPrint) {
         btnModalPrint.onclick = () => promptOutgoingActionWithChoice(item, 'print', container);
       }
       if (btnModalPdf) {
-        btnModalPdf.onclick = () => exportOutgoingItemToPdf(item);
+        btnModalPdf.onclick = () => item.isCombinedMailMerge
+          ? openMailMergeOutgoingExportModal(item)
+          : exportOutgoingItemToPdf(item);
       }
       if (btnModalDownload) {
-        btnModalDownload.onclick = () => promptOutgoingActionWithChoice(item, 'docx', container);
+        btnModalDownload.onclick = () => item.isCombinedMailMerge
+          ? openMailMergeOutgoingExportModal(item)
+          : promptOutgoingActionWithChoice(item, 'docx', container);
       }
       if (btnModalClone) {
         btnModalClone.onclick = () => {
           modal.classList.add('hidden');
-          openOutgoingCloneChoiceModal(item, container);
+          cloneOutgoingItem(item, 'smart');
         };
       }
     });
@@ -986,14 +1304,24 @@ function bindOutgoingRowActions(container) {
   container.querySelectorAll('.btn-out-pdf').forEach(btn => {
     btn.addEventListener('click', () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
-      if (item) exportOutgoingItemToPdf(item);
+      if (!item) return;
+      if (item.isCombinedMailMerge) {
+        openMailMergeOutgoingExportModal(item);
+      } else {
+        exportOutgoingItemToPdf(item);
+      }
     });
   });
 
   container.querySelectorAll('.btn-out-download').forEach(btn => {
     btn.addEventListener('click', () => {
       const item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
-      if (item) promptOutgoingActionWithChoice(item, 'docx', container);
+      if (!item) return;
+      if (item.isCombinedMailMerge) {
+        openMailMergeOutgoingExportModal(item);
+      } else {
+        promptOutgoingActionWithChoice(item, 'docx', container);
+      }
     });
   });
 
@@ -1002,7 +1330,7 @@ function bindOutgoingRowActions(container) {
       let item = store.getOutgoingLetters().find(x => x.id === btn.dataset.id);
       if (item) {
         item = await ensureOutgoingSnapshotLoaded(item);
-        openOutgoingCloneChoiceModal(item, container);
+        cloneOutgoingItem(item, 'smart');
       }
     });
   });
@@ -1104,6 +1432,10 @@ async function authorizeExistingOutgoingItem(item, signerRole = 'kepala_sekolah'
 }
 
 export function printOutgoingItem(item, { mode = 'manual' } = {}) {
+  if (item?.archivedPdfBase64 && (mode === 'qr' || !(item.isVerifiedSah === false))) {
+    void printPdfBase64Direct(item.archivedPdfBase64);
+    return;
+  }
   document.getElementById('outgoing-print-sandbox')?.remove();
   const sandbox = document.createElement('div');
   sandbox.id = 'outgoing-print-sandbox';
@@ -1153,7 +1485,7 @@ export async function promptOutgoingActionWithChoice(rawItem, actionType, contai
     return;
   }
   if (item.isCombinedMailMerge) {
-    await downloadOutgoingItem(item, { mode: item.isVerifiedSah ? 'qr' : 'manual' });
+    await openMailMergeOutgoingExportModal(item);
     return;
   }
   const itemSchool = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
@@ -1657,6 +1989,33 @@ function openOutgoingQrModal(initialItem, container) {
             return;
           }
           store.upsertOutgoingLetterFromCloud(res.item);
+          if (res.item.archiveFormat === 'pdf' && !res.item.hasArchivedPdf && res.item.documentSnapshot) {
+            try {
+              const detailed = await ensureOutgoingSnapshotLoaded(res.item);
+              const schoolEff = store.getEffectiveSchoolForDocument(detailed.documentSnapshot || detailed);
+              const frozen = await buildFrozenOutgoingVectorPdf({
+                docModel: detailed.documentSnapshot,
+                qrDataUrl: detailed.qrDataUrl || '',
+                qrPlacement: detailed.qrPlacement || detailed.documentSnapshot?.qrPlacement || null,
+                signerRole: detailed.signerRole || 'kepala_sekolah',
+                signerName: detailed.signerName || '',
+                school: schoolEff,
+                entryBase: detailed
+              });
+              if (frozen?.pdfBase64) {
+                const savePdfRes = await saveOutgoingPdfCloud({
+                  outgoingId: detailed.id,
+                  pdfBase64: frozen.pdfBase64,
+                  archivedPdfMeta: frozen.archivedPdfMeta
+                }, detailed.unitId || '');
+                if (savePdfRes?.ok && savePdfRes.item) {
+                  store.upsertOutgoingLetterFromCloud(savePdfRes.item);
+                  store.saveOutgoingPdfCache(detailed.id, { pdfBase64: frozen.pdfBase64, ...frozen.archivedPdfMeta });
+                  if (savePdfRes.syncRev) setLastKnownSyncRev(savePdfRes.syncRev);
+                }
+              }
+            } catch {}
+          }
           if (res.syncRev) setLastKnownSyncRev(res.syncRev);
           updateOutgoingListInPlace(container);
           renderModalContent();
@@ -1732,6 +2091,420 @@ function openOutgoingQrModal(initialItem, container) {
   modal.classList.remove('hidden');
 }
 
+function extractRecipientNameFromHtmlFallback(rawHtml = '') {
+  const plain = String(rawHtml || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/[ \t]+/g, ' ');
+  const mKepada = plain.match(/Kepada\s+Yth\.?\s*[:\-]?\s*([^\n\r]{2,70})/i);
+  if (mKepada?.[1]) {
+    const cleaned = mKepada[1].replace(/\bdi\s+tempat\b.*$/i, '').trim();
+    if (cleaned && !/^(orang\s+tua|wali)/i.test(cleaned)) return cleaned;
+  }
+  const mNama = plain.match(/\bNama(?:\s+Lengkap|\s+Siswa|\s+Peserta)?\s*[:\-]\s*([^\n\r]{2,70})/i);
+  if (mNama?.[1]) return mNama[1].trim();
+  return '';
+}
+
+export function extractMailMergeRecipientGroups(item = {}, hydratedPages = []) {
+  const pages = Array.isArray(hydratedPages) ? hydratedPages : [];
+  const verList = Array.isArray(item.mailMergeVerifications) ? item.mailMergeVerifications : [];
+  const baseSeq = Math.max(1, Number(item.sequenceNumber) || 1);
+  const typeCode = String(item.typeCode || 'MM').toUpperCase();
+  const byIdx = new Map();
+
+  pages.forEach((p, idx) => {
+    let rIdx = Number.isInteger(p?.recipientIndex) ? Number(p.recipientIndex) : null;
+    if (rIdx === null) {
+      const m = String(p?.id || '').match(/^mm-out-(\d+)-\d+$/i);
+      if (m) rIdx = Math.max(0, Number(m[1]) - 1);
+    }
+    if (rIdx === null || Number.isNaN(rIdx)) {
+      rIdx = idx;
+    }
+    if (!byIdx.has(rIdx)) {
+      byIdx.set(rIdx, []);
+    }
+    byIdx.get(rIdx).push(p);
+  });
+
+  const sortedKeys = [...byIdx.keys()].sort((a, b) => a - b);
+  const usedFileBases = new Map();
+
+  return sortedKeys.map((rIdx, pos) => {
+    const groupPages = byIdx.get(rIdx) || [];
+    const firstPage = groupPages[0] || {};
+    const verMatch = verList.find(v => Number(v?.index) === rIdx + 1) || verList[rIdx] || verList[pos] || null;
+    const recipientName = String(
+      firstPage.recipientName
+      || verMatch?.recipientName
+      || extractRecipientNameFromHtmlFallback(firstPage.html || '')
+      || `Penerima_${String(pos + 1).padStart(3, '0')}`
+    ).trim();
+    const seqNum = baseSeq + rIdx;
+    const nomorSurat = String(firstPage.nomorSurat || verMatch?.nomorSurat || item.nomorSurat || '').trim();
+    const unitId = String(firstPage.targetUnitId || verMatch?.unitId || item.unitId || 'smk').trim().toLowerCase();
+    const seqPad = String(seqNum).padStart(3, '0');
+    const nameSlug = sanitizeFilenamePart(recipientName, `Penerima_${seqPad}`);
+    let fileBase = `${seqPad}_${sanitizeFilenamePart(typeCode, 'SURAT')}_${nameSlug}`;
+    const seenCount = usedFileBases.get(fileBase) || 0;
+    usedFileBases.set(fileBase, seenCount + 1);
+    if (seenCount > 0) {
+      fileBase = `${fileBase}_${seenCount + 1}`;
+    }
+    return {
+      recipientIndex: rIdx,
+      order: pos + 1,
+      sequenceNumber: seqNum,
+      nomorSurat,
+      recipientName,
+      unitId,
+      fileBase,
+      pages: groupPages
+    };
+  });
+}
+
+export function buildOutgoingPagesDocModel({
+  pages = [],
+  item = {},
+  baseSetup = {},
+  fallbackSchool = {},
+  kopGallery = [],
+  titleOverride = '',
+  nomorOverride = '',
+  recipientOverride = ''
+} = {}) {
+  const allBlocks = [];
+  let firstDoc = null;
+  let primaryUnitSchool = fallbackSchool;
+  const resolvedNomor = nomorOverride || item.nomorSurat || '';
+  const resolvedTitle = titleOverride || item.title || 'SURAT DINAS';
+
+  pages.forEach((p, idx) => {
+    const pUnitId = p?.targetUnitId || item.unitId || fallbackSchool?.unitId || 'smk';
+    const pSchool = resolveSchoolProfileForUnit(pUnitId, fallbackSchool || {}, kopGallery || []);
+    if (idx === 0) primaryUnitSchool = pSchool;
+    const pKopUrl = p?.kopImage || item.documentSnapshot?.letterData?.kopImage || pSchool.kopImage || DEFAULT_KOP_DATA_URL;
+    const pShowKop = p?.showKop !== undefined
+      ? Boolean(p.showKop)
+      : (baseSetup.showKop !== false && (idx === 0 || Boolean(item.isCombinedMailMerge || item.showKopEachPage)));
+    const pDoc = buildDocModelFromSmartPagesData({
+      pages: [{ id: p?.id || `out-p-${idx + 1}`, html: String(p?.html || '<p><br></p>') }],
+      schoolProfile: { ...pSchool, kopImage: pKopUrl },
+      letterOptions: { ...baseSetup, showKop: pShowKop },
+      meta: { title: resolvedTitle, nomorSurat: resolvedNomor }
+    });
+    if (!firstDoc) firstDoc = pDoc;
+    if (idx > 0) {
+      allBlocks.push({ type: 'pageBreak' });
+    }
+    if (pShowKop) {
+      const kopBlk = (pDoc.blocks || []).find(b => b?.type === 'letterKop');
+      if (kopBlk) {
+        kopBlk.image = pKopUrl;
+        kopBlk.school = { ...pSchool, kopImage: pKopUrl };
+      }
+    }
+    allBlocks.push(...(pDoc.blocks || []));
+  });
+
+  const baseSnap = item.documentSnapshot || firstDoc || {};
+  return {
+    docModel: {
+      ...baseSnap,
+      pageSetup: baseSetup,
+      paperSize: baseSetup.paperSize || baseSnap?.paperSize || 'a4',
+      orientation: baseSetup.orientation || baseSnap?.orientation || 'portrait',
+      customMargins: baseSetup.margins || baseSnap?.customMargins,
+      fontFamily: baseSetup.fontFamily || baseSnap?.fontFamily || 'Times New Roman',
+      fontSize: baseSetup.fontSize || baseSnap?.fontSize || '12',
+      lineSpacing: baseSetup.lineSpacing || baseSnap?.lineSpacing || '1.15',
+      headerFooter: baseSetup.headerFooter || baseSnap?.headerFooter,
+      watermark: baseSetup.watermark || baseSnap?.watermark,
+      pageNumberPosition: baseSetup.pageNumberPosition || baseSnap?.pageNumberPosition,
+      meta: { title: resolvedTitle, nomorSurat: resolvedNomor },
+      letterData: {
+        ...(baseSnap.letterData || {}),
+        schoolProfile: primaryUnitSchool,
+        formData: {
+          ...(baseSnap.letterData?.formData || {}),
+          nomorSurat: resolvedNomor,
+          ...(recipientOverride ? { recipientName: recipientOverride } : {})
+        }
+      },
+      blocks: allBlocks
+    },
+    schoolProfile: primaryUnitSchool
+  };
+}
+
+export async function exportMailMergeOutgoingZip(rawItem, { format = 'pdf' } = {}) {
+  const item = await ensureOutgoingSnapshotLoaded(rawItem);
+  if (!item) return null;
+  const school = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
+  const stAll = store.getState();
+  const hydratedSnapPages = hydrateCombinedMailMergeMedia(
+    Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [],
+    item.smartPagesSnapshot?.sharedMedia || {}
+  );
+  const groups = extractMailMergeRecipientGroups(item, hydratedSnapPages);
+  if (groups.length === 0) {
+    showToast('Tidak ada data penerima Mail Merge untuk diekspor per nama.', 'warning');
+    return null;
+  }
+
+  const isPdf = format !== 'docx';
+  const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
+  const baseSetup = item.documentSnapshot?.pageSetup || snapOpts || store.getLetterOptions() || {};
+  const baseSchool = stAll.schoolProfile || school || {};
+  const kopGallery = stAll.kopGallery || [];
+  const safeTitle = sanitizeFilenamePart(item.title || 'Mail_Merge', 'Mail_Merge');
+
+  const progress = createSahkanProgressController({
+    title: isPdf ? 'Unduh ZIP PDF Per Nama (Mail Merge)' : 'Unduh ZIP Word .docx Per Nama (Mail Merge)',
+    completeTitle: isPdf ? 'Paket ZIP PDF Siap (100%)' : 'Paket ZIP Word Siap (100%)',
+    failTitle: 'Ekspor ZIP Gagal',
+    subtitle: `${groups.length} berkas terpisah • ${item.title || 'Mail Merge'}`,
+    steps: [
+      'Memisahkan halaman per nama penerima',
+      isPdf ? 'Merender PDF Vektor per nama' : 'Merender berkas Word (.docx) per nama',
+      'Mengompresi & mengunduh paket .zip'
+    ]
+  });
+
+  try {
+    progress.update(8, `Menyiapkan ${groups.length} surat per nama penerima...`, 0);
+    const workerItems = groups.map((g) => {
+      const built = buildOutgoingPagesDocModel({
+        pages: g.pages,
+        item,
+        baseSetup,
+        fallbackSchool: baseSchool,
+        kopGallery,
+        nomorOverride: g.nomorSurat,
+        recipientOverride: g.recipientName
+      });
+      return {
+        fileName: `${g.fileBase}.${isPdf ? 'pdf' : 'docx'}`,
+        docModel: built.docModel,
+        options: {
+          paperSize: built.docModel.paperSize,
+          orientation: built.docModel.orientation,
+          margins: built.docModel.customMargins,
+          fontFamily: built.docModel.fontFamily,
+          fontSize: built.docModel.fontSize,
+          lineHeight: built.docModel.lineSpacing,
+          headerFooter: built.docModel.headerFooter,
+          watermark: built.docModel.watermark,
+          pageNumberPosition: built.docModel.pageNumberPosition,
+          signatureMode: 'manual',
+          schoolProfile: built.schoolProfile
+        }
+      };
+    });
+
+    progress.update(20, `Merender ${workerItems.length} file ${isPdf ? 'PDF Vektor' : 'Word .docx'}...`, 1);
+    const runner = isPdf ? runBatchPdfZipInWorker : runBatchDocxZipInWorker;
+    const zipRes = await runner({
+      items: workerItems,
+      onProgress: ({ done, total, stage, detail }) => {
+        if (stage === 'compress') {
+          progress.update(92, detail || 'Mengompresi paket arsip ZIP...', 2);
+        } else {
+          const pct = 20 + Math.round((done / Math.max(1, total)) * 70);
+          progress.update(pct, detail || `Memproses ${done} dari ${total} surat...`, 1);
+        }
+      }
+    });
+
+    const zipName = `${safeTitle}_${groups.length}_${isPdf ? 'PDF' : 'Word'}_Per_Nama.zip`;
+    if (zipRes?.blob && typeof document !== 'undefined') {
+      downloadFile(zipRes.blob, zipName, 'application/zip');
+    }
+    const kb = Math.max(1, Math.round((zipRes?.sizeBytes || 0) / 1024));
+    await progress.complete(`✓ ${groups.length} file ${isPdf ? 'PDF Vektor' : '.docx'} dikemas dalam "${zipName}" (${kb} KB).`);
+    showToast(`✓ Berhasil mengunduh "${zipName}" berisi ${groups.length} file per nama.`, 'success');
+    return { zipName, fileCount: groups.length, ...zipRes };
+  } catch (err) {
+    await progress.fail(err?.message || 'Gagal menyusun paket ZIP.');
+    showToast(err?.message || 'Gagal membuat ZIP per nama.', 'error');
+    return null;
+  }
+}
+
+export async function exportSingleMailMergeGroupToPdf(item, group, { autoDownload = true } = {}) {
+  const stAll = store.getState();
+  const school = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
+  const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
+  const baseSetup = item.documentSnapshot?.pageSetup || snapOpts || store.getLetterOptions() || {};
+  const built = buildOutgoingPagesDocModel({
+    pages: group.pages,
+    item,
+    baseSetup,
+    fallbackSchool: stAll.schoolProfile || school || {},
+    kopGallery: stAll.kopGallery || [],
+    nomorOverride: group.nomorSurat,
+    recipientOverride: group.recipientName
+  });
+  const pdfName = `${group.fileBase}.pdf`;
+  const res = await exportDocModelToVectorPdf({
+    docModel: built.docModel,
+    fileName: pdfName,
+    paperSize: built.docModel.paperSize,
+    orientation: built.docModel.orientation,
+    margins: built.docModel.customMargins,
+    fontFamily: built.docModel.fontFamily,
+    fontSize: built.docModel.fontSize,
+    lineHeight: built.docModel.lineSpacing,
+    headerFooter: built.docModel.headerFooter,
+    watermark: built.docModel.watermark,
+    pageNumberPosition: built.docModel.pageNumberPosition,
+    signatureMode: 'manual',
+    schoolProfile: built.schoolProfile,
+    autoDownload
+  });
+  if (autoDownload) {
+    const kb = Math.max(1, Math.round((res?.sizeBytes || 0) / 1024));
+    showToast(`✓ PDF "${pdfName}" (${kb} KB) diunduh.`, 'success');
+  }
+  return { pdfName, ...res };
+}
+
+export async function openMailMergeOutgoingExportModal(rawItem) {
+  const item = await ensureOutgoingSnapshotLoaded(rawItem);
+  if (!item) return;
+
+  const hydratedSnapPages = hydrateCombinedMailMergeMedia(
+    Array.isArray(item.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [],
+    item.smartPagesSnapshot?.sharedMedia || {}
+  );
+  const groups = extractMailMergeRecipientGroups(item, hydratedSnapPages);
+
+  document.getElementById('modal-mm-outgoing-export')?.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'modal-mm-outgoing-export';
+  overlay.className = 'modal-overlay';
+  overlay.style.zIndex = '10085';
+
+  const renderGroupRows = (query = '') => {
+    const q = String(query || '').trim().toLowerCase();
+    const filtered = !q
+      ? groups
+      : groups.filter(g =>
+          g.recipientName.toLowerCase().includes(q) ||
+          g.nomorSurat.toLowerCase().includes(q) ||
+          g.fileBase.toLowerCase().includes(q)
+        );
+    if (filtered.length === 0) {
+      return '<div style="padding:18px;text-align:center;color:#64748b;font-size:12.5px;">Tidak ada penerima yang cocok.</div>';
+    }
+    return filtered.map((g) => `
+      <div class="mm-out-rec-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-bottom:1px solid #f1f5f9;">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:12.5px;font-weight:700;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            #${String(g.sequenceNumber).padStart(3, '0')} — ${escapeHtml(g.recipientName)}
+          </div>
+          <div style="font-size:11px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${escapeHtml(g.fileBase)}.pdf${g.nomorSurat ? ` • ${escapeHtml(g.nomorSurat)}` : ''}
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary btn-mm-out-single-pdf" data-ridx="${g.recipientIndex}" title="Unduh 1 file PDF khusus untuk ${escapeHtml(g.recipientName)}">
+          ${uiIcon('filePdf', 12)}<span>Unduh PDF</span>
+        </button>
+      </div>
+    `).join('');
+  };
+
+  overlay.innerHTML = `
+    <div class="modal-card" style="max-width:640px;width:95%;max-height:90vh;display:flex;flex-direction:column;">
+      <div class="modal-header" style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid #e2e8f0;">
+        <div>
+          <h3 style="margin:0;font-size:16px;color:#0f172a;">📦 Unduh Mail Merge — PDF &amp; ZIP Per Nama</h3>
+          <div style="font-size:12px;color:#64748b;margin-top:2px;">${escapeHtml(item.title)} • ${groups.length || item.mergeCount || 0} penerima</div>
+        </div>
+        <button type="button" id="btn-close-mm-out-export" class="btn btn-sm btn-secondary">${uiIcon('x', 13)}<span>Tutup</span></button>
+      </div>
+      <div style="padding:14px 0;display:grid;gap:10px;overflow-y:auto;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;">
+          <button type="button" id="btn-mm-out-zip-pdf" class="btn btn-primary" style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;text-align:left;height:auto;">
+            <span style="font-size:13px;font-weight:800;">📦 ZIP PDF (Per Nama)</span>
+            <span style="font-size:11px;opacity:0.9;font-weight:500;">${groups.length} file PDF terpisah dalam 1 .zip</span>
+          </button>
+          <button type="button" id="btn-mm-out-merged-pdf" class="btn btn-secondary" style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;text-align:left;height:auto;">
+            <span style="font-size:13px;font-weight:800;">📄 1 PDF Gabungan</span>
+            <span style="font-size:11px;color:#475569;font-weight:500;">Semua surat digabung 1 berkas .pdf</span>
+          </button>
+          <button type="button" id="btn-mm-out-zip-docx" class="btn btn-success" style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;text-align:left;height:auto;">
+            <span style="font-size:13px;font-weight:800;">📝 ZIP Word (.docx Per Nama)</span>
+            <span style="font-size:11px;opacity:0.92;font-weight:500;">${groups.length} file .docx terpisah dalam 1 .zip</span>
+          </button>
+        </div>
+
+        <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#ffffff;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex-wrap:wrap;">
+            <strong style="font-size:12.5px;color:#0f172a;">Unduh Satuan Per Nama / Per File PDF (${groups.length} Orang)</strong>
+            <input type="search" id="mm-out-export-search" class="form-control" placeholder="Cari nama atau nomor..." style="max-width:220px;height:30px;font-size:12px;">
+          </div>
+          <div id="mm-out-rec-list" style="max-height:260px;overflow-y:auto;">
+            ${renderGroupRows('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const closeModal = () => overlay.remove();
+  overlay.querySelector('#btn-close-mm-out-export').onclick = closeModal;
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeModal();
+  });
+
+  const bindSingleButtons = () => {
+    overlay.querySelectorAll('.btn-mm-out-single-pdf').forEach((btn) => {
+      btn.onclick = async () => {
+        const rIdx = Number(btn.dataset.ridx);
+        const grp = groups.find(g => g.recipientIndex === rIdx);
+        if (!grp) return;
+        btn.disabled = true;
+        const oldHtml = btn.innerHTML;
+        btn.textContent = 'Membuat PDF...';
+        try {
+          await exportSingleMailMergeGroupToPdf(item, grp, { autoDownload: true });
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = oldHtml;
+        }
+      };
+    });
+  };
+  bindSingleButtons();
+
+  overlay.querySelector('#mm-out-export-search').addEventListener('input', (e) => {
+    const listEl = overlay.querySelector('#mm-out-rec-list');
+    if (listEl) {
+      listEl.innerHTML = renderGroupRows(e.target.value || '');
+      bindSingleButtons();
+    }
+  });
+
+  overlay.querySelector('#btn-mm-out-zip-pdf').onclick = async () => {
+    closeModal();
+    await exportMailMergeOutgoingZip(item, { format: 'pdf' });
+  };
+  overlay.querySelector('#btn-mm-out-merged-pdf').onclick = async () => {
+    closeModal();
+    await exportOutgoingItemToPdf(item);
+  };
+  overlay.querySelector('#btn-mm-out-zip-docx').onclick = async () => {
+    closeModal();
+    await exportMailMergeOutgoingZip(item, { format: 'docx' });
+  };
+}
+
 export async function downloadOutgoingItem(rawItem, { mode = 'manual' } = {}) {
   const item = await ensureOutgoingSnapshotLoaded(rawItem);
   if (!item) return;
@@ -1756,49 +2529,14 @@ export async function downloadOutgoingItem(rawItem, { mode = 'manual' } = {}) {
       const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
       const stAll = store.getState();
       const baseSetup = item.documentSnapshot?.pageSetup || snapOpts || store.getLetterOptions() || {};
-      const allBlocks = [];
-      let firstDoc = null;
-
-      hydratedSnapPages.forEach((p, idx) => {
-        const pUnitId = p?.targetUnitId || item.unitId || school?.unitId || 'smk';
-        const pSchool = resolveSchoolProfileForUnit(pUnitId, stAll.schoolProfile || school || {}, stAll.kopGallery || []);
-        const pKopUrl = p?.kopImage || item.documentSnapshot?.letterData?.kopImage || pSchool.kopImage || DEFAULT_KOP_DATA_URL;
-        const pShowKop = p?.showKop !== undefined
-          ? Boolean(p.showKop)
-          : (snapOpts.showKop !== false && (idx === 0 || Boolean(item.isCombinedMailMerge || item.showKopEachPage)));
-        const pDoc = buildDocModelFromSmartPagesData({
-          pages: [{ id: p?.id || `out-p-${idx + 1}`, html: String(p?.html || '<p><br></p>') }],
-          schoolProfile: { ...pSchool, kopImage: pKopUrl },
-          letterOptions: { ...baseSetup, showKop: pShowKop },
-          meta: { title: item.title, nomorSurat: item.nomorSurat }
-        });
-        if (!firstDoc) firstDoc = pDoc;
-        if (idx > 0) {
-          allBlocks.push({ type: 'pageBreak' });
-        }
-        if (pShowKop) {
-          const kopBlk = (pDoc.blocks || []).find(b => b?.type === 'letterKop');
-          if (kopBlk) {
-            kopBlk.image = pKopUrl;
-            kopBlk.school = { ...pSchool, kopImage: pKopUrl };
-          }
-        }
-        allBlocks.push(...(pDoc.blocks || []));
+      const builtCombined = buildOutgoingPagesDocModel({
+        pages: hydratedSnapPages,
+        item,
+        baseSetup,
+        fallbackSchool: stAll.schoolProfile || school || {},
+        kopGallery: stAll.kopGallery || []
       });
-
-      const combinedModel = {
-        ...(item.documentSnapshot || firstDoc || {}),
-        pageSetup: baseSetup,
-        paperSize: baseSetup.paperSize || item.documentSnapshot?.paperSize || 'a4',
-        orientation: baseSetup.orientation || item.documentSnapshot?.orientation || 'portrait',
-        customMargins: baseSetup.margins || item.documentSnapshot?.customMargins,
-        fontFamily: baseSetup.fontFamily || item.documentSnapshot?.fontFamily || 'Times New Roman',
-        fontSize: baseSetup.fontSize || item.documentSnapshot?.fontSize || '12',
-        lineSpacing: baseSetup.lineSpacing || item.documentSnapshot?.lineSpacing || '1.15',
-        meta: { title: item.title, nomorSurat: item.nomorSurat },
-        blocks: allBlocks
-      };
-      const exportModel = await prepareDocModelForDocxExport(combinedModel);
+      const exportModel = await prepareDocModelForDocxExport(builtCombined.docModel);
       const blob = await renderDocx(exportModel, 'blob');
       const fileName = buildDocumentDownloadFilename({
         kind: 'outgoing',
@@ -1883,10 +2621,42 @@ export async function downloadOutgoingItem(rawItem, { mode = 'manual' } = {}) {
   showToast('Snapshot dokumen tidak tersedia untuk item ini.', 'warning');
 }
 
-export async function exportOutgoingItemToPdf(rawItem) {
+export async function exportOutgoingItemToPdf(rawItem, { autoDownload = true, silent = false } = {}) {
   const item = await ensureOutgoingSnapshotLoaded(rawItem);
-  if (!item) return;
+  if (!item) return null;
   const school = store.getEffectiveSchoolForDocument(item.documentSnapshot || item);
+  const fallbackPdfName = buildDocumentDownloadFilename({
+    kind: 'outgoing',
+    sequenceNumber: item.sequenceNumber,
+    typeCode: item.typeCode,
+    title: item.title,
+    perihal: item.perihal,
+    recipientName: item.recipientName,
+    tanggalSurat: item.tanggalSurat,
+    unitId: school?.unitId,
+    schoolProfile: school
+  }).replace(/\.docx$/i, '.pdf');
+
+  if (item.archivedPdfBase64) {
+    const frozenBlob = base64ToPdfBlob(item.archivedPdfBase64);
+    if (frozenBlob) {
+      const pdfName = item.archivedPdfFileName || fallbackPdfName;
+      if (autoDownload) {
+        downloadFile(frozenBlob, pdfName, 'application/pdf');
+        if (!silent) {
+          const kb = Math.max(1, Math.round(frozenBlob.size / 1024));
+          showToast(`✓ Arsip PDF Tetap 1:1 "${pdfName}" (${kb} KB) berhasil diunduh.`, 'success');
+        }
+      }
+      return {
+        pdfName,
+        data: frozenBlob,
+        pageCount: Number(item.archivedPdfPageCount) || 1,
+        sizeBytes: frozenBlob.size
+      };
+    }
+  }
+
   const isSah = (item.verificationStatus === 'sah' || item.isVerifiedSah) && item.verificationStatus !== 'revoked';
   const doc = item.documentSnapshot || {};
   const snapOpts = item.smartPagesSnapshot?.letterOptions || {};
@@ -1905,8 +2675,8 @@ export async function exportOutgoingItemToPdf(rawItem) {
     orientation
   }));
   if (sheetHtmlList.length === 0) {
-    showToast('Halaman dokumen kosong dan tidak dapat dieskpor ke PDF.', 'warning');
-    return;
+    if (!silent) showToast('Halaman dokumen kosong dan tidak dapat dieskpor ke PDF.', 'warning');
+    return null;
   }
 
   const pdfName = buildDocumentDownloadFilename({
@@ -1921,7 +2691,7 @@ export async function exportOutgoingItemToPdf(rawItem) {
     schoolProfile: school
   }).replace(/\.docx$/i, '.pdf');
 
-  const progress = sheetHtmlList.length > 4
+  const progress = (!silent && autoDownload && sheetHtmlList.length > 4)
     ? createSahkanProgressController({
         title: 'Menyusun Berkas PDF Surat Keluar',
         completeTitle: 'Berkas PDF Siap (100%)',
@@ -1937,7 +2707,7 @@ export async function exportOutgoingItemToPdf(rawItem) {
 
   try {
     if (progress) progress.update(10, `Menyusun ${sheetHtmlList.length} halaman ke PDF...`, 1);
-    else showToast(`Menyusun berkas PDF Vektor (${sheetHtmlList.length} halaman)...`, 'info');
+    else if (!silent) showToast(`Menyusun berkas PDF Vektor (${sheetHtmlList.length} halaman)...`, 'info');
     if (!item.isCombinedMailMerge && doc && Array.isArray(doc.blocks) && doc.blocks.length > 0) {
       const res = await exportDocModelToVectorPdf({
         docModel: doc,
@@ -1949,17 +2719,20 @@ export async function exportOutgoingItemToPdf(rawItem) {
         fontSize: doc?.fontSize || snapOpts.fontSize || defaultOpts.fontSize,
         lineHeight: doc?.lineHeight || snapOpts.lineHeight || defaultOpts.lineHeight,
         pageNumberPosition: doc?.pageNumberPosition || snapOpts.pageNumberPosition || defaultOpts.pageNumberPosition,
+        headerFooter: doc?.headerFooter || snapOpts.headerFooter || defaultOpts.headerFooter,
+        watermark: doc?.watermark || snapOpts.watermark || defaultOpts.watermark,
         qrDataUrl: isSah ? (item.qrDataUrl || '') : '',
         qrPlacement: isSah ? (item.qrPlacement || doc?.qrPlacement || null) : null,
         signatureMode: (isSah && item.qrDataUrl) ? 'qr' : 'manual',
         signerRole: item.signerRole || 'kepala_sekolah',
         signerName: item.signerName || '',
-        schoolProfile: school
+        schoolProfile: school,
+        autoDownload
       });
       const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
       if (progress) await progress.complete(`✓ PDF Vektor ${res.pageCount} halaman (${kb} KB) selesai diunduh!`);
-      showToast(`✓ PDF Vektor ${pdfName} (${res.pageCount} halaman, ${kb} KB) berhasil diunduh.`, 'success');
-      return;
+      if (!silent) showToast(`✓ PDF Vektor ${pdfName} (${res.pageCount} halaman, ${kb} KB) berhasil diunduh.`, 'success');
+      return { pdfName, ...res };
     }
     const res = await exportPaperSheetsToPdf({
       sheetHtmlList,
@@ -1967,6 +2740,7 @@ export async function exportOutgoingItemToPdf(rawItem) {
       orientation,
       fileName: pdfName,
       scale: sheetHtmlList.length > 50 ? 1.35 : 1.5,
+      autoDownload,
       onProgress: progress
         ? ({ done, total }) => {
             progress.update(10 + Math.round((done / Math.max(1, total)) * 85), `Merender halaman ${done}/${total}...`, done >= total ? 2 : 1);
@@ -1974,25 +2748,23 @@ export async function exportOutgoingItemToPdf(rawItem) {
         : null
     });
     if (progress) await progress.complete(`✓ PDF ${res.pageCount} halaman selesai diunduh!`);
-    showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+    if (!silent) showToast(`✓ Berkas ${pdfName} (${res.pageCount} halaman) berhasil diunduh.`, 'success');
+    return { pdfName, ...res };
   } catch (err) {
     if (progress) await progress.fail(`Gagal membuat PDF: ${err.message || 'kesalahan'}`);
-    showToast(`Gagal mengekspor PDF: ${err.message}`, 'error');
+    if (!silent) showToast(`Gagal mengekspor PDF: ${err.message}`, 'error');
+    return null;
   }
 }
 
-function cloneOutgoingItem(item, targetEditor = 'auto') {
+function cloneOutgoingItem(item) {
   const hasDoc = Boolean(item?.documentSnapshot?.blocks?.length);
   const hydratedClonePages = hydrateCombinedMailMergeMedia(
     Array.isArray(item?.smartPagesSnapshot?.pages) ? item.smartPagesSnapshot.pages : [],
     item?.smartPagesSnapshot?.sharedMedia || {}
   );
-  const hasSnap = hydratedClonePages.length > 0;
-  const resolved = (targetEditor === 'canvas' || targetEditor === 'smart')
-    ? targetEditor
-    : ((item?.sourceMode === 'smart' || hasSnap) ? 'smart' : 'canvas');
   let fallbackDocModel = null;
-  if (resolved === 'canvas' && !hasDoc && hasSnap) {
+  if (!hasDoc && hydratedClonePages.length > 0) {
     const school = store.getEffectiveSchoolForDocument(item) || store.getSchoolProfile();
     fallbackDocModel = buildDocModelFromSmartPagesData({
       pages: hydratedClonePages,
@@ -2001,76 +2773,13 @@ function cloneOutgoingItem(item, targetEditor = 'auto') {
       meta: { title: item.title, nomorSurat: item.nomorSurat }
     });
   }
-  if (store.cloneOutgoingToNewDraft(item.id, { targetEditor: resolved, fallbackDocModel })) {
-    const editorLabel = resolved === 'smart' ? 'Word Pro' : 'Halaman Kerja';
-    showToast(`✓ Isi surat "${item.title}" disalin ke ${editorLabel} sebagai draf baru (arsip lama tetap terkunci).`, 'success');
-    const tabSelector = resolved === 'smart' ? '.nav-tab[data-tab="smart-canvas"]' : '.nav-tab[data-tab="canvas"]';
-    const targetTab = document.querySelector(tabSelector);
+  if (store.cloneOutgoingToNewDraft(item.id, { targetEditor: 'smart', fallbackDocModel })) {
+    showToast(`✓ Isi surat "${item.title}" disalin ke Editor Word Pro sebagai draf baru (arsip lama tetap terkunci).`, 'success');
+    const targetTab = document.querySelector('.nav-tab[data-tab="smart-canvas"]');
     if (targetTab) targetTab.click();
   } else {
     showToast('Snapshot isi surat tidak tersedia untuk disalin.', 'warning');
   }
-}
-
-function openOutgoingCloneChoiceModal(item, container) {
-  if (!item) return;
-  const host = container || document.body;
-  host.querySelector('#outgoing-clone-choice-modal')?.remove();
-
-  const hasSmartOrigin = item.sourceMode === 'smart' || (Array.isArray(item.smartPagesSnapshot?.pages) && item.smartPagesSnapshot.pages.length > 0);
-  const overlay = document.createElement('div');
-  overlay.id = 'outgoing-clone-choice-modal';
-  overlay.className = 'modal-overlay';
-  overlay.innerHTML = `
-    <div class="modal-card" style="max-width: 560px; width: 94%;">
-      <div class="modal-header">
-        <h3 style="margin:0;display:inline-flex;align-items:center;gap:8px;">${uiIcon('copy', 17)}<span>Pilih Editor Tujuan Salin Surat Keluar</span></h3>
-        <button type="button" class="btn btn-sm btn-secondary btn-square-sm" id="btn-close-clone-choice" aria-label="Tutup">${uiIcon('x', 14)}</button>
-      </div>
-      <div class="modal-body" style="display: grid; gap: 12px;">
-        <div style="font-size: 12.8px; color: #334155; line-height: 1.5;">
-          Surat <strong>${escapeHtml(item.title || 'Surat Keluar')}</strong> (<span style="font-family:Consolas,monospace;">${escapeHtml(item.nomorSurat || '-')}</span>) akan disalin menjadi draf baru dengan nomor urut berikutnya tanpa mengubah arsip terkunci ini. Format &amp; ukuran kertas asli tetap dipertahankan.
-        </div>
-        <div class="vault-unit-modal-grid">
-          <button type="button" class="vault-unit-choice-card" data-clone-editor="canvas" style="border-color:${!hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-              <span class="status-chip status-chip-green" style="font-size:10.5px;">Halaman Kerja</span>
-              ${!hasSmartOrigin ? '<span class="status-chip status-chip-blue" style="font-size:10px;">Disarankan (Asal)</span>' : ''}
-            </div>
-            <strong style="font-size:14px;color:#0f172a;display:block;margin-bottom:4px;">Salin ke Halaman Kerja</strong>
-            <div style="font-size:12px;color:#475569;line-height:1.45;">
-              Edit per blok (judul, tabel, paragraf, TTD) serta mendukung dokumen impor <code>.docx</code>.
-            </div>
-          </button>
-          <button type="button" class="vault-unit-choice-card" data-clone-editor="smart" style="border-color:${hasSmartOrigin ? '#16a34a' : '#cbd5e1'};">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-              <span class="status-chip status-chip-blue" style="font-size:10.5px;">Word Pro</span>
-              ${hasSmartOrigin ? '<span class="status-chip status-chip-green" style="font-size:10px;">Disarankan (Asal)</span>' : ''}
-            </div>
-            <strong style="font-size:14px;color:#0f172a;display:block;margin-bottom:4px;">Salin ke Word Pro</strong>
-            <div style="font-size:12px;color:#475569;line-height:1.45;">
-              Editor MS Word 1:1 lintas halaman dengan tata letak bebas &amp; tabel SPPD kompleks utuh.
-            </div>
-          </button>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" id="btn-cancel-clone-choice">Batal</button>
-      </div>
-    </div>
-  `;
-  host.appendChild(overlay);
-  const close = () => overlay.remove();
-  overlay.querySelector('#btn-close-clone-choice').onclick = close;
-  overlay.querySelector('#btn-cancel-clone-choice').onclick = close;
-  overlay.addEventListener('click', (ev) => { if (ev.target === overlay) close(); });
-  overlay.querySelectorAll('[data-clone-editor]').forEach(btn => {
-    btn.onclick = () => {
-      const targetEditor = btn.dataset.cloneEditor === 'smart' ? 'smart' : 'canvas';
-      close();
-      cloneOutgoingItem(item, targetEditor);
-    };
-  });
 }
 
 function syncSmartNomorInHtml(html = '', nomorSurat = '') {
@@ -2120,7 +2829,7 @@ function calibrateOutgoingQrStages(rootEl, item) {
   if (!rootEl || !item) return;
   const isSah = (item.verificationStatus === 'sah' || item.isVerifiedSah) && item.verificationStatus !== 'revoked';
   if (!isSah || !item.qrDataUrl) return;
-  const rawPlacement = item.documentSnapshot?.qrPlacement || item.qrPlacement || null;
+  const rawPlacement = item.qrPlacement || item.documentSnapshot?.qrPlacement || null;
   if (rawPlacement?.customPositioned) return;
 
   const stages = [...rootEl.querySelectorAll('.floating-qr-stage')];
@@ -2129,9 +2838,12 @@ function calibrateOutgoingQrStages(rootEl, item) {
   const basePlacement = rawPlacement
     ? normalizeQrPlacement(rawPlacement, stages.length)
     : findPreferredSignatureQrPlacement(item.documentSnapshot, stages.length, school);
-  const calibrated = calibratePlacementFromDom(stages, basePlacement, basePlacement.sizePx, {
+  const targetSizePx = Math.max(76, Number(basePlacement.sizePx) || 94);
+  const sizedBasePlacement = { ...basePlacement, sizePx: targetSizePx };
+  const calibrated = calibratePlacementFromDom(stages, sizedBasePlacement, targetSizePx, {
     docModel: item.documentSnapshot || null,
-    school
+    school,
+    preserveExplicitSize: Boolean(rawPlacement?.sizePx)
   });
   const html = buildFloatingQrElementHtml({
     qrDataUrl: item.qrDataUrl,
@@ -2204,6 +2916,9 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
   const fontFamily = doc?.fontFamily || doc?.pageSetup?.fontFamily || doc?.letterData?.options?.fontFamily || snapOpts.fontFamily || defaultOpts.fontFamily || 'Times New Roman';
   const fontSize = doc?.fontSize || doc?.pageSetup?.fontSize || doc?.letterData?.options?.fontSize || snapOpts.fontSize || defaultOpts.fontSize || '12';
   const lineSpacing = doc?.lineSpacing || doc?.pageSetup?.lineSpacing || doc?.letterData?.options?.lineSpacing || snapOpts.lineSpacing || defaultOpts.lineSpacing || '1.15';
+  const paragraphSpacing = doc?.paragraphSpacing ?? doc?.pageSetup?.paragraphSpacing ?? doc?.letterData?.options?.paragraphSpacing ?? snapOpts.paragraphSpacing ?? defaultOpts.paragraphSpacing ?? '6';
+  const hf = normalizeHeaderFooter(doc?.headerFooter || doc?.pageSetup?.headerFooter || snapOpts.headerFooter || defaultOpts.headerFooter);
+  const wm = normalizeWatermark(doc?.watermark || doc?.pageSetup?.watermark || snapOpts.watermark || defaultOpts.watermark);
   const hasDocKop = Array.isArray(doc?.blocks) ? doc.blocks.some(b => b?.type === 'letterKop') : true;
   const showKop = snapOpts.showKop !== undefined ? snapOpts.showKop !== false : (doc?.letterData?.options?.showKop !== undefined ? doc.letterData.options.showKop !== false : hasDocKop);
   const kopBlock = (doc?.blocks || []).find(b => b?.type === 'letterKop');
@@ -2268,7 +2983,7 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
     }];
   }
 
-  const rawPlacement = doc?.qrPlacement || item.qrPlacement || null;
+  const rawPlacement = item.qrPlacement || doc?.qrPlacement || null;
   const placement = rawPlacement
     ? normalizeQrPlacement(rawPlacement, pages.length)
     : findPreferredSignatureQrPlacement(doc, pages.length, school);
@@ -2287,6 +3002,17 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
         })
       : '';
 
+    const suppressFirstHf = idx === 0 && !hf.showOnFirstPage;
+    const wmHtml = (wm.enabled && wm.text)
+      ? `<div class="sheet-watermark-layer no-edit" aria-hidden="true" style="color:${escapeHtmlText(wm.color || '#94A3B8')};opacity:${Number(wm.opacity ?? 0.16)};">${escapeHtmlText(wm.text)}</div>`
+      : '';
+    const hdrHtml = (hf.headerText && !suppressFirstHf)
+      ? `<div class="sheet-custom-header no-edit" aria-hidden="true" style="text-align:${escapeHtmlText(hf.headerAlign || 'right')};">${escapeHtmlText(hf.headerText)}</div>`
+      : '';
+    const ftrHtml = (hf.footerText && !suppressFirstHf)
+      ? `<div class="sheet-custom-footer no-edit" aria-hidden="true" style="text-align:${escapeHtmlText(hf.footerAlign || 'left')};">${escapeHtmlText(hf.footerText)}</div>`
+      : '';
+
     const sheetStyle = `
       --margin-top: ${Number(margins.top ?? 2.0)}cm;
       --margin-bottom: ${Number(margins.bottom ?? 2.0)}cm;
@@ -2296,6 +3022,7 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
       --doc-font: '${escapeHtmlText(fontFamily)}', serif;
       --doc-font-size: ${escapeHtmlText(String(fontSize))}pt;
       --doc-line-height: ${escapeHtmlText(String(lineSpacing))};
+      --doc-para-after: ${escapeHtmlText(String(paragraphSpacing))}pt;
     `.trim();
 
     const pageShowKop = showKop && (
@@ -2308,8 +3035,11 @@ export function renderReadOnlyDocumentHtml(item, { signatureMode = 'auto', isFor
 
     const innerSheet = `
       <div class="smart-paper-sheet paper-${escapeHtmlText(paperSize)} ${orientation === 'landscape' ? 'landscape' : ''}" style="${sheetStyle}">
+        ${wmHtml}
         ${pageShowKop ? `<div class="sheet-kop-container"><img src="${escapeHtmlText(pageKopUrl)}" alt="Kop Surat" class="sheet-kop-image" /></div>` : ''}
         <div class="smart-editable-page outgoing-readonly-page">${safePageHtml}</div>
+        ${hdrHtml}
+        ${ftrHtml}
         <div class="floating-qr-stage" data-qr-page="${idx}">${qrHtml}</div>
       </div>
     `;

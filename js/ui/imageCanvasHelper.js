@@ -4,6 +4,11 @@
  */
 
 import { clampImageWidthCm, DOC_PRINTABLE_WIDTH_CM, roundNum } from '../letters/imageMedia.js';
+import {
+  collectSheetSnapTargets,
+  computeCanvasSnapAdjustment,
+  clearCanvasSnapGuides
+} from './workspaceShellHelper.js';
 
 function escAttr(str = '') {
   return String(str ?? '')
@@ -439,18 +444,36 @@ export function attachInteractiveImages(container, options = {}) {
           figure.classList.add('wrap-front');
           syncToolbarActiveStates(figure);
         }
-        const nextOx = roundNum(origOxCm + dx / pxPerCm, 2);
-        const nextOy = roundNum(origOyCm + dy / pxPerCm, 2);
+        let nextOx = roundNum(origOxCm + dx / pxPerCm, 2);
+        let nextOy = roundNum(origOyCm + dy / pxPerCm, 2);
         figure.setAttribute('data-ox-cm', String(nextOx));
         figure.setAttribute('data-oy-cm', String(nextOy));
         figure.style.position = 'relative';
         figure.style.left = `${nextOx}cm`;
         figure.style.top = `${nextOy}cm`;
+
+        if (sheet && !mEv.altKey) {
+          const sheetRect = sheet.getBoundingClientRect();
+          const figRect = figure.getBoundingClientRect();
+          const targets = collectSheetSnapTargets(sheet, sheetRect);
+          const { snapDx, snapDy } = computeCanvasSnapAdjustment(sheet, sheetRect, figRect, targets, 7);
+          if (snapDx !== 0 || snapDy !== 0) {
+            nextOx = roundNum(nextOx + snapDx / pxPerCm, 2);
+            nextOy = roundNum(nextOy + snapDy / pxPerCm, 2);
+            figure.setAttribute('data-ox-cm', String(nextOx));
+            figure.setAttribute('data-oy-cm', String(nextOy));
+            figure.style.left = `${nextOx}cm`;
+            figure.style.top = `${nextOy}cm`;
+          }
+        } else if (sheet) {
+          clearCanvasSnapGuides(sheet);
+        }
         repositionToolbar(figure);
       };
       const onDragEnd = () => {
         window.removeEventListener('mousemove', onDragMove);
         window.removeEventListener('mouseup', onDragEnd);
+        if (sheet) clearCanvasSnapGuides(sheet);
         if (didDragImg) {
           onMutate?.('move', figure);
         }
@@ -700,9 +723,23 @@ export function attachInteractiveSignatureElements(container, options = {}) {
         curWrap = 'front';
         syncSigToolbarActiveState(wrap, role);
       }
-      const nextOx = roundNum(origOx + dx / pxPerCm, 2);
-      const nextOy = roundNum(origOy + dy / pxPerCm, 2);
+      let nextOx = roundNum(origOx + dx / pxPerCm, 2);
+      let nextOy = roundNum(origOy + dy / pxPerCm, 2);
       applySigWrapVisuals(wrap, role, curWrap, nextOx, nextOy);
+
+      if (sheet && !mEv.altKey) {
+        const sheetRect = sheet.getBoundingClientRect();
+        const wrapRect = wrap.getBoundingClientRect();
+        const targets = collectSheetSnapTargets(sheet, sheetRect);
+        const { snapDx, snapDy } = computeCanvasSnapAdjustment(sheet, sheetRect, wrapRect, targets, 7);
+        if (snapDx !== 0 || snapDy !== 0) {
+          nextOx = roundNum(nextOx + snapDx / pxPerCm, 2);
+          nextOy = roundNum(nextOy + snapDy / pxPerCm, 2);
+          applySigWrapVisuals(wrap, role, curWrap, nextOx, nextOy);
+        }
+      } else if (sheet) {
+        clearCanvasSnapGuides(sheet);
+      }
       positionSigToolbar(wrap);
     };
 
@@ -710,6 +747,7 @@ export function attachInteractiveSignatureElements(container, options = {}) {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onEnd);
       wrap.classList.remove('sig-el-dragging');
+      if (sheet) clearCanvasSnapGuides(sheet);
       if (didDrag) {
         const oxCm = Number(wrap.getAttribute('data-ox-cm') || 0);
         const oyCm = Number(wrap.getAttribute('data-oy-cm') || 0);

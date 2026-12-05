@@ -89,6 +89,21 @@ export const PAGE_NUMBERING_DEFAULT = Object.freeze({
   startAt: 1
 });
 
+export const HEADER_FOOTER_DEFAULT = Object.freeze({
+  headerText: '',
+  headerAlign: 'right',      // 'left' | 'center' | 'right'
+  footerText: '',
+  footerAlign: 'left',       // 'left' | 'center' | 'right'
+  showOnFirstPage: true
+});
+
+export const WATERMARK_DEFAULT = Object.freeze({
+  enabled: false,
+  text: '',
+  color: '#64748B',
+  opacity: 0.16
+});
+
 export function cmToTwips(cm = 0) {
   const n = Number(cm);
   if (!Number.isFinite(n) || n < 0) return 0;
@@ -256,6 +271,40 @@ export function normalizePageNumbering(raw = {}, base = PAGE_NUMBERING_DEFAULT) 
   };
 }
 
+export function normalizeHeaderFooter(raw = {}, base = HEADER_FOOTER_DEFAULT) {
+  const fallback = { ...HEADER_FOOTER_DEFAULT, ...(base && typeof base === 'object' ? base : {}) };
+  if (!raw || typeof raw !== 'object') return fallback;
+  const hAlignRaw = String(raw.headerAlign ?? fallback.headerAlign ?? 'right').trim().toLowerCase();
+  const fAlignRaw = String(raw.footerAlign ?? fallback.footerAlign ?? 'left').trim().toLowerCase();
+  const validAlign = (v, fb) => (v === 'left' || v === 'center' || v === 'right' ? v : fb);
+  return {
+    headerText: String(raw.headerText !== undefined ? raw.headerText : fallback.headerText || '').trim().slice(0, 140),
+    headerAlign: validAlign(hAlignRaw, 'right'),
+    footerText: String(raw.footerText !== undefined ? raw.footerText : fallback.footerText || '').trim().slice(0, 140),
+    footerAlign: validAlign(fAlignRaw, 'left'),
+    showOnFirstPage: raw.showOnFirstPage !== undefined ? Boolean(raw.showOnFirstPage) : Boolean(fallback.showOnFirstPage)
+  };
+}
+
+export function normalizeWatermark(raw = {}, base = WATERMARK_DEFAULT) {
+  const fallback = { ...WATERMARK_DEFAULT, ...(base && typeof base === 'object' ? base : {}) };
+  if (raw === false || raw === 'off' || raw === 'none') {
+    return { ...fallback, enabled: false };
+  }
+  if (typeof raw === 'string') {
+    const t = raw.trim().slice(0, 48);
+    return { ...fallback, enabled: Boolean(t), text: t };
+  }
+  if (!raw || typeof raw !== 'object') return fallback;
+  const text = String(raw.text !== undefined ? raw.text : fallback.text || '').trim().slice(0, 48);
+  const colorRaw = String(raw.color || fallback.color || '#64748B').trim();
+  const color = /^#[0-9a-f]{6}$/i.test(colorRaw) ? colorRaw.toUpperCase() : '#64748B';
+  const opNum = parseFloat(raw.opacity ?? fallback.opacity ?? 0.16);
+  const opacity = Number.isFinite(opNum) ? Number(Math.max(0.06, Math.min(0.45, opNum)).toFixed(2)) : 0.16;
+  const enabled = raw.enabled !== undefined ? (Boolean(raw.enabled) && Boolean(text)) : (Boolean(fallback.enabled) && Boolean(text));
+  return { enabled, text, color, opacity };
+}
+
 export function normalizePageSetupOptions(raw = {}, base = {}) {
   const curMargins = base?.margins && typeof base.margins === 'object'
     ? base.margins
@@ -294,6 +343,14 @@ export function normalizePageSetupOptions(raw = {}, base = {}) {
     raw?.pageNumbering !== undefined ? raw.pageNumbering : base?.pageNumbering,
     base?.pageNumbering
   );
+  const headerFooter = normalizeHeaderFooter(
+    raw?.headerFooter !== undefined ? raw.headerFooter : base?.headerFooter,
+    base?.headerFooter
+  );
+  const watermark = normalizeWatermark(
+    raw?.watermark !== undefined ? raw.watermark : base?.watermark,
+    base?.watermark
+  );
 
   return {
     paperSize,
@@ -304,7 +361,9 @@ export function normalizePageSetupOptions(raw = {}, base = {}) {
     lineSpacing,
     paragraphSpacing,
     showKop,
-    pageNumbering
+    pageNumbering,
+    headerFooter,
+    watermark
   };
 }
 
@@ -327,7 +386,7 @@ export function extractPageSetupFromAiPayload(aiJson = {}, baseOptions = {}) {
     'paperSize', 'orientation', 'margins',
     'marginTop', 'marginBottom', 'marginLeft', 'marginRight',
     'fontFamily', 'fontSize', 'lineSpacing', 'paragraphSpacing',
-    'showKop', 'pageNumbering'
+    'showKop', 'pageNumbering', 'headerFooter', 'watermark'
   ];
   const topPatch = {};
   for (const k of topLevelKeys) {
@@ -366,6 +425,8 @@ export function extractPageSetupFromAiPayload(aiJson = {}, baseOptions = {}) {
     if (src.paragraphSpacing !== undefined) { mergedRaw.paragraphSpacing = src.paragraphSpacing; changedFields.add('paragraphSpacing'); }
     if (src.showKop !== undefined) { mergedRaw.showKop = src.showKop; changedFields.add('showKop'); }
     if (src.pageNumbering !== undefined) { mergedRaw.pageNumbering = src.pageNumbering; changedFields.add('pageNumbering'); }
+    if (src.headerFooter !== undefined) { mergedRaw.headerFooter = src.headerFooter; changedFields.add('headerFooter'); }
+    if (src.watermark !== undefined) { mergedRaw.watermark = src.watermark; changedFields.add('watermark'); }
     acc = normalizePageSetupOptions(mergedRaw, acc);
   }
 

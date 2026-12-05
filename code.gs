@@ -452,6 +452,18 @@ function doPost(e) {
         );
       }
 
+      var pdfResult = null;
+      if (body.pdfBase64) {
+        var pdfBytes = Utilities.base64Decode(String(body.pdfBase64));
+        pdfResult = upsertDriveFile(
+          outTarget.folder,
+          baseSlug + '.pdf',
+          pdfBytes,
+          'application/pdf',
+          item.drivePdfFileId || ''
+        );
+      }
+
       var snapshotCopy = JSON.parse(JSON.stringify(item));
       delete snapshotCopy.manageToken;
       var jsonResult = upsertDriveFile(
@@ -462,6 +474,7 @@ function doPost(e) {
         item.driveJsonFileId || ''
       );
 
+      var primaryFileRes = pdfResult || docxResult || jsonResult;
       var ssOut = getSpreadsheetFast(props);
       var sheetOut = ensureSingleSheetTab(ssOut, 'Surat_Keluar');
       upsertSheetRow(sheetOut, item.id || baseSlug, [
@@ -480,8 +493,8 @@ function doPost(e) {
         String(item.verificationId || '-'),
         String(item.recordedBy || body.actorUsername || '-'),
         String(item.recordedAt || new Date().toISOString()),
-        docxResult ? docxResult.id : (item.driveDocxFileId || jsonResult.id),
-        docxResult ? docxResult.url : (item.driveDocxUrl || jsonResult.url)
+        primaryFileRes ? primaryFileRes.id : (item.drivePdfFileId || item.driveDocxFileId || ''),
+        primaryFileRes ? primaryFileRes.url : (item.drivePdfUrl || item.driveDocxUrl || '')
       ]);
 
       if (item.verificationId) {
@@ -503,6 +516,8 @@ function doPost(e) {
         ok: true,
         driveDocxFileId: docxResult ? docxResult.id : (item.driveDocxFileId || ''),
         driveDocxUrl: docxResult ? docxResult.url : (item.driveDocxUrl || ''),
+        drivePdfFileId: pdfResult ? pdfResult.id : (item.drivePdfFileId || ''),
+        drivePdfUrl: pdfResult ? pdfResult.url : (item.drivePdfUrl || ''),
         driveJsonFileId: jsonResult.id,
         driveJsonUrl: jsonResult.url,
         driveFolderUrl: outTarget.url,

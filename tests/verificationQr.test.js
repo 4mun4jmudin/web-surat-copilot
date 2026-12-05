@@ -19,8 +19,20 @@ import {
   buildVerificationPayload,
   applySignatureModeToDocModel
 } from '../js/letters/verification.js';
-import { buildPrintQrBoxHtml } from '../js/ui/printChoiceModal.js';
-import { renderReadOnlyDocumentHtml } from '../js/ui/outgoingLettersView.js';
+import {
+  buildPrintQrBoxHtml,
+  runDocumentPreFlightCheck,
+  clampOutgoingQrSizePx,
+  buildSignerRoleSelectorHtml,
+  issueCanvasQrOnly,
+  authorizeAndRecordOutgoing
+} from '../js/ui/printChoiceModal.js';
+import {
+  renderReadOnlyDocumentHtml,
+  extractMailMergeRecipientGroups,
+  buildOutgoingPagesDocModel
+} from '../js/ui/outgoingLettersView.js';
+import { runBatchPdfZipInWorker } from '../js/workers/workerClient.js';
 import {
   computePrintableDimsMm,
   normalizeQrPlacement,
@@ -415,6 +427,8 @@ test('Pratinjau 1:1 Surat Keluar & Floating QR (Depan/Belakang Teks, Anti Halama
   assert.ok(ctxHtml.includes('Di Belakang Teks'));
   assert.ok(ctxHtml.includes('data-qr-action="hide-canvas"'));
   assert.ok(ctxHtml.includes('data-qr-action="move-page"'));
+  assert.ok(ctxHtml.includes('data-qr-action="regenerate-qr"'));
+  assert.ok(ctxHtml.includes('data-qr-action="remove-qr"'));
 
   // 3. Printable dimensions mencegah halaman ekstra kosong akibat overlay
   const f4Dims = computePrintableDimsMm({
@@ -828,12 +842,12 @@ test('Interaksi Floating QR (Drag Bersih, Resize, Menu Klik Kanan MS Word, Linta
     ctxMenu.querySelector('[data-qr-action="set-layer"][data-layer="front"]').dispatchEvent(env.createEvent('click'));
     assert.equal(latestPlacement.layer, 'front');
 
-    // D. Klik kanan -> Toggle Caption, Pindah ke H2, & Ubah Ukuran Preset Besar (112px)
+    // D. Klik kanan -> Toggle Caption, Pindah ke H2, & Ubah Ukuran Preset Besar (114px)
     box = getBox(stage1);
     box.dispatchEvent(env.createEvent('contextmenu', { clientX: 340, clientY: 240 }));
     ctxMenu = getCtxMenu();
-    ctxMenu.querySelector('[data-qr-action="set-size"][data-size="112"]').dispatchEvent(env.createEvent('click'));
-    assert.equal(latestPlacement.sizePx, 112);
+    ctxMenu.querySelector('[data-qr-action="set-size"][data-size="114"]').dispatchEvent(env.createEvent('click'));
+    assert.equal(latestPlacement.sizePx, 114);
 
     ctxMenu.querySelector('[data-qr-action="toggle-caption"]').dispatchEvent(env.createEvent('click'));
     assert.equal(latestPlacement.showCaption, false);
@@ -856,13 +870,13 @@ test('Interaksi Floating QR (Drag Bersih, Resize, Menu Klik Kanan MS Word, Linta
     assert.equal(latestPlacement.pageIndex, 0, 'Drag ke area atas harus memindahkan QR kembali ke halaman 1');
     assert.ok(latestPlacement.yPct < 20, 'Koordinat Y hasil drag harus diperbarui');
 
-    // F. Resize sudut memperhitungkan zoom dinamis (0.8 => dx 40px layar = +50px ukuran QR: 112 + 50 = 162px)
+    // F. Resize sudut memperhitungkan zoom dinamis (0.8 => dx 40px layar = +50px ukuran QR: 114 + 50 = 164px)
     box = getBox(stage1);
     const resizeBtn = box.querySelector('[data-qr-resize="true"]');
     resizeBtn.dispatchEvent(env.createEvent('mousedown', { clientX: 300, clientY: 300 }));
     env.win.dispatchEvent(env.createEvent('mousemove', { clientX: 340, clientY: 340 }));
     env.win.dispatchEvent(env.createEvent('mouseup', { clientX: 340, clientY: 340 }));
-    assert.equal(latestPlacement.sizePx, 162, 'Resize pada skala zoom 80% harus akurat diskalakan');
+    assert.equal(latestPlacement.sizePx, 164, 'Resize pada skala zoom 80% harus akurat diskalakan');
 
     // G. Klik kanan -> Sembunyikan di Kanvas
     box = getBox(stage1);
@@ -1289,4 +1303,339 @@ test('Ruang kerja terpadu SMK+SMP menyimpan TTD SMK & SMP terpisah dan QR resolv
   assert.equal(getSmpJson.verification.unitId, 'smp');
   assert.equal(getSmpJson.verification.principalName, 'Yangyang Budiman, S.Pd.');
   assert.equal(getSmpJson.verification.signerSignatureImage, smpSig);
+});
+
+test('Prioritas 3 Pre-Flight Check: mendeteksi sisa placeholder, nomor "-", & ketidakcocokan Kop SMK/SMP sebelum pengesahan', () => {
+  // Kasus 1: Dokumen masih mengandung placeholder, nomor "-", dan isi SMP di bawah Kop SMK
+  const dirty = runDocumentPreFlightCheck({
+    entryBase: {
+      nomorSurat: '-',
+      title: 'SURAT KETERANGAN SISWA',
+      recipientName: '_____',
+      smartPagesSnapshot: {
+        pages: [{ html: '<p>Yang bertanda tangan di bawah ini Kepala SMP IT Al-Hawari menerangkan bahwa nama .............. lahir di [Isi Tempat].</p>' }]
+      }
+    },
+    school: { unitId: 'smk', schoolName: 'SMK IT Al-Hawari' }
+  });
+  assert.equal(dirty.ok, false);
+  const codes = dirty.findings.map(f => f.code);
+  assert.ok(codes.includes('missing_nomor'), 'Nomor "-" wajib terdeteksi');
+  assert.ok(codes.includes('template_placeholder'), 'Placeholder _______ / ....... / [Isi Tempat] wajib terdeteksi');
+  assert.ok(codes.includes('unit_kop_mismatch'), 'Kop SMK vs isi SMP wajib terdeteksi');
+  assert.ok(codes.includes('recipient_placeholder'), 'Penerima placeholder wajib terdeteksi');
+
+  // Kasus 2: Dokumen bersih lengkap dengan Kop & unit cocok
+  const clean = runDocumentPreFlightCheck({
+    entryBase: {
+      nomorSurat: '421.5/012/SMKITA/XII/2026',
+      title: 'SURAT TUGAS',
+      recipientName: 'Amu Nazmudin, S.Kom',
+      smartPagesSnapshot: {
+        pages: [{ html: '<p>Kepala SMK IT Al-Hawari menugaskan kepada Bapak Amu Nazmudin, S.Kom untuk menghadiri kegiatan dinas di Garut.</p>' }]
+      }
+    },
+    docModel: {
+      blocks: [
+        { type: 'letterTitle', title: 'SURAT TUGAS', nomor: 'Nomor: 421.5/012/SMKITA/XII/2026' },
+        { type: 'paragraph', runs: [{ text: 'Kepala SMK IT Al-Hawari menugaskan kegiatan koordinasi resmi.' }] }
+      ]
+    },
+    school: { unitId: 'smk', schoolName: 'SMK IT Al-Hawari' }
+  });
+  assert.equal(clean.ok, true);
+  assert.equal(clean.findings.length, 0);
+});
+
+test('Mail Merge Surat Keluar: pemisahan per nama penerima & ekspor ZIP berisi PDF per file terpisah', async () => {
+  const mmItem = {
+    id: 'out-mm-zip-1',
+    unitId: 'smk',
+    sequenceNumber: 10,
+    typeCode: 'PBR',
+    nomorSurat: '421/010/PBR.SMKITA/XII/2026 s.d. #012 (3 Surat)',
+    title: 'SURAT PEMBERITAHUAN TAGIHAN',
+    isCombinedMailMerge: true,
+    mailMergeVerifications: [
+      { index: 1, recipientName: 'Ahmad Fauzi', nomorSurat: '421/010/PBR.SMKITA/XII/2026', unitId: 'smk' },
+      { index: 2, recipientName: 'Budi Santoso', nomorSurat: '421/011/PBR.SMKITA/XII/2026', unitId: 'smk' },
+      { index: 3, recipientName: 'Budi Santoso', nomorSurat: '421/012/PBR.SMKITA/XII/2026', unitId: 'smk' }
+    ]
+  };
+  const pages = [
+    { id: 'mm-out-1-1', html: '<p>Kepada Yth. Ahmad Fauzi</p><p>Tagihan SPP.</p>', showKop: true, targetUnitId: 'smk' },
+    { id: 'mm-out-1-2', html: '<p>Lampiran Rincian Ahmad Fauzi.</p>', showKop: false, targetUnitId: 'smk' },
+    { id: 'mm-out-2-1', html: '<p>Kepada Yth. Budi Santoso</p><p>Tagihan Praktik.</p>', showKop: true, targetUnitId: 'smk' },
+    { id: 'mm-out-3-1', recipientIndex: 2, recipientName: 'Budi Santoso', nomorSurat: '421/012/PBR.SMKITA/XII/2026', html: '<p>Surat Khusus Budi ke-2.</p>', showKop: true, targetUnitId: 'smk' }
+  ];
+
+  const groups = extractMailMergeRecipientGroups(mmItem, pages);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].recipientName, 'Ahmad Fauzi');
+  assert.equal(groups[0].pages.length, 2, 'Penerima pertama harus menggabungkan halaman 1 & 2 miliknya');
+  assert.equal(groups[0].fileBase, '010_PBR_Ahmad-Fauzi');
+  assert.equal(groups[1].fileBase, '011_PBR_Budi-Santoso');
+  assert.equal(groups[2].fileBase, '012_PBR_Budi-Santoso');
+
+  // Uji nama file dedup bila 2 grup punya nama & sequence identik
+  const dupGroups = extractMailMergeRecipientGroups(
+    { sequenceNumber: 5, typeCode: 'KET' },
+    [
+      { id: 'p-1', recipientIndex: 0, recipientName: 'Siti Aminah', nomorSurat: '421/005/KET', html: '<p>A</p>' },
+      { id: 'p-2', recipientIndex: 0, recipientName: 'Siti Aminah', nomorSurat: '421/005/KET', html: '<p>B</p>' },
+      { id: 'mm-out-9-1', recipientName: 'Siti Aminah', nomorSurat: '421/005/KET', html: '<p>C</p>' }
+    ]
+  );
+  assert.equal(dupGroups.length, 2);
+  assert.notEqual(dupGroups[0].fileBase, dupGroups[1].fileBase);
+
+  // Bangun DocumentModel per nama dan hasilkan ZIP PDF Vektor via runBatchPdfZipInWorker
+  const workerItems = groups.map((g) => {
+    const built = buildOutgoingPagesDocModel({
+      pages: g.pages,
+      item: mmItem,
+      baseSetup: { paperSize: 'a4', orientation: 'portrait', showKop: false },
+      fallbackSchool: DEFAULT_SCHOOL_PROFILE,
+      kopGallery: [],
+      nomorOverride: g.nomorSurat,
+      recipientOverride: g.recipientName
+    });
+    return {
+      fileName: `${g.fileBase}.pdf`,
+      docModel: built.docModel,
+      options: {
+        paperSize: 'a4',
+        orientation: 'portrait',
+        signatureMode: 'manual',
+        schoolProfile: built.schoolProfile
+      }
+    };
+  });
+
+  const zipRes = await runBatchPdfZipInWorker({ items: workerItems });
+  assert.equal(zipRes.fileCount, 3);
+  const parsedZip = await readZipPackage(zipRes.bytes);
+  const entryNames = Object.keys(parsedZip.files).filter(k => !parsedZip.files[k].dir);
+  assert.deepEqual(entryNames, [
+    '010_PBR_Ahmad-Fauzi.pdf',
+    '011_PBR_Budi-Santoso.pdf',
+    '012_PBR_Budi-Santoso.pdf'
+  ]);
+  for (const name of entryNames) {
+    const fileBytes = await parsedZip.file(name).async('uint8array');
+    const pdfStr = Buffer.from(fileBytes).toString('latin1', 0, 16);
+    assert.ok(pdfStr.startsWith('%PDF-1.'), `Entri ZIP ${name} wajib berupa file PDF valid`);
+  }
+});
+
+test('Auto-update Surat Keluar tanpa refresh: upsert cross-unit & event docbuilder:outgoing-updated selalu terpicu', () => {
+  const prevWin = globalThis.window;
+  const prevCustomEvent = globalThis.CustomEvent;
+  const events = [];
+  globalThis.CustomEvent = class MockCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail || null;
+    }
+  };
+  globalThis.window = {
+    dispatchEvent(ev) {
+      events.push(ev);
+    }
+  };
+
+  try {
+    const prevAuth = store.getState().authUser;
+    const prevUnit = store.getState().activeUnitId;
+    const prevOutgoing = store.getOutgoingLetters();
+    store.setState({
+      authUser: { id: 'adm-1', username: 'admin', role: 'admin', unitId: 'all', active: true },
+      activeUnitId: 'smk',
+      outgoingLetters: []
+    }, false);
+
+    // Simulasikan pengesahan surat SMP dari Admin yang sedang aktif di SMK
+    const smpItem = {
+      id: 'out-auto-smp-99',
+      unitId: 'smp',
+      sequenceNumber: 99,
+      year: 2026,
+      typeCode: 'KET',
+      nomorSurat: '421.2/099/KET.SMPITA/XII/2026',
+      title: 'SURAT KETERANGAN SMP LIVE',
+      isVerifiedSah: true,
+      verificationStatus: 'sah'
+    };
+    store.upsertOutgoingLetterFromCloud(smpItem);
+    assert.ok(store.getOutgoingLetters().some(x => x.id === 'out-auto-smp-99'), 'Surat SMP wajib langsung masuk ke daftar Surat Keluar');
+
+    // Simulasikan pembaruan status / pencabutan / hapus
+    store.updateOutgoingLetterVerification('out-auto-smp-99', { verificationStatus: 'revoked', isVerifiedSah: false });
+    store.removeOutgoingLetter('out-auto-smp-99');
+
+    const outgoingEvents = events.filter(e => e.type === 'docbuilder:outgoing-updated');
+    assert.deepEqual(
+      outgoingEvents.map(e => e.detail?.action),
+      ['upsert', 'verify_update', 'remove'],
+      'Setiap mutasi pengesahan surat keluar wajib memicu event docbuilder:outgoing-updated'
+    );
+
+    store.setState({
+      authUser: prevAuth,
+      activeUnitId: prevUnit,
+      outgoingLetters: prevOutgoing
+    }, false);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.CustomEvent = prevCustomEvent;
+  }
+});
+
+test('Regresi Ukuran QR Surat Keluar: celah TTD sempit tidak menyusutkan QR menjadi 50px & mempertahankan ukuran pas >= 76px', () => {
+  const defPlacement = normalizeQrPlacement({}, 1);
+  assert.equal(defPlacement.sizePx, 94, 'Default ukuran QR baru harus 94px (~2.5 cm) agar jelas & tegas');
+  assert.equal(clampOutgoingQrSizePx(50), 76, 'Clamp ukuran QR keluar tidak boleh lebih kecil dari 76px');
+  assert.equal(clampOutgoingQrSizePx(94), 94);
+  assert.equal(clampOutgoingQrSizePx(114), 114);
+
+  const env = createMiniDomEnv();
+  const sheet = new env.MiniElement('div');
+  sheet.className = 'smart-paper-sheet';
+  const page = new env.MiniElement('div');
+  page.className = 'smart-editable-page';
+  const sigTd = new env.MiniElement('td');
+  sigTd.textContent = 'Garut, 5 Desember 2026 Kepala Sekolah Dian Nurhamdani, S.Pd.';
+  sigTd.childNodes = [
+    { nodeType: 3, nodeValue: 'Garut, 5 Desember 2026', parentElement: { tagName: 'P', getBoundingClientRect: () => ({ left: 420, top: 520, right: 600, bottom: 536, width: 180, height: 16 }) } },
+    { nodeType: 3, nodeValue: 'Kepala Sekolah', parentElement: { tagName: 'P', getBoundingClientRect: () => ({ left: 420, top: 538, right: 600, bottom: 554, width: 180, height: 16 }) } },
+    { nodeType: 3, nodeValue: 'Dian Nurhamdani, S.Pd.', parentElement: { tagName: 'STRONG', getBoundingClientRect: () => ({ left: 420, top: 610, right: 600, bottom: 626, width: 180, height: 16 }) } }
+  ];
+  sigTd._rect = { left: 400, top: 515, right: 620, bottom: 640, width: 220, height: 125 };
+  const sigTable = new env.MiniElement('table');
+  const sigTr = new env.MiniElement('tr');
+  sigTr.appendChild(sigTd);
+  sigTable.appendChild(sigTr);
+  page.appendChild(sigTable);
+  sheet.appendChild(page);
+
+  const stage = new env.MiniElement('div');
+  stage.className = 'floating-qr-stage';
+  stage.dataset.qrPage = '0';
+  stage._rect = { left: 0, top: 0, right: 794, bottom: 1123, width: 794, height: 1123 };
+  stage.offsetWidth = 794;
+  sheet.appendChild(stage);
+  env.docBody.appendChild(sheet);
+
+  // Gap between "Kepala Sekolah" (bottom 554) and "Dian" (top 610) is 56px (< 100px).
+  const preserved = calibratePlacementFromDom([stage], { pageIndex: 0, sizePx: 94, customPositioned: false }, 94, {
+    school: { principalName: 'Dian Nurhamdani, S.Pd.' },
+    preserveExplicitSize: true
+  });
+  assert.equal(preserved.sizePx, 94, 'Saat dikunci ke Surat Keluar dengan preserveExplicitSize=true, ukuran pilihan user (94px) wajib utuh');
+
+  const autoCal = calibratePlacementFromDom([stage], { pageIndex: 0, sizePx: 94, customPositioned: false }, 94, {
+    school: { principalName: 'Dian Nurhamdani, S.Pd.' },
+    preserveExplicitSize: false
+  });
+  assert.ok(autoCal.sizePx >= 76, `Mode otomatis pada celah sempit 56px minimal 76px agar tidak mengecil jadi 50px (aktual: ${autoCal.sizePx}px)`);
+});
+
+test('Alur Terpisah Tahap 1 (Terbitkan QR Dulu) -> Edit/Sesuaikan -> Tahap 2 (Kunci & Simpan ke Surat Keluar dengan QR yang sama)', async () => {
+  const prevSmartDoc = store.getState().smartDocument;
+  const prevOutgoing = store.getOutgoingLetters();
+  const prevAuthUser = store.getState().authUser;
+  const prevFetch = globalThis.fetch;
+
+  const sampleDoc = buildSuratTugasSppdDocModel({ nomorSurat: '800/020/ST.SMKITA/XII/2026' });
+  store.setState({
+    authUser: { id: 'adm-1', username: 'admin', role: 'admin', unitId: 'all', active: true },
+    smartDocument: sampleDoc,
+    outgoingLetters: []
+  }, false);
+
+  // Mock fetch ke /verify-letter agar terdaftar sukses tanpa jaringan nyata
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/verify-letter')) {
+      return {
+        ok: true,
+        status: 201,
+        text: async () => JSON.stringify({ ok: true, verification: { status: 'sah' } })
+      };
+    }
+    return { ok: false, status: 404, text: async () => '{}' };
+  };
+
+  try {
+    // 1. UI modal baru tanpa checkbox membingungkan, menampilkan status strip & pilihan ukuran QR jelas
+    const htmlBaru = buildSignerRoleSelectorHtml({ showInlineToggle: false, existingVerification: null });
+    assert.ok(htmlBaru.includes('authorize-status-strip'), 'UI modal baru wajib menampilkan header status rapi');
+    assert.ok(!htmlBaru.includes('chk-out-authorize-sah'), 'UI modal terpisah tidak menampilkan checkbox toggle ganda');
+    assert.ok(htmlBaru.includes('94 px • Pas &amp; Jelas') || htmlBaru.includes('94 px • Pas & Jelas'), 'Pilihan ukuran QR jelas harus tampil');
+
+    const entryBase = {
+      nomorSurat: '800/020/ST.SMKITA/XII/2026',
+      sequenceNumber: 20,
+      typeCode: 'ST',
+      year: '2026',
+      title: 'Surat Tugas Uji Alur Terpisah',
+      perihal: 'Tugas Dinas',
+      recipientName: 'Guru A',
+      tanggalSurat: '5 Desember 2026',
+      signerName: 'Dian Nurhamdani, S.Pd.',
+      sourceMode: 'smart',
+      document: sampleDoc
+    };
+
+    // 2. Tahap 1: Terbitkan QR Dulu (TIDAK boleh langsung masuk Surat Keluar)
+    const stage1 = await issueCanvasQrOnly({
+      entryBase,
+      school: DEFAULT_SCHOOL_PROFILE,
+      signerRole: 'kepala_sekolah',
+      preferredQrSizePx: 114,
+      syncActiveDocMode: 'smart',
+      skipPreFlightCheck: true
+    });
+    assert.equal(store.getOutgoingLetters().length, 0, 'Terbitkan QR Dulu TIDAK boleh mengunci surat ke Surat Keluar');
+    assert.equal(stage1.verification.isVerifiedSah, true);
+    assert.equal(stage1.verification.outgoingId, '');
+    assert.equal(stage1.placement.sizePx, 114, 'Ukuran QR pilihan (114px) harus terkunci di kanvas');
+
+    const htmlQrReady = buildSignerRoleSelectorHtml({
+      showInlineToggle: false,
+      existingVerification: stage1.verification
+    });
+    assert.ok(htmlQrReady.includes('Barcode QR SAH Sudah Aktif di Kanvas'));
+
+    // 3. Tahap 2: Kunci & Simpan ke Surat Keluar menggunakan QR yang sudah terbit di kanvas
+    const stage2 = await authorizeAndRecordOutgoing({
+      entryBase: { ...entryBase, document: store.getState().smartDocument },
+      school: DEFAULT_SCHOOL_PROFILE,
+      signerRole: 'kepala_sekolah',
+      authorizeSah: true,
+      archiveFormat: 'docx',
+      preferredQrSizePx: 114,
+      existingVerification: store.getState().smartDocument?.verification,
+      syncActiveDocMode: 'smart',
+      skipPreFlightCheck: true
+    });
+
+    assert.equal(store.getOutgoingLetters().length, 1, 'Setelah Tahap 2, surat masuk tepat 1 entri di Surat Keluar');
+    assert.equal(
+      stage2.recorded.verificationId,
+      stage1.verification.verificationId,
+      'ID Barcode QR dari Tahap 1 wajib dipakai ulang tanpa menerbitkan QR duplikat'
+    );
+    assert.equal(
+      store.getState().smartDocument?.verification?.outgoingId,
+      stage2.recorded.id,
+      'Verification aktif di kanvas wajib tertaut ke outgoingId Surat Keluar'
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    store.setState({
+      authUser: prevAuthUser,
+      smartDocument: prevSmartDoc,
+      outgoingLetters: prevOutgoing
+    }, false);
+  }
 });

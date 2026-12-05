@@ -22,6 +22,7 @@ import {
   registerVerificationInCloud
 } from '../letters/verification.js';
 import {
+  canRevokeOutgoingItem,
   canSignWithRole,
   canSwitchUnits,
   getSelectableSignerRoles,
@@ -29,17 +30,22 @@ import {
 } from '../auth/permissions.js';
 import {
   blobToBase64,
+  deleteOutgoingCloud,
   getStoredAuthToken,
-  recordOutgoingCloud
+  recordOutgoingCloud,
+  replaceOutgoingQrCloud
 } from '../sync/workspaceClient.js';
 import { setLastKnownSyncRev } from '../sync/liveSync.js';
 import { renderDocModelToVectorPdf } from '../utils/vectorPdfEngine.js';
+import { buildDocumentDownloadFilename } from '../letters/smartNaming.js';
+import { downloadFile } from '../utils/download.js';
 import { renderDocx } from '../docx/render.js';
 import {
   computePrintableDimsMm,
   normalizeQrPlacement,
   findPreferredSignatureQrPlacement,
   calibratePlacementFromDom,
+  measureQrDomAnchor,
   buildFloatingQrElementHtml
 } from './qrFloatingHelper.js';
 
@@ -51,13 +57,113 @@ export function escPrintHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+const ARCHIVE_FORMAT_PREF_KEY = 'ai_docbuilder_outgoing_archive_format_v1';
+const QR_SIZE_PREF_KEY = 'ai_docbuilder_outgoing_qr_size_v1';
+
+export function clampOutgoingQrSizePx(val, fallback = 94) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(76, Math.min(130, Math.round(n)));
+}
+
+export function getSavedOutgoingArchiveFormat(fallback = 'pdf') {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(ARCHIVE_FORMAT_PREF_KEY);
+      if (saved === 'pdf' || saved === 'docx') return saved;
+    }
+  } catch {}
+  return fallback === 'docx' ? 'docx' : 'pdf';
+}
+
+export function saveOutgoingArchiveFormatPref(format = 'pdf') {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ARCHIVE_FORMAT_PREF_KEY, format === 'docx' ? 'docx' : 'pdf');
+    }
+  } catch {}
+}
+
+export function getSavedOutgoingQrSizePx(fallback = 94) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = Number(localStorage.getItem(QR_SIZE_PREF_KEY));
+      if (Number.isFinite(saved) && saved >= 76 && saved <= 130) {
+        return Math.round(saved);
+      }
+    }
+  } catch {}
+  return clampOutgoingQrSizePx(fallback, 94);
+}
+
+export function saveOutgoingQrSizePref(sizePx = 94) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(QR_SIZE_PREF_KEY, String(clampOutgoingQrSizePx(sizePx, 94)));
+    }
+  } catch {}
+}
+
+export function wireArchiveFormatSelector(rootEl, {
+  archiveRadioName = 'out-archive-format',
+  downloadPdfCheckboxId = 'chk-out-download-pdf-now',
+  qrSizeRadioName = 'out-qr-size'
+} = {}) {
+  if (!rootEl) return;
+  const dlRow = rootEl.querySelector(`[data-archive-dl-for="${archiveRadioName}"]`);
+  const radios = [...rootEl.querySelectorAll(`input[name="${archiveRadioName}"]`)];
+  const syncRow = () => {
+    const selected = radios.find(r => r.checked)?.value || 'pdf';
+    if (dlRow) dlRow.style.display = selected === 'pdf' ? 'flex' : 'none';
+    saveOutgoingArchiveFormatPref(selected);
+  };
+  radios.forEach(r => r.addEventListener('change', syncRow));
+  syncRow();
+
+  const qrRadios = qrSizeRadioName ? [...rootEl.querySelectorAll(`input[name="${qrSizeRadioName}"]`)] : [];
+  qrRadios.forEach(r => r.addEventListener('change', () => {
+    if (r.checked) saveOutgoingQrSizePref(r.value);
+  }));
+  void downloadPdfCheckboxId;
+}
+
+export function readArchiveChoiceFromRoot(rootEl, {
+  archiveRadioName = 'out-archive-format',
+  downloadPdfCheckboxId = 'chk-out-download-pdf-now',
+  qrSizeRadioName = 'out-qr-size'
+} = {}) {
+  if (!rootEl) {
+    return {
+      archiveFormat: getSavedOutgoingArchiveFormat('pdf'),
+      downloadPdfAfterSave: false,
+      qrSizePx: getSavedOutgoingQrSizePx(94)
+    };
+  }
+  const selected = rootEl.querySelector(`input[name="${archiveRadioName}"]:checked`)?.value;
+  const archiveFormat = selected === 'docx' ? 'docx' : 'pdf';
+  const dlChk = downloadPdfCheckboxId ? rootEl.querySelector(`#${downloadPdfCheckboxId}`) : null;
+  const qrVal = qrSizeRadioName ? rootEl.querySelector(`input[name="${qrSizeRadioName}"]:checked`)?.value : null;
+  return {
+    archiveFormat,
+    downloadPdfAfterSave: Boolean(archiveFormat === 'pdf' && dlChk?.checked),
+    qrSizePx: qrVal ? clampOutgoingQrSizePx(qrVal, 94) : getSavedOutgoingQrSizePx(94)
+  };
+}
+
 /**
- * Shared HTML snippet for Signer Authorization Selector inside Catat Surat Keluar modals.
+ * Shared HTML snippet for Signer Authorization & Outgoing Archive Format Selector inside Catat Surat Keluar modals.
  */
 export function buildSignerRoleSelectorHtml({
   radioName = 'out-signer-role',
   checkboxId = 'chk-out-authorize-sah',
+  archiveRadioName = 'out-archive-format',
+  downloadPdfCheckboxId = 'chk-out-download-pdf-now',
+  qrSizeRadioName = 'out-qr-size',
+  defaultArchiveFormat = getSavedOutgoingArchiveFormat('pdf'),
+  defaultQrSizePx = null,
   defaultRole = 'kepala_sekolah',
+  showInlineToggle = true,
+  existingVerification = null,
   school = {}
 } = {}) {
   const st = store.getState();
@@ -66,6 +172,30 @@ export function buildSignerRoleSelectorHtml({
   const isDelegated = selectable.some(s => s.id === 'kepala_sekolah' && s.allowed && s.delegated);
   const canRequestAcc = st.authUser?.role === 'tu' && Boolean(getStoredAuthToken());
   const hasLockedKepsekOption = selectable.some(s => !s.allowed);
+  const resolvedArchiveFmt = defaultArchiveFormat === 'docx' ? 'docx' : 'pdf';
+  const savedQrPx = getSavedOutgoingQrSizePx(94);
+  const explicitCanvasPx = Number(defaultQrSizePx);
+  const resolvedQrPx = Number.isFinite(explicitCanvasPx) && explicitCanvasPx > 0 && explicitCanvasPx !== 86
+    ? clampOutgoingQrSizePx(explicitCanvasPx, savedQrPx)
+    : savedQrPx;
+  const qrPresetOptions = [
+    { px: 76, label: '76 px • Kecil', sub: '~2,0 cm • Hemat ruang' },
+    { px: 94, label: '94 px • Pas & Jelas', sub: '~2,5 cm • Rekomendasi' },
+    { px: 114, label: '114 px • Besar', sub: '~3,0 cm • Tegas' }
+  ];
+  const hasCustomQrSize = !qrPresetOptions.some(opt => opt.px === resolvedQrPx);
+  if (hasCustomQrSize) {
+    qrPresetOptions.push({ px: resolvedQrPx, label: `${resolvedQrPx} px • Kanvas`, sub: 'Ukuran kustom' });
+  }
+  const qrSizeCardsHtml = qrPresetOptions.map(opt => `
+    <label class="signer-role-option" title="Kunci ukuran Barcode QR di Surat Keluar (${opt.label})">
+      <input type="radio" name="${escPrintHtml(qrSizeRadioName)}" value="${opt.px}" ${opt.px === resolvedQrPx ? 'checked' : ''} />
+      <div class="signer-role-card">
+        <div class="signer-role-title">${escPrintHtml(opt.label)}</div>
+        <div class="signer-role-name">${escPrintHtml(opt.sub)}</div>
+      </div>
+    </label>
+  `).join('');
 
   const roles = selectable.map(opt => {
     const info = buildSignerSelectionInfo(school, opt.id);
@@ -92,8 +222,18 @@ export function buildSignerRoleSelectorHtml({
     `;
   }).join('');
 
-  return `
-    <div class="authorize-box">
+  const hasUnlockedCanvasQr = Boolean(
+    existingVerification?.isVerifiedSah
+    && existingVerification?.qrDataUrl
+    && !existingVerification?.outgoingId
+  );
+  const hasLockedOutgoingQr = Boolean(
+    existingVerification?.isVerifiedSah
+    && existingVerification?.outgoingId
+  );
+
+  const topHeaderHtml = showInlineToggle
+    ? `
       <label class="authorize-toggle-row">
         <input type="checkbox" id="${escPrintHtml(checkboxId)}" checked />
         <div>
@@ -101,9 +241,61 @@ export function buildSignerRoleSelectorHtml({
           <small>Barcode QR akan aktif setelah pengesahan SAH${isDelegated ? ' (Delegasi Pengesahan Kepala Sekolah ke TU Aktif)' : ''}. ${canRequestAcc && hasLockedKepsekOption ? 'Jika memilih Kepala Sekolah tanpa izin delegasi, surat otomatis masuk ke antrean ACC Kepala Sekolah.' : ''}</small>
         </div>
       </label>
+    `
+    : `
+      <div class="authorize-status-strip">
+        <div>
+          <strong>${
+            hasUnlockedCanvasQr
+              ? '✓ Barcode QR SAH Sudah Aktif di Kanvas'
+              : hasLockedOutgoingQr
+              ? '✓ Dokumen Sudah Tercatat di Surat Keluar'
+              : '🛡️ Pengesahan Digital, Barcode QR &amp; Arsip'
+          }</strong>
+          <small>${
+            hasUnlockedCanvasQr
+              ? `ID QR: ${escPrintHtml(existingVerification.verificationId || '-')} • Atur posisi di kertas bila perlu, lalu klik <b>Kunci &amp; Simpan ke Surat Keluar</b>.`
+              : hasLockedOutgoingQr
+              ? `Tercatat sebagai ${escPrintHtml(existingVerification.nomorSurat || 'Surat Keluar SAH')}. Anda tetap dapat menyimpan ulang jika dibutuhkan.`
+              : `Pilih pejabat, bentuk arsip, &amp; ukuran QR.${isDelegated ? ' (Izin Delegasi Kepsek ke TU aktif)' : ''} Bisa pilih <b>Terbitkan QR Dulu</b> atau <b>Sahkan &amp; Simpan</b> langsung.`
+          }</small>
+        </div>
+      </div>
+    `;
+
+  return `
+    <div class="authorize-box">
+      ${topHeaderHtml}
       <div class="signer-role-section">
-        <div class="signer-role-heading">Pernyataan Pengesahan Atas Nama:</div>
+        <div class="signer-role-heading">Pejabat Penandatangan / Pengesahan:</div>
         <div class="signer-role-grid">${roles}</div>
+      </div>
+      <div class="archive-format-section">
+        <div class="signer-role-heading">Bentuk Simpan di Surat Keluar:</div>
+        <div class="archive-format-grid">
+          <label class="signer-role-option" title="Langsung bekukan jadi file PDF Vektor 1:1 saat dikunci agar tata letak, tabel &amp; posisi QR tidak pernah bergeser atau rusak">
+            <input type="radio" name="${escPrintHtml(archiveRadioName)}" value="pdf" ${resolvedArchiveFmt === 'pdf' ? 'checked' : ''} />
+            <div class="signer-role-card">
+              <div class="signer-role-title">📄 PDF Tetap 1:1 <span class="archive-format-badge">Anti-Rusak</span></div>
+              <div class="signer-role-name">Bekukan permanen persis layar di semua perangkat.</div>
+            </div>
+          </label>
+          <label class="signer-role-option" title="Simpan sebagai dokumen Word (.docx) &amp; snapshot standar yang tetap bisa diunduh dalam .docx atau PDF">
+            <input type="radio" name="${escPrintHtml(archiveRadioName)}" value="docx" ${resolvedArchiveFmt === 'docx' ? 'checked' : ''} />
+            <div class="signer-role-card">
+              <div class="signer-role-title">📝 Dokumen Biasa (.docx)</div>
+              <div class="signer-role-name">Simpan arsip Word standar (.docx &amp; PDF tersedia).</div>
+            </div>
+          </label>
+        </div>
+        <label class="archive-format-dl-row" data-archive-dl-for="${escPrintHtml(archiveRadioName)}" style="display:${resolvedArchiveFmt === 'pdf' ? 'flex' : 'none'};">
+          <input type="checkbox" id="${escPrintHtml(downloadPdfCheckboxId)}" />
+          <span>⬇️ Sekaligus unduh berkas PDF setelah disimpan ke Surat Keluar</span>
+        </label>
+      </div>
+      <div class="archive-format-section">
+        <div class="signer-role-heading">Ukuran Barcode QR di Surat Keluar (Dikunci Permanen):</div>
+        <div class="qr-size-choice-grid ${hasCustomQrSize ? 'has-custom' : ''}">${qrSizeCardsHtml}</div>
       </div>
     </div>
   `;
@@ -272,21 +464,304 @@ export function createSahkanProgressController({
 }
 
 /**
- * Unified helper to declare SAH, generate Barcode QR PNG, sync to Netlify Cloud + Google Drive,
- * and record/lock the entry in Buku Surat Keluar.
+ * Memeriksa kelengkapan dokumen sebelum pengesahan SAH / pengajuan ACC (Pre-Flight Check).
+ * Mendeteksi placeholder template tertinggal (_______ / ....... / {{...}}), nomor surat kosong/'-',
+ * penandatangan kosong, dan ketidaksesuaian unit Kop (SMK vs SMP) dengan isi surat.
+ */
+export function runDocumentPreFlightCheck({
+  entryBase = null,
+  docModel = null,
+  school = null
+} = {}) {
+  const findings = [];
+  const doc = docModel || entryBase?.document || {};
+  const effectiveSchool = school || doc?.letterData?.schoolProfile || {};
+
+  const parts = [];
+  const pushTxt = (val) => {
+    const s = String(val || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (s) parts.push(s);
+  };
+
+  pushTxt(entryBase?.title);
+  pushTxt(entryBase?.perihal);
+  pushTxt(entryBase?.recipientName);
+
+  for (const b of Array.isArray(doc?.blocks) ? doc.blocks : []) {
+    if (!b || typeof b !== 'object') continue;
+    pushTxt(b.title);
+    pushTxt(b.text);
+    pushTxt(b.city);
+    pushTxt(b.date);
+    pushTxt(b.name);
+    if (Array.isArray(b.runs)) {
+      b.runs.forEach(r => pushTxt(r?.text));
+    }
+    if (Array.isArray(b.rows)) {
+      b.rows.forEach((row) => {
+        const cells = Array.isArray(row) ? row : (row?.cells || []);
+        cells.forEach((cell) => {
+          pushTxt(cell?.text);
+          if (Array.isArray(cell?.paragraphs)) {
+            cell.paragraphs.forEach(p => {
+              pushTxt(p?.text);
+              if (Array.isArray(p?.runs)) p.runs.forEach(r => pushTxt(r?.text));
+            });
+          }
+        });
+      });
+    }
+  }
+
+  if (Array.isArray(entryBase?.smartPagesSnapshot?.pages)) {
+    entryBase.smartPagesSnapshot.pages.forEach(p => pushTxt(p?.html));
+  }
+
+  const fullText = parts.join(' ').replace(/\s+/g, ' ').trim();
+  const nomorRaw = String(entryBase?.nomorSurat || doc?.letterData?.formData?.nomorSurat || '').trim();
+
+  // 1. Cek Nomor Surat masih kosong / placeholder / '-'
+  if (!nomorRaw || nomorRaw === '-' || /^0{3,}\b/.test(nomorRaw) || /_{3,}|\.{4,}|XXXX/i.test(nomorRaw)) {
+    findings.push({
+      code: 'missing_nomor',
+      severity: 'warning',
+      title: 'Nomor Surat Belum Lengkap',
+      detail: `Nomor surat saat ini tercatat "${nomorRaw || '(kosong)'}". Pastikan nomor urut surat resmi sudah terisi sebelum disahkan.`
+    });
+  }
+
+  // 2. Cek placeholder template tertinggal
+  const placeholderHits = [];
+  if (/_{3,}/.test(fullText)) placeholderHits.push('garis kosong "_______"');
+  if (/\.{4,}/.test(fullText)) placeholderHits.push('titik isian "......."');
+  const bracketMatches = fullText.match(/\[(?:isi|nama|tanggal|nomor|alamat|tempat|judul|jabatan|nip)[^\]]*\]|<\/?(?:isi|nama|tanggal|nomor)[^>]*>|\{\{[^}]+\}\}/gi);
+  if (bracketMatches?.length) {
+    placeholderHits.push(`tag isian (${bracketMatches.slice(0, 2).join(', ')})`);
+  }
+  if (placeholderHits.length > 0) {
+    findings.push({
+      code: 'template_placeholder',
+      severity: 'warning',
+      title: 'Teks Template Belum Diisi',
+      detail: `Ditemukan sisa templat di dalam dokumen: ${placeholderHits.join('; ')}.`
+    });
+  }
+
+  // 3. Cek kecocokan Kop / Unit Sekolah vs isi surat (SMK vs SMP)
+  const kopUnitRaw = String(effectiveSchool?.unitId || doc?.targetUnitId || '').toLowerCase();
+  const kopNameRaw = String(effectiveSchool?.schoolName || '').toLowerCase();
+  const isSmkKop = kopUnitRaw === 'smk' || (kopNameRaw.includes('smk') && !kopNameRaw.includes('smp'));
+  const isSmpKop = kopUnitRaw === 'smp' || (kopNameRaw.includes('smp') && !kopNameRaw.includes('smk'));
+  const hasExplicitSmpBody = /\bsmp\s+it\s+al[\s-]*hawari\b|\bsmp\s+al[\s-]*hawari\b/i.test(fullText);
+  const hasExplicitSmkBody = /\bsmk\s+it\s+al[\s-]*hawari\b|\bsmk\s+al[\s-]*hawari\b/i.test(fullText);
+
+  if (isSmkKop && hasExplicitSmpBody && !hasExplicitSmkBody) {
+    findings.push({
+      code: 'unit_kop_mismatch',
+      severity: 'warning',
+      title: 'Kop SMK Berbeda Dengan Isi Surat (SMP)',
+      detail: 'Kop/unit aktif saat ini SMK, tetapi isi surat menyebut SMP IT Al-Hawari. Pertimbangkan mengganti Kop/Unit ke SMP.'
+    });
+  } else if (isSmpKop && hasExplicitSmkBody && !hasExplicitSmpBody) {
+    findings.push({
+      code: 'unit_kop_mismatch',
+      severity: 'warning',
+      title: 'Kop SMP Berbeda Dengan Isi Surat (SMK)',
+      detail: 'Kop/unit aktif saat ini SMP, tetapi isi surat menyebut SMK IT Al-Hawari. Pertimbangkan mengganti Kop/Unit ke SMK.'
+    });
+  }
+
+  // 4. Cek penerima masih "Umum" / "-" jika bukan pengumuman
+  const recRaw = String(entryBase?.recipientName || '').trim();
+  if (recRaw && (/^-{1,}$/.test(recRaw) || /_{3,}|\.{4,}/.test(recRaw))) {
+    findings.push({
+      code: 'recipient_placeholder',
+      severity: 'warning',
+      title: 'Nama Penerima Belum Diisi',
+      detail: `Kolom penerima masih "${recRaw}".`
+    });
+  }
+
+  return {
+    ok: findings.length === 0,
+    findings
+  };
+}
+
+/**
+ * Menampilkan dialog Pre-Flight Check interaktif (non-blocking warning: bisa perbaiki atau tetap sahkan).
+ */
+export function confirmPreFlightModal({
+  findings = [],
+  actionLabel = 'Sahkan Dokumen'
+} = {}) {
+  if (!Array.isArray(findings) || findings.length === 0 || typeof document === 'undefined') {
+    return Promise.resolve(true);
+  }
+
+  document.getElementById('modal-preflight-check')?.remove();
+
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.id = 'modal-preflight-check';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10090';
+    overlay.innerHTML = `
+      <div class="modal-card" style="max-width: 520px; width: calc(100% - 24px); border-top: 4px solid #f59e0b;">
+        <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e2e8f0;padding-bottom:10px;margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:20px;">⚠️</span>
+            <div>
+              <h3 style="margin:0;font-size:15.5px;color:#0f172a;">Pemeriksaan Kelengkapan Surat (Pre-Flight Check)</h3>
+              <p style="margin:2px 0 0;font-size:11.5px;color:#64748b;">Ditemukan ${findings.length} catatan sebelum menjalankan <strong>${escPrintHtml(actionLabel)}</strong>.</p>
+            </div>
+          </div>
+          <button type="button" id="btn-preflight-close" class="btn-icon-ghost" aria-label="Tutup">✕</button>
+        </div>
+        <div style="display:grid;gap:8px;max-height:52vh;overflow-y:auto;padding-right:2px;">
+          ${findings.map(f => `
+            <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;">
+              <div style="font-size:12.5px;font-weight:700;color:#92400e;">• ${escPrintHtml(f.title)}</div>
+              <div style="font-size:12px;color:#78350f;margin-top:3px;line-height:1.45;">${escPrintHtml(f.detail)}</div>
+            </div>
+          `).join('')}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;border-top:1px solid #e2e8f0;padding-top:12px;">
+          <button type="button" id="btn-preflight-fix" class="btn btn-primary" style="font-weight:600;">✏️ Perbaiki Dulu</button>
+          <button type="button" id="btn-preflight-proceed" class="btn btn-secondary" style="border:1px solid #cbd5e1;">Lanjutkan ${escPrintHtml(actionLabel)} Tetap</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const finish = (proceed) => {
+      window.removeEventListener('keydown', onKeyDown);
+      overlay.remove();
+      resolve(Boolean(proceed));
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') finish(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    overlay.querySelector('#btn-preflight-close').onclick = () => finish(false);
+    overlay.querySelector('#btn-preflight-fix').onclick = () => finish(false);
+    overlay.querySelector('#btn-preflight-proceed').onclick = () => finish(true);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) finish(false);
+    });
+  });
+}
+
+export async function buildFrozenOutgoingVectorPdf({
+  docModel,
+  qrDataUrl = '',
+  qrPlacement = null,
+  pageSheetEls = null,
+  signerRole = 'kepala_sekolah',
+  signerName = '',
+  school = null,
+  entryBase = null,
+  letterOptions = null
+} = {}) {
+  if (!docModel || !Array.isArray(docModel.blocks) || docModel.blocks.length === 0) {
+    return null;
+  }
+  const opts = letterOptions || (typeof store?.getLetterOptions === 'function' ? store.getLetterOptions() : {}) || {};
+  const calibratedPlacement = resolveEffectiveVectorQrPlacement({
+    mode: qrDataUrl ? 'qr' : 'manual',
+    qrDataUrl,
+    qrPlacement: qrPlacement || docModel.qrPlacement || entryBase?.qrPlacement || null,
+    docModel,
+    pageSheetEls,
+    school,
+    preserveExplicitSize: true
+  });
+  const res = await renderDocModelToVectorPdf(docModel, {
+    outputType: 'blob',
+    paperSize: docModel.paperSize || docModel?.pageSetup?.paperSize || opts.paperSize || 'a4',
+    orientation: docModel.orientation || docModel?.pageSetup?.orientation || opts.orientation || 'portrait',
+    margins: docModel.customMargins || docModel?.pageSetup?.margins || opts.margins,
+    fontFamily: docModel.fontFamily || opts.fontFamily,
+    fontSize: docModel.fontSize || opts.fontSize,
+    lineHeight: docModel.lineSpacing || opts.lineSpacing || opts.lineHeight,
+    pageNumberPosition: docModel.pageNumberPosition || (opts.pageNumbering?.enabled ? (opts.pageNumbering.position || 'bottom-center') : opts.pageNumberPosition),
+    headerFooter: docModel.headerFooter || opts.headerFooter,
+    watermark: docModel.watermark || opts.watermark,
+    qrDataUrl,
+    qrPlacement: calibratedPlacement,
+    signatureMode: qrDataUrl ? 'qr' : 'manual',
+    signerRole,
+    signerName,
+    schoolProfile: school
+  });
+  const pdfBlob = res?.data;
+  if (!pdfBlob) return null;
+  const pdfBase64 = await blobToBase64(pdfBlob);
+  const fileName = buildDocumentDownloadFilename({
+    kind: 'outgoing',
+    sequenceNumber: entryBase?.sequenceNumber || 0,
+    typeCode: entryBase?.typeCode || '',
+    title: entryBase?.title || docModel?.meta?.title || 'SURAT_DINAS',
+    perihal: entryBase?.perihal || '',
+    recipientName: entryBase?.recipientName || '',
+    tanggalSurat: entryBase?.tanggalSurat || '',
+    unitId: school?.unitId,
+    schoolProfile: school
+  }).replace(/\.docx$/i, '.pdf');
+  return {
+    pdfBlob,
+    pdfBase64,
+    calibratedPlacement,
+    archivedPdfMeta: {
+      fileName,
+      pageCount: Number(res.pageCount) || 1,
+      sizeBytes: Number(res.sizeBytes || pdfBlob.size) || 0
+    }
+  };
+}
+
+/**
+ * Unified helper to declare SAH, generate Barcode QR PNG, optionally freeze 1:1 Vector PDF,
+ * sync to Netlify Cloud + Google Drive, and record/lock the entry in Buku Surat Keluar.
  */
 export async function authorizeAndRecordOutgoing({
   entryBase,
   school,
   signerRole = 'kepala_sekolah',
   authorizeSah = true,
+  archiveFormat = 'docx', // 'pdf' | 'docx'
+  downloadPdfAfterSave = false,
+  pageSheetEls = null,
+  preferredQrSizePx = null,
+  existingVerification = null,
   syncActiveDocMode = '', // 'standard' | 'smart' | ''
-  clearAfterSave = false
+  clearAfterSave = false,
+  skipPreFlightCheck = false
 } = {}) {
   const st = store.getState();
   const effectiveSchool = school || store.getEffectiveSchoolForDocument(entryBase?.document) || st.schoolProfile || {};
   const cloudUnitOverride = canSwitchUnits(st.authUser) ? (effectiveSchool?.unitId || '') : '';
   const effectiveRole = signerRole || resolveDefaultAllowedSignerRole(st.authUser, st.authPermissions);
+  const resolvedArchiveFormat = archiveFormat === 'pdf' ? 'pdf' : 'docx';
+
+  if (authorizeSah && !skipPreFlightCheck && typeof document !== 'undefined') {
+    const preFlight = runDocumentPreFlightCheck({
+      entryBase,
+      docModel: entryBase?.document || null,
+      school: effectiveSchool
+    });
+    if (!preFlight.ok) {
+      const proceed = await confirmPreFlightModal({
+        findings: preFlight.findings,
+        actionLabel: 'Sahkan Surat'
+      });
+      if (!proceed) {
+        const cancelErr = new Error('Pengesahan ditunda agar Anda dapat melengkapi dokumen terlebih dahulu.');
+        cancelErr.isPreFlightCancelled = true;
+        throw cancelErr;
+      }
+    }
+  }
 
   const progress = (authorizeSah && typeof document !== 'undefined')
     ? createSahkanProgressController({
@@ -295,7 +770,7 @@ export async function authorizeAndRecordOutgoing({
         steps: [
           'Validasi otorisasi & nomor urut',
           'Membuat Barcode QR pengesahan',
-          'Menyiapkan berkas & arsip Word (.docx)',
+          resolvedArchiveFormat === 'pdf' ? 'Membekukan surat menjadi PDF 1:1 Anti-Rusak' : 'Menyiapkan berkas & arsip Word (.docx)',
           'Mendaftarkan pengesahan SAH ke server cloud'
         ]
       })
@@ -315,48 +790,77 @@ export async function authorizeAndRecordOutgoing({
   const authToken = getStoredAuthToken();
 
   let docxBase64 = '';
-  if (authToken && entryBase?.document && typeof window !== 'undefined') {
+  let pdfBundle = null;
+  const workingEntryBase = { ...entryBase };
+
+  if (!authorizeSah && resolvedArchiveFormat === 'pdf' && workingEntryBase?.document && typeof window !== 'undefined') {
     try {
-      const previewDocForDrive = authorizeSah
-        ? entryBase.document
-        : applySignatureModeToDocModel(entryBase.document, { mode: 'manual' });
-      const blob = await renderDocx(previewDocForDrive, 'blob');
+      pdfBundle = await buildFrozenOutgoingVectorPdf({
+        docModel: workingEntryBase.document,
+        qrDataUrl: '',
+        pageSheetEls,
+        signerRole: effectiveRole,
+        signerName: workingEntryBase.signerName || signerInfo.signerName,
+        school: effectiveSchool,
+        entryBase: workingEntryBase
+      });
+    } catch {}
+  } else if (authToken && !authorizeSah && workingEntryBase?.document && typeof window !== 'undefined') {
+    try {
+      const manualDoc = applySignatureModeToDocModel(workingEntryBase.document, { mode: 'manual' });
+      const blob = await renderDocx(manualDoc, 'blob');
       docxBase64 = await blobToBase64(blob);
     } catch {}
   }
 
   if (!authorizeSah) {
     const draftEntry = {
-      ...entryBase,
+      ...workingEntryBase,
       signerRole: signerInfo.signerRole,
       signerTitle: signerInfo.signerTitle,
-      signerName: entryBase.signerName || signerInfo.signerName,
+      signerName: workingEntryBase.signerName || signerInfo.signerName,
       signerNip: signerInfo.signerNip,
       signerRank: signerInfo.signerRank,
       isVerifiedSah: false,
-      verificationStatus: 'unverified'
+      verificationStatus: 'unverified',
+      archiveFormat: resolvedArchiveFormat,
+      hasArchivedPdf: Boolean(pdfBundle?.pdfBase64),
+      ...(pdfBundle?.archivedPdfMeta ? {
+        archivedPdfFileName: pdfBundle.archivedPdfMeta.fileName,
+        archivedPdfPageCount: pdfBundle.archivedPdfMeta.pageCount,
+        archivedPdfSizeBytes: pdfBundle.archivedPdfMeta.sizeBytes
+      } : {})
     };
 
     if (authToken) {
       const cloudSave = await recordOutgoingCloud({
         authorizeSah: false,
         signerRole: effectiveRole,
+        archiveFormat: resolvedArchiveFormat,
         docxBase64,
+        ...(pdfBundle?.pdfBase64 ? {
+          pdfBase64: pdfBundle.pdfBase64,
+          archivedPdfMeta: pdfBundle.archivedPdfMeta
+        } : {}),
         entry: {
           ...draftEntry,
-          documentSnapshot: entryBase.document || null
+          documentSnapshot: workingEntryBase.document || null
         }
       }, cloudUnitOverride);
       if (cloudSave.ok && cloudSave.item) {
-        const recorded = (!cloudUnitOverride || cloudUnitOverride === store.getActiveUnitId())
-          ? store.upsertOutgoingLetterFromCloud(cloudSave.item)
-          : cloudSave.item;
+        const recorded = store.upsertOutgoingLetterFromCloud(cloudSave.item);
+        if (pdfBundle?.pdfBase64 && recorded?.id) {
+          store.saveOutgoingPdfCache(recorded.id, { pdfBase64: pdfBundle.pdfBase64, ...pdfBundle.archivedPdfMeta });
+        }
+        if (downloadPdfAfterSave && pdfBundle?.pdfBlob) {
+          downloadFile(pdfBundle.pdfBlob, pdfBundle.archivedPdfMeta.fileName, 'application/pdf');
+        }
         if (!clearAfterSave && syncActiveDocMode) {
           store.setActiveDocumentVerification(null, syncActiveDocMode);
         } else if (clearAfterSave) {
           store.syncActiveDocumentNumberToNextOutgoing(true);
         }
-        return { recorded, qrDataUrl: '', payload: null, cloudResult: cloudSave };
+        return { recorded, qrDataUrl: '', payload: null, pdfBlob: pdfBundle?.pdfBlob || null, cloudResult: cloudSave };
       }
     }
 
@@ -365,35 +869,115 @@ export async function authorizeAndRecordOutgoing({
       cloudSynced: false,
       skipAutoAdvanceNumber: !clearAfterSave
     });
+    if (pdfBundle?.pdfBase64 && recorded?.id) {
+      store.saveOutgoingPdfCache(recorded.id, { pdfBase64: pdfBundle.pdfBase64, ...pdfBundle.archivedPdfMeta });
+    }
+    if (downloadPdfAfterSave && pdfBundle?.pdfBlob) {
+      downloadFile(pdfBundle.pdfBlob, pdfBundle.archivedPdfMeta.fileName, 'application/pdf');
+    }
     if (!clearAfterSave && syncActiveDocMode) {
       store.setActiveDocumentVerification(null, syncActiveDocMode);
     }
-    return { recorded, qrDataUrl: '', payload: null, cloudResult: { ok: false, skipped: true } };
+    return { recorded, qrDataUrl: '', payload: null, pdfBlob: pdfBundle?.pdfBlob || null, cloudResult: { ok: false, skipped: true } };
   }
 
-  progress?.update(35, 'Menerbitkan Barcode QR verifikasi surat...', 1);
+  const activeExistingVer = existingVerification
+    || (entryBase?.document?.verification?.isVerifiedSah ? entryBase.document.verification : null);
+  const canReuseCanvasQr = Boolean(
+    activeExistingVer?.isVerifiedSah
+    && activeExistingVer?.verificationId
+    && activeExistingVer?.qrDataUrl
+    && !activeExistingVer?.outgoingId
+    && (!activeExistingVer?.signerRole || activeExistingVer.signerRole === effectiveRole)
+  );
+
+  progress?.update(
+    35,
+    canReuseCanvasQr ? 'Mengunci Barcode QR aktif dari kanvas...' : 'Menerbitkan Barcode QR verifikasi surat...',
+    1
+  );
   const payload = buildVerificationPayload({
-    entry: entryBase,
+    entry: workingEntryBase,
     school: effectiveSchool,
     signerRole: effectiveRole
   });
-  const qrDataUrl = generateQrPngDataUrl(payload.verificationUrl);
+  if (canReuseCanvasQr) {
+    payload.verificationId = activeExistingVer.verificationId;
+    payload.verificationUrl = activeExistingVer.verificationUrl || payload.verificationUrl;
+    payload.manageToken = activeExistingVer.manageToken || payload.manageToken;
+  }
+  const qrDataUrl = canReuseCanvasQr && activeExistingVer.qrDataUrl
+    ? activeExistingVer.qrDataUrl
+    : generateQrPngDataUrl(payload.verificationUrl);
 
-  progress?.update(60, 'Menyusun paket dokumen Word & barcode...', 2);
-  if (authToken && entryBase?.document && typeof window !== 'undefined') {
-    try {
-      const qrDocForDrive = applySignatureModeToDocModel(entryBase.document, {
-        mode: 'qr',
-        qrDataUrl,
-        verificationUrl: payload.verificationUrl,
-        signerRole: effectiveRole,
-        signerInfo,
-        school: effectiveSchool,
-        syncSignerFields: false
-      });
-      const qrBlob = await renderDocx(qrDocForDrive, 'blob');
-      docxBase64 = await blobToBase64(qrBlob);
-    } catch {}
+  progress?.update(
+    60,
+    resolvedArchiveFormat === 'pdf'
+      ? 'Membekukan tata letak & Barcode QR menjadi file PDF 1:1...'
+      : 'Menyusun paket dokumen Word & barcode...',
+    2
+  );
+  if (workingEntryBase?.document && typeof window !== 'undefined') {
+    const desiredQrSizePx = Number.isFinite(Number(preferredQrSizePx)) && Number(preferredQrSizePx) > 0
+      ? clampOutgoingQrSizePx(preferredQrSizePx, 94)
+      : clampOutgoingQrSizePx(workingEntryBase.qrPlacement?.sizePx || getSavedOutgoingQrSizePx(94), 94);
+    const pageCountHint = Math.max(1, Array.isArray(pageSheetEls) ? pageSheetEls.filter(Boolean).length : 1);
+    const rawQrSeed = workingEntryBase.qrPlacement || workingEntryBase.document?.qrPlacement || null;
+    const seededPlacement = rawQrSeed
+      ? normalizeQrPlacement({ ...rawQrSeed, sizePx: desiredQrSizePx }, pageCountHint)
+      : normalizeQrPlacement({
+          ...findPreferredSignatureQrPlacement(workingEntryBase.document, pageCountHint, effectiveSchool),
+          sizePx: desiredQrSizePx
+        }, pageCountHint);
+    const lockedPlacement = resolveEffectiveVectorQrPlacement({
+      mode: 'qr',
+      qrDataUrl,
+      qrPlacement: seededPlacement,
+      docModel: workingEntryBase.document,
+      pageSheetEls,
+      school: effectiveSchool,
+      preserveExplicitSize: true
+    });
+    if (lockedPlacement) {
+      workingEntryBase.qrPlacement = lockedPlacement;
+      workingEntryBase.document = { ...workingEntryBase.document, qrPlacement: lockedPlacement };
+    }
+
+    if (resolvedArchiveFormat === 'pdf') {
+      try {
+        pdfBundle = await buildFrozenOutgoingVectorPdf({
+          docModel: workingEntryBase.document,
+          qrDataUrl,
+          qrPlacement: workingEntryBase.qrPlacement || null,
+          pageSheetEls,
+          signerRole: effectiveRole,
+          signerName: payload.signerName,
+          school: effectiveSchool,
+          entryBase: workingEntryBase
+        });
+        if (pdfBundle?.calibratedPlacement) {
+          workingEntryBase.qrPlacement = pdfBundle.calibratedPlacement;
+          workingEntryBase.document = { ...workingEntryBase.document, qrPlacement: pdfBundle.calibratedPlacement };
+        }
+      } catch (pdfErr) {
+        console.warn('[PDF Archive] Gagal membekukan PDF saat pengesahan:', pdfErr);
+      }
+    }
+    if (authToken && (!pdfBundle || resolvedArchiveFormat !== 'pdf')) {
+      try {
+        const qrDocForDrive = applySignatureModeToDocModel(workingEntryBase.document, {
+          mode: 'qr',
+          qrDataUrl,
+          verificationUrl: payload.verificationUrl,
+          signerRole: effectiveRole,
+          signerInfo,
+          school: effectiveSchool,
+          syncSignerFields: false
+        });
+        const qrBlob = await renderDocx(qrDocForDrive, 'blob');
+        docxBase64 = await blobToBase64(qrBlob);
+      } catch {}
+    }
   }
 
   progress?.update(82, 'Mendaftarkan pengesahan SAH ke server cloud...', 3);
@@ -401,9 +985,21 @@ export async function authorizeAndRecordOutgoing({
     const cloudSave = await recordOutgoingCloud({
       authorizeSah: true,
       signerRole: effectiveRole,
+      archiveFormat: resolvedArchiveFormat,
       docxBase64,
+      ...(pdfBundle?.pdfBase64 ? {
+        pdfBase64: pdfBundle.pdfBase64,
+        archivedPdfMeta: pdfBundle.archivedPdfMeta
+      } : {}),
       entry: {
-        ...entryBase,
+        ...workingEntryBase,
+        archiveFormat: resolvedArchiveFormat,
+        hasArchivedPdf: Boolean(pdfBundle?.pdfBase64),
+        ...(pdfBundle?.archivedPdfMeta ? {
+          archivedPdfFileName: pdfBundle.archivedPdfMeta.fileName,
+          archivedPdfPageCount: pdfBundle.archivedPdfMeta.pageCount,
+          archivedPdfSizeBytes: pdfBundle.archivedPdfMeta.sizeBytes
+        } : {}),
         signerRole: payload.signerRole,
         signerTitle: payload.signerTitle,
         signerName: payload.signerName,
@@ -417,7 +1013,7 @@ export async function authorizeAndRecordOutgoing({
         verificationDetails: payload.details,
         isVerifiedSah: true,
         verificationStatus: 'sah',
-        documentSnapshot: entryBase.document || null
+        documentSnapshot: workingEntryBase.document || null
       },
       verificationPayload: payload
     }, cloudUnitOverride);
@@ -429,13 +1025,20 @@ export async function authorizeAndRecordOutgoing({
     }
 
     if (cloudSave.ok && cloudSave.item) {
-      const recorded = (!cloudUnitOverride || cloudUnitOverride === store.getActiveUnitId())
-        ? store.upsertOutgoingLetterFromCloud(cloudSave.item)
-        : cloudSave.item;
-      if (cloudSave.syncRev) setLastKnownSyncRev(cloudSave.syncRev);
+      const recorded = store.upsertOutgoingLetterFromCloud(cloudSave.item);
+      if (pdfBundle?.pdfBase64 && recorded?.id) {
+        store.saveOutgoingPdfCache(recorded.id, { pdfBase64: pdfBundle.pdfBase64, ...pdfBundle.archivedPdfMeta });
+      }
+      if (cloudSave.syncRev && (!cloudUnitOverride || cloudUnitOverride === store.getActiveUnitId())) {
+        setLastKnownSyncRev(cloudSave.syncRev);
+      }
       if (clearAfterSave) {
         store.syncActiveDocumentNumberToNextOutgoing(true);
       } else if (syncActiveDocMode) {
+        const finalPlacement = pdfBundle?.calibratedPlacement || workingEntryBase.qrPlacement || null;
+        if (finalPlacement) {
+          store.setActiveQrPlacement(finalPlacement, syncActiveDocMode);
+        }
         store.setActiveDocumentVerification({
           outgoingId: recorded.id,
           isVerifiedSah: true,
@@ -456,11 +1059,19 @@ export async function authorizeAndRecordOutgoing({
         }, syncActiveDocMode);
       }
 
-      await progress?.complete(`Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan Barcode QR!`);
+      if (downloadPdfAfterSave && pdfBundle?.pdfBlob) {
+        downloadFile(pdfBundle.pdfBlob, pdfBundle.archivedPdfMeta.fileName, 'application/pdf');
+      }
+
+      await progress?.complete(
+        pdfBundle?.pdfBase64
+          ? `Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & tersimpan sebagai PDF Tetap 1:1!`
+          : `Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan Barcode QR!`
+      );
       if (cloudSave.driveSync && !cloudSave.driveSync.ok && cloudSave.driveSync.error) {
         showToast(`Surat #${String(recorded.sequenceNumber).padStart(3, '0')} tersimpan di Server Cloud (Drive menyusul: ${cloudSave.driveSync.error}).`, 'info');
       }
-      return { recorded, payload, qrDataUrl, cloudResult: cloudSave };
+      return { recorded, payload, qrDataUrl, pdfBlob: pdfBundle?.pdfBlob || null, cloudResult: cloudSave };
     }
   }
 
@@ -468,7 +1079,14 @@ export async function authorizeAndRecordOutgoing({
   const cloudResult = await registerVerificationInCloud(payload);
 
   const recorded = store.addOutgoingLetter({
-    ...entryBase,
+    ...workingEntryBase,
+    archiveFormat: resolvedArchiveFormat,
+    hasArchivedPdf: Boolean(pdfBundle?.pdfBase64),
+    ...(pdfBundle?.archivedPdfMeta ? {
+      archivedPdfFileName: pdfBundle.archivedPdfMeta.fileName,
+      archivedPdfPageCount: pdfBundle.archivedPdfMeta.pageCount,
+      archivedPdfSizeBytes: pdfBundle.archivedPdfMeta.sizeBytes
+    } : {}),
     signerRole: payload.signerRole,
     signerTitle: payload.signerTitle,
     signerName: payload.signerName,
@@ -486,7 +1104,18 @@ export async function authorizeAndRecordOutgoing({
     skipAutoAdvanceNumber: !clearAfterSave
   });
 
+  if (pdfBundle?.pdfBase64 && recorded?.id) {
+    store.saveOutgoingPdfCache(recorded.id, { pdfBase64: pdfBundle.pdfBase64, ...pdfBundle.archivedPdfMeta });
+  }
+  if (downloadPdfAfterSave && pdfBundle?.pdfBlob) {
+    downloadFile(pdfBundle.pdfBlob, pdfBundle.archivedPdfMeta.fileName, 'application/pdf');
+  }
+
   if (!clearAfterSave && syncActiveDocMode) {
+    const finalPlacement = pdfBundle?.calibratedPlacement || workingEntryBase.qrPlacement || null;
+    if (finalPlacement) {
+      store.setActiveQrPlacement(finalPlacement, syncActiveDocMode);
+    }
     store.setActiveDocumentVerification({
       outgoingId: recorded.id,
       isVerifiedSah: true,
@@ -514,10 +1143,156 @@ export async function authorizeAndRecordOutgoing({
       'warning'
     );
   } else {
-    await progress?.complete(`Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan Barcode QR!`);
+    await progress?.complete(
+      pdfBundle?.pdfBase64
+        ? `Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & dibekukan sebagai PDF 1:1!`
+        : `Surat #${String(recorded.sequenceNumber).padStart(3, '0')} resmi SAH & siap dicetak dengan Barcode QR!`
+    );
   }
 
-  return { recorded, payload, qrDataUrl, cloudResult };
+  return { recorded, payload, qrDataUrl, pdfBlob: pdfBundle?.pdfBlob || null, cloudResult };
+}
+
+/**
+ * Tahap Terpisah 1: Menerbitkan Barcode QR SAH ke kanvas aktif & portal verifikasi
+ * TANPA mengunci/menyimpan ke Buku Surat Keluar terlebih dahulu, sehingga pengguna dapat
+ * mengecek tata letak, mengedit teks, atau menggeser/mengubah ukuran QR sebelum mengunci.
+ */
+export async function issueCanvasQrOnly({
+  entryBase,
+  school,
+  signerRole = 'kepala_sekolah',
+  pageSheetEls = null,
+  preferredQrSizePx = null,
+  existingVerification = null,
+  syncActiveDocMode = 'smart',
+  skipPreFlightCheck = false
+} = {}) {
+  const st = store.getState();
+  const effectiveSchool = school || store.getEffectiveSchoolForDocument(entryBase?.document) || st.schoolProfile || {};
+  const effectiveRole = signerRole || resolveDefaultAllowedSignerRole(st.authUser, st.authPermissions);
+  const signerInfo = buildSignerSelectionInfo(effectiveSchool, effectiveRole);
+
+  if (!skipPreFlightCheck && typeof document !== 'undefined') {
+    const preFlight = runDocumentPreFlightCheck({
+      entryBase,
+      docModel: entryBase?.document || null,
+      school: effectiveSchool
+    });
+    if (!preFlight.ok) {
+      const proceed = await confirmPreFlightModal({
+        findings: preFlight.findings,
+        actionLabel: 'Terbitkan Barcode QR di Kanvas'
+      });
+      if (!proceed) {
+        const cancelErr = new Error('Penerbitan QR ditunda agar Anda dapat melengkapi dokumen terlebih dahulu.');
+        cancelErr.isPreFlightCancelled = true;
+        throw cancelErr;
+      }
+    }
+  }
+
+  const roleCheck = canSignWithRole(st.authUser, st.authPermissions, effectiveRole);
+  if (!roleCheck.allowed) {
+    showToast(roleCheck.reason || 'Anda tidak memiliki izin langsung untuk menerbitkan QR pejabat ini.', 'error');
+    throw new Error(roleCheck.reason || 'Akses pengesahan ditolak.');
+  }
+
+  const progress = (typeof document !== 'undefined')
+    ? createSahkanProgressController({
+        title: 'Menerbitkan Barcode QR ke Kanvas',
+        subtitle: `${entryBase?.title || 'Surat Dinas'} • Pejabat: ${effectiveRole === 'tata_usaha' ? 'Tata Usaha' : 'Kepala Sekolah'}`,
+        steps: [
+          'Validasi otorisasi & persiapan dokumen',
+          'Membuat & mengalibrasi Barcode QR SAH',
+          'Mendaftarkan verifikasi publik & pasang di kanvas'
+        ]
+      })
+    : null;
+
+  try {
+    progress?.update(25, 'Menyiapkan data verifikasi QR...', 0);
+    const workingEntryBase = { ...entryBase };
+    const authToken = getStoredAuthToken();
+
+    if (authToken && existingVerification?.verificationId && !existingVerification?.outgoingId) {
+      try {
+        await deleteOutgoingCloud('', {
+          unitId: canSwitchUnits(st.authUser) ? (effectiveSchool?.unitId || '') : '',
+          verificationId: existingVerification.verificationId,
+          fromQrDelete: true
+        });
+      } catch {}
+    }
+
+    progress?.update(58, 'Membuat Barcode QR & menyesuaikan ukuran jelas di kertas...', 1);
+    const payload = buildVerificationPayload({
+      entry: workingEntryBase,
+      school: effectiveSchool,
+      signerRole: effectiveRole
+    });
+    const qrDataUrl = generateQrPngDataUrl(payload.verificationUrl);
+
+    let lockedPlacement = null;
+    if (workingEntryBase?.document) {
+      const desiredQrSizePx = Number.isFinite(Number(preferredQrSizePx)) && Number(preferredQrSizePx) > 0
+        ? clampOutgoingQrSizePx(preferredQrSizePx, 94)
+        : clampOutgoingQrSizePx(workingEntryBase.qrPlacement?.sizePx || getSavedOutgoingQrSizePx(94), 94);
+      const pageCountHint = Math.max(1, Array.isArray(pageSheetEls) ? pageSheetEls.filter(Boolean).length : 1);
+      const rawQrSeed = workingEntryBase.qrPlacement || workingEntryBase.document?.qrPlacement || null;
+      const seededPlacement = rawQrSeed
+        ? normalizeQrPlacement({ ...rawQrSeed, sizePx: desiredQrSizePx }, pageCountHint)
+        : normalizeQrPlacement({
+            ...findPreferredSignatureQrPlacement(workingEntryBase.document, pageCountHint, effectiveSchool),
+            sizePx: desiredQrSizePx
+          }, pageCountHint);
+      lockedPlacement = typeof window !== 'undefined'
+        ? resolveEffectiveVectorQrPlacement({
+            mode: 'qr',
+            qrDataUrl,
+            qrPlacement: seededPlacement,
+            docModel: workingEntryBase.document,
+            pageSheetEls,
+            school: effectiveSchool,
+            preserveExplicitSize: true
+          })
+        : seededPlacement;
+    }
+
+    progress?.update(85, 'Mendaftarkan keaslian QR ke portal verifikasi...', 2);
+    const cloudResult = await registerVerificationInCloud(payload);
+
+    if (lockedPlacement && syncActiveDocMode) {
+      store.setActiveQrPlacement(lockedPlacement, syncActiveDocMode);
+    }
+    const nextVerif = {
+      outgoingId: '',
+      isVerifiedSah: true,
+      verificationStatus: 'sah',
+      verificationId: payload.verificationId,
+      verificationUrl: payload.verificationUrl,
+      qrDataUrl,
+      manageToken: payload.manageToken,
+      signerRole: payload.signerRole,
+      roleLabel: signerInfo.roleLabel,
+      signerTitle: payload.signerTitle,
+      signerName: payload.signerName,
+      signerNip: payload.signerNip,
+      signerRank: payload.signerRank,
+      verificationStatement: payload.verificationStatement,
+      nomorSurat: workingEntryBase.nomorSurat,
+      cloudSynced: Boolean(cloudResult?.ok)
+    };
+    if (syncActiveDocMode) {
+      store.setActiveDocumentVerification(nextVerif, syncActiveDocMode);
+    }
+
+    await progress?.complete('Barcode QR SAH aktif di kanvas! Silakan rapikan posisi lalu klik "Simpan ke Surat Keluar" saat sudah pas.');
+    return { verification: nextVerif, payload, qrDataUrl, placement: lockedPlacement, cloudResult };
+  } catch (err) {
+    await progress?.fail(err?.message || 'Gagal menerbitkan Barcode QR.', 1);
+    throw err;
+  }
 }
 
 const PAPER_MM_DIMENSIONS = {
@@ -764,12 +1539,15 @@ export async function printDocModelAsVectorPdf({
   fontSize,
   lineHeight,
   pageNumberPosition,
+  headerFooter = null,
+  watermark = null,
   onAfterPrint = null
 } = {}) {
   if (!docModel || !Array.isArray(docModel.blocks) || docModel.blocks.length === 0) {
     return false;
   }
   try {
+    const opts = typeof store?.getLetterOptions === 'function' ? store.getLetterOptions() : {};
     const res = await renderDocModelToVectorPdf(docModel, {
       outputType: 'blob',
       paperSize,
@@ -779,6 +1557,8 @@ export async function printDocModelAsVectorPdf({
       fontSize,
       lineHeight,
       pageNumberPosition,
+      headerFooter: headerFooter || opts?.headerFooter,
+      watermark: watermark || opts?.watermark,
       qrDataUrl: mode === 'qr' ? qrDataUrl : '',
       qrPlacement: mode === 'qr' ? qrPlacement : null,
       signatureMode: mode,
@@ -790,6 +1570,319 @@ export async function printDocModelAsVectorPdf({
   } catch (err) {
     console.warn('[VectorPDF Print] Gagal merender PDF vektor, beralih ke cetak browser:', err);
     return false;
+  }
+}
+
+let previewPdfJsPromise = null;
+async function getPreviewPdfJsLib() {
+  if (!previewPdfJsPromise) {
+    previewPdfJsPromise = (async () => {
+      const pdfUrl = new URL('../../vendor/pdf.min.mjs', import.meta.url).href;
+      const workerUrl = new URL('../../vendor/pdf.worker.min.mjs', import.meta.url).href;
+      const mod = await import(/* @vite-ignore */ pdfUrl);
+      const pdfjs = mod?.default || mod;
+      if (pdfjs?.GlobalWorkerOptions) {
+        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+      }
+      return pdfjs;
+    })();
+  }
+  return previewPdfJsPromise;
+}
+
+/**
+ * Resolves exact effective QR placement & DOM anchor from live canvas sheets so Vector PDF
+ * matches screen 1:1.
+ */
+export function resolveEffectiveVectorQrPlacement({
+  mode = 'manual',
+  qrDataUrl = '',
+  qrPlacement = null,
+  docModel = null,
+  pageSheetEls = null,
+  school = null,
+  preserveExplicitSize = false
+} = {}) {
+  const liveSheets = Array.isArray(pageSheetEls) ? pageSheetEls.filter(Boolean) : [];
+  const pageCountHint = liveSheets.length > 0 ? liveSheets.length : 1;
+  if (mode !== 'qr' || !qrDataUrl || !docModel) return null;
+  let effectivePlacement = qrPlacement
+    ? normalizeQrPlacement(qrPlacement, pageCountHint)
+    : findPreferredSignatureQrPlacement(docModel, pageCountHint, school || {});
+  if (liveSheets.length > 0) {
+    if (!qrPlacement?.customPositioned) {
+      const liveStages = liveSheets
+        .map(s => s.querySelector(':scope > .floating-qr-stage') || s.querySelector('.floating-qr-stage'))
+        .filter(Boolean);
+      if (liveStages.length > 0) {
+        effectivePlacement = calibratePlacementFromDom(liveStages, effectivePlacement, effectivePlacement.sizePx, {
+          docModel,
+          school: school || {},
+          preserveExplicitSize
+        });
+      }
+    }
+    const liveAnchor = measureQrDomAnchor(liveSheets, effectivePlacement);
+    if (liveAnchor) {
+      effectivePlacement = normalizeQrPlacement({ ...effectivePlacement, domAnchor: liveAnchor }, pageCountHint);
+    }
+  }
+  return effectivePlacement;
+}
+
+/**
+ * Modal Pratinjau Cetak PDF Vektor 1:1 langsung di layar (dengan navigasi 1..N, zoom, Unduh PDF & Cetak).
+ */
+export async function openVectorPdfPrintPreviewModal({
+  docModel,
+  mode = 'manual',
+  qrDataUrl = '',
+  qrPlacement = null,
+  pageSheetEls = null,
+  signerRole = 'kepala_sekolah',
+  signerName = '',
+  school = null,
+  paperSize,
+  orientation,
+  margins,
+  fontFamily,
+  fontSize,
+  lineHeight,
+  pageNumberPosition,
+  headerFooter = null,
+  watermark = null,
+  filename = 'dokumen-pratinjau.pdf',
+  onAfterPrint = null
+} = {}) {
+  if (!docModel || !Array.isArray(docModel.blocks) || docModel.blocks.length === 0) {
+    showToast('Dokumen masih kosong untuk dipratinjau.', 'info');
+    return;
+  }
+
+  document.getElementById('vector-pdf-preview-modal')?.remove();
+
+  const opts = typeof store?.getLetterOptions === 'function' ? store.getLetterOptions() : {};
+  const effectivePlacement = resolveEffectiveVectorQrPlacement({
+    mode,
+    qrDataUrl,
+    qrPlacement,
+    docModel,
+    pageSheetEls,
+    school
+  });
+
+  const modal = document.createElement('div');
+  modal.id = 'vector-pdf-preview-modal';
+  modal.className = 'modal-overlay vpdf-preview-overlay';
+  modal.innerHTML = `
+    <div class="vpdf-preview-dialog" role="dialog" aria-modal="true" aria-label="Pratinjau Cetak PDF Vektor 1:1">
+      <div class="vpdf-preview-header">
+        <div class="vpdf-preview-title-wrap">
+          <span class="vpdf-preview-badge">1:1 PDF Vektor</span>
+          <div>
+            <h3>Pratinjau Cetak Persis Layar &amp; Printer</h3>
+            <p class="vpdf-preview-subtitle">Cek posisi Barcode QR, Kop, Header/Footer, Watermark &amp; Nomor Halaman sebelum mencetak.</p>
+          </div>
+        </div>
+        <div class="vpdf-preview-controls">
+          <div class="vpdf-nav-group">
+            <button type="button" id="vpdf-prev-page" class="btn btn-secondary btn-sm" title="Halaman Sebelumnya" disabled>◀</button>
+            <span id="vpdf-page-indicator" class="vpdf-page-indicator">Hal - / -</span>
+            <button type="button" id="vpdf-next-page" class="btn btn-secondary btn-sm" title="Halaman Berikutnya" disabled>▶</button>
+          </div>
+          <select id="vpdf-zoom-select" class="form-control vpdf-zoom-select" title="Perbesaran Pratinjau">
+            <option value="fit">Pas Lebar</option>
+            <option value="0.75">75%</option>
+            <option value="1" selected>100% (Asli)</option>
+            <option value="1.25">125%</option>
+            <option value="1.5">150%</option>
+          </select>
+          <button type="button" id="vpdf-toggle-all" class="btn btn-secondary btn-sm" title="Tampilkan semua halaman sekaligus">Semua Hal</button>
+          <button type="button" id="vpdf-download-btn" class="btn btn-secondary btn-sm" disabled>⬇ Unduh PDF</button>
+          <button type="button" id="vpdf-print-btn" class="btn btn-primary btn-sm" disabled>🖨️ Cetak Sekarang</button>
+          <button type="button" id="vpdf-close-btn" class="modal-close" title="Tutup Pratinjau">&times;</button>
+        </div>
+      </div>
+      <div id="vpdf-preview-body" class="vpdf-preview-body">
+        <div class="vpdf-loading-state">Memproses PDF Vektor 1:1...</div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  const bodyEl = modal.querySelector('#vpdf-preview-body');
+  const prevBtn = modal.querySelector('#vpdf-prev-page');
+  const nextBtn = modal.querySelector('#vpdf-next-page');
+  const pageIndicatorEl = modal.querySelector('#vpdf-page-indicator');
+  const zoomSelectEl = modal.querySelector('#vpdf-zoom-select');
+  const toggleAllBtn = modal.querySelector('#vpdf-toggle-all');
+  const downloadBtn = modal.querySelector('#vpdf-download-btn');
+  const printBtn = modal.querySelector('#vpdf-print-btn');
+  const closeBtn = modal.querySelector('#vpdf-close-btn');
+
+  let pdfBlob = null;
+  let pdfDoc = null;
+  let currentPage = 1;
+  let totalPages = 1;
+  let showAllPages = false;
+  let closed = false;
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('keydown', onKeyDown);
+    if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+      pdfDoc.destroy().catch(() => {});
+    }
+    modal.remove();
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      cleanup();
+    } else if (!showAllPages && e.key === 'ArrowLeft' && currentPage > 1) {
+      currentPage -= 1;
+      void renderPreviewPages();
+    } else if (!showAllPages && e.key === 'ArrowRight' && currentPage < totalPages) {
+      currentPage += 1;
+      void renderPreviewPages();
+    }
+  };
+  window.addEventListener('keydown', onKeyDown);
+  closeBtn.onclick = cleanup;
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) cleanup();
+  });
+
+  const renderSinglePdfPageToCanvas = async (pageNum, scaleRatio) => {
+    const page = await pdfDoc.getPage(pageNum);
+    const baseViewport = page.getViewport({ scale: 1 });
+    let effectiveScale = scaleRatio;
+    if (zoomSelectEl.value === 'fit') {
+      const availWidth = Math.max(320, (bodyEl.clientWidth || 720) - 64);
+      effectiveScale = Math.min(1.8, Math.max(0.55, availWidth / baseViewport.width));
+    }
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const viewport = page.getViewport({ scale: effectiveScale });
+    const renderViewport = page.getViewport({ scale: effectiveScale * dpr });
+
+    const card = document.createElement('div');
+    card.className = 'vpdf-page-card';
+    const label = document.createElement('div');
+    label.className = 'vpdf-page-caption';
+    label.textContent = `Halaman ${pageNum} dari ${totalPages}`;
+    const canvas = document.createElement('canvas');
+    canvas.className = 'vpdf-page-canvas';
+    canvas.width = Math.ceil(renderViewport.width);
+    canvas.height = Math.ceil(renderViewport.height);
+    canvas.style.width = `${Math.round(viewport.width)}px`;
+    canvas.style.height = `${Math.round(viewport.height)}px`;
+
+    const ctx = canvas.getContext('2d');
+    await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+    card.appendChild(label);
+    card.appendChild(canvas);
+    return card;
+  };
+
+  const renderPreviewPages = async () => {
+    if (closed || !pdfDoc) return;
+    const rawZoom = zoomSelectEl.value === 'fit' ? 1 : Number(zoomSelectEl.value || 1);
+    pageIndicatorEl.textContent = showAllPages
+      ? `Semua (${totalPages} Hal)`
+      : `Hal ${currentPage} / ${totalPages}`;
+    prevBtn.disabled = showAllPages || currentPage <= 1;
+    nextBtn.disabled = showAllPages || currentPage >= totalPages;
+    toggleAllBtn.classList.toggle('is-active', showAllPages);
+
+    bodyEl.innerHTML = '';
+    const pagesToRender = showAllPages
+      ? Array.from({ length: totalPages }, (_, i) => i + 1)
+      : [currentPage];
+
+    for (const pNum of pagesToRender) {
+      if (closed) return;
+      const card = await renderSinglePdfPageToCanvas(pNum, rawZoom);
+      if (!closed) bodyEl.appendChild(card);
+    }
+  };
+
+  prevBtn.onclick = () => {
+    if (currentPage > 1) {
+      currentPage -= 1;
+      void renderPreviewPages();
+    }
+  };
+  nextBtn.onclick = () => {
+    if (currentPage < totalPages) {
+      currentPage += 1;
+      void renderPreviewPages();
+    }
+  };
+  zoomSelectEl.onchange = () => {
+    void renderPreviewPages();
+  };
+  toggleAllBtn.onclick = () => {
+    showAllPages = !showAllPages;
+    void renderPreviewPages();
+  };
+  downloadBtn.onclick = () => {
+    if (!pdfBlob) return;
+    downloadFile(pdfBlob, filename || 'dokumen.pdf', 'application/pdf');
+    showToast(`File PDF vektor "${filename}" diunduh.`, 'success');
+  };
+  printBtn.onclick = async () => {
+    if (!pdfBlob) return;
+    printBtn.disabled = true;
+    printBtn.textContent = 'Membuka dialog cetak...';
+    try {
+      await printVectorPdfBlob(pdfBlob, { onAfterPrint });
+    } finally {
+      if (!closed) {
+        printBtn.disabled = false;
+        printBtn.textContent = '🖨️ Cetak Sekarang';
+      }
+    }
+  };
+
+  try {
+    const res = await renderDocModelToVectorPdf(docModel, {
+      outputType: 'blob',
+      paperSize: paperSize || opts?.paperSize || 'a4',
+      orientation: orientation || opts?.orientation || 'portrait',
+      margins: margins || opts?.margins,
+      fontFamily: fontFamily || opts?.fontFamily,
+      fontSize: fontSize || opts?.fontSize,
+      lineHeight: lineHeight || opts?.lineSpacing || opts?.lineHeight,
+      pageNumberPosition: pageNumberPosition || (opts?.pageNumbering?.enabled ? (opts.pageNumbering.position || 'bottom-center') : opts?.pageNumberPosition),
+      headerFooter: headerFooter || opts?.headerFooter,
+      watermark: watermark || opts?.watermark,
+      qrDataUrl: mode === 'qr' ? qrDataUrl : '',
+      qrPlacement: mode === 'qr' ? effectivePlacement : null,
+      signatureMode: mode,
+      signerRole,
+      signerName,
+      schoolProfile: school
+    });
+    if (closed) return;
+    pdfBlob = res.data;
+    const rawBytes = new Uint8Array(await pdfBlob.arrayBuffer());
+    const pdfjs = await getPreviewPdfJsLib();
+    pdfDoc = await pdfjs.getDocument({ data: rawBytes, isEvalSupported: false }).promise;
+    if (closed) {
+      pdfDoc.destroy().catch(() => {});
+      return;
+    }
+    totalPages = Math.max(1, pdfDoc.numPages || 1);
+    currentPage = 1;
+    downloadBtn.disabled = false;
+    printBtn.disabled = false;
+    await renderPreviewPages();
+  } catch (err) {
+    if (!closed) {
+      bodyEl.innerHTML = `<div class="vpdf-loading-state is-error">Gagal memuat Pratinjau PDF Vektor: ${escPrintHtml(err?.message || String(err))}</div>`;
+    }
   }
 }
 
@@ -817,18 +1910,21 @@ export function printWithTemporaryQrOverlay({
   fontSize,
   lineHeight,
   pageNumberPosition,
+  headerFooter = null,
+  watermark = null,
   onAfterPrint = null
 } = {}) {
   const opts = typeof store?.getLetterOptions === 'function' ? store.getLetterOptions() : {};
 
   if (useVectorPdf && docModel && Array.isArray(docModel.blocks) && docModel.blocks.length > 0) {
-    const pageCountHint = Array.isArray(pageSheetEls) && pageSheetEls.length > 0 ? pageSheetEls.length : 1;
-    let effectivePlacement = null;
-    if (mode === 'qr' && qrDataUrl) {
-      effectivePlacement = qrPlacement
-        ? normalizeQrPlacement(qrPlacement, pageCountHint)
-        : findPreferredSignatureQrPlacement(docModel, pageCountHint);
-    }
+    const effectivePlacement = resolveEffectiveVectorQrPlacement({
+      mode,
+      qrDataUrl,
+      qrPlacement,
+      docModel,
+      pageSheetEls,
+      school
+    });
     printDocModelAsVectorPdf({
       docModel,
       mode,
@@ -842,8 +1938,10 @@ export function printWithTemporaryQrOverlay({
       margins: margins || opts?.margins,
       fontFamily: fontFamily || opts?.fontFamily,
       fontSize: fontSize || opts?.fontSize,
-      lineHeight: lineHeight || opts?.lineHeight,
-      pageNumberPosition: pageNumberPosition || opts?.pageNumberPosition,
+      lineHeight: lineHeight || opts?.lineSpacing || opts?.lineHeight,
+      pageNumberPosition: pageNumberPosition || (opts?.pageNumbering?.enabled ? (opts.pageNumbering.position || 'bottom-center') : opts?.pageNumberPosition),
+      headerFooter: headerFooter || opts?.headerFooter,
+      watermark: watermark || opts?.watermark,
       onAfterPrint
     }).then((ok) => {
       if (!ok) {
@@ -867,6 +1965,8 @@ export function printWithTemporaryQrOverlay({
           fontSize,
           lineHeight,
           pageNumberPosition,
+          headerFooter: headerFooter || opts?.headerFooter,
+          watermark: watermark || opts?.watermark,
           onAfterPrint
         });
       }
@@ -966,13 +2066,86 @@ export function printWithTemporaryQrOverlay({
  * Helper terpadu untuk mencatat surat keluar sebagai antrean ACC Kepala Sekolah
  * (ketika TU belum diberi izin delegasi pengesahan oleh Kepala Sekolah).
  */
+export function base64ToPdfBlob(base64 = '') {
+  const clean = String(base64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+  if (!clean) return null;
+  const binStr = atob(clean);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i += 1) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'application/pdf' });
+}
+
+export async function printPdfBase64Direct(base64 = '', { onAfterPrint = null } = {}) {
+  const blob = base64ToPdfBlob(base64);
+  if (!blob) return false;
+  return printVectorPdfBlob(blob, { onAfterPrint });
+}
+
+export async function renderPdfBase64ToCanvasGallery(pdfBase64, mountEl, { pageCountHint = 1, sizeBytes = 0 } = {}) {
+  if (!mountEl || !pdfBase64) return false;
+  const blob = base64ToPdfBlob(pdfBase64);
+  if (!blob) return false;
+  const rawBytes = new Uint8Array(await blob.arrayBuffer());
+  const pdfjs = await getPreviewPdfJsLib();
+  const pdfDoc = await pdfjs.getDocument({ data: rawBytes, isEvalSupported: false }).promise;
+  const numPages = Math.max(1, Number(pdfDoc.numPages || pageCountHint) || 1);
+  const kb = Math.max(1, Math.round((Number(sizeBytes) || rawBytes.byteLength) / 1024));
+
+  mountEl.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 14px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;margin-bottom:14px;">
+      <div style="font-size:12.5px;color:#312e81;font-weight:700;">🔒 Arsip PDF Vektor 1:1 (Terkunci Anti-Rusak) • ${numPages} Halaman (${kb} KB)</div>
+      <div style="font-size:11.5px;color:#4338ca;">Dirender langsung dari file PDF resmi — tata letak &amp; Barcode QR 100% persis hasil cetak.</div>
+    </div>
+    <div id="frozen-pdf-pages-stack" style="display:flex;flex-direction:column;align-items:center;gap:16px;"></div>
+  `;
+  const stack = mountEl.querySelector('#frozen-pdf-pages-stack');
+  const availW = Math.max(300, (mountEl.clientWidth || 720) - 48);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  try {
+    for (let p = 1; p <= numPages; p += 1) {
+      const page = await pdfDoc.getPage(p);
+      const baseVp = page.getViewport({ scale: 1 });
+      const fitScale = Math.min(1.45, Math.max(0.5, availW / Math.max(1, baseVp.width)));
+      const cssVp = page.getViewport({ scale: fitScale });
+      const renderVp = page.getViewport({ scale: fitScale * dpr });
+
+      const card = document.createElement('div');
+      card.className = 'vpdf-page-card';
+      card.style.margin = '0 auto';
+      const cap = document.createElement('div');
+      cap.className = 'vpdf-page-caption';
+      cap.textContent = `Halaman ${p} dari ${numPages} • PDF 1:1`;
+      const canvas = document.createElement('canvas');
+      canvas.className = 'vpdf-page-canvas';
+      canvas.width = Math.ceil(renderVp.width);
+      canvas.height = Math.ceil(renderVp.height);
+      canvas.style.width = `${Math.round(cssVp.width)}px`;
+      canvas.style.height = `${Math.round(cssVp.height)}px`;
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+      card.appendChild(cap);
+      card.appendChild(canvas);
+      stack.appendChild(card);
+    }
+  } finally {
+    pdfDoc.destroy().catch(() => {});
+  }
+  return true;
+}
+
 export async function requestAccForOutgoing({
   entryBase,
   school,
   requestedSignerRole = 'kepala_sekolah',
+  archiveFormat = 'pdf',
+  preferredQrSizePx = null,
   requestNote = '',
   syncActiveDocMode = 'standard',
-  clearAfterSave = false
+  clearAfterSave = false,
+  skipPreFlightCheck = false
 } = {}) {
   const stNow = store.getState();
   const effectiveSchool = school || store.getEffectiveSchoolForDocument(entryBase?.document) || stNow.schoolProfile || {};
@@ -980,17 +2153,48 @@ export async function requestAccForOutgoing({
   const signerInfo = buildSignerSelectionInfo(effectiveSchool, requestedSignerRole);
   const authToken = getStoredAuthToken();
 
+  const desiredQrSizePx = Number.isFinite(Number(preferredQrSizePx)) && Number(preferredQrSizePx) > 0
+    ? clampOutgoingQrSizePx(preferredQrSizePx, 94)
+    : clampOutgoingQrSizePx(entryBase?.qrPlacement?.sizePx || getSavedOutgoingQrSizePx(94), 94);
+  const workingEntry = { ...entryBase };
+  if (workingEntry.document) {
+    const basePlacement = workingEntry.qrPlacement || workingEntry.document.qrPlacement || findPreferredSignatureQrPlacement(workingEntry.document, 1, effectiveSchool);
+    const sizedPlacement = normalizeQrPlacement({ ...basePlacement, sizePx: desiredQrSizePx }, 1);
+    workingEntry.qrPlacement = sizedPlacement;
+    workingEntry.document = { ...workingEntry.document, qrPlacement: sizedPlacement };
+  }
+
+  if (!skipPreFlightCheck && typeof document !== 'undefined') {
+    const preFlight = runDocumentPreFlightCheck({
+      entryBase,
+      docModel: entryBase?.document || null,
+      school: effectiveSchool
+    });
+    if (!preFlight.ok) {
+      const proceed = await confirmPreFlightModal({
+        findings: preFlight.findings,
+        actionLabel: 'Ajukan ACC Kepala Sekolah'
+      });
+      if (!proceed) {
+        const cancelErr = new Error('Pengajuan ACC ditunda agar Anda dapat melengkapi dokumen terlebih dahulu.');
+        cancelErr.isPreFlightCancelled = true;
+        throw cancelErr;
+      }
+    }
+  }
+
   let docxBase64 = '';
-  if (authToken && entryBase?.document && typeof window !== 'undefined') {
+  if (authToken && workingEntry?.document && typeof window !== 'undefined') {
     try {
-      const manualDoc = applySignatureModeToDocModel(entryBase.document, { mode: 'manual' });
+      const manualDoc = applySignatureModeToDocModel(workingEntry.document, { mode: 'manual' });
       const blob = await renderDocx(manualDoc, 'blob');
       docxBase64 = await blobToBase64(blob);
     } catch {}
   }
 
   const pendingEntry = {
-    ...entryBase,
+    ...workingEntry,
+    archiveFormat: archiveFormat === 'pdf' ? 'pdf' : 'docx',
     signerRole: signerInfo.signerRole,
     signerTitle: signerInfo.signerTitle,
     signerName: signerInfo.signerName,
@@ -1005,12 +2209,13 @@ export async function requestAccForOutgoing({
     const cloudSave = await recordOutgoingCloud({
       authorizeSah: false,
       requestAcc: true,
+      archiveFormat: archiveFormat === 'pdf' ? 'pdf' : 'docx',
       signerRole: signerInfo.signerRole,
       requestNote,
       docxBase64,
       entry: {
         ...pendingEntry,
-        documentSnapshot: entryBase.document || null
+        documentSnapshot: workingEntry.document || null
       }
     }, cloudUnitOverride);
 
@@ -1018,10 +2223,10 @@ export async function requestAccForOutgoing({
       throw new Error(cloudSave.error || 'Gagal mengirim pengajuan ACC ke Kepala Sekolah.');
     }
 
-    const recorded = (!cloudUnitOverride || cloudUnitOverride === store.getActiveUnitId())
-      ? store.upsertOutgoingLetterFromCloud(cloudSave.item)
-      : cloudSave.item;
-    if (cloudSave.syncRev) setLastKnownSyncRev(cloudSave.syncRev);
+    const recorded = store.upsertOutgoingLetterFromCloud(cloudSave.item);
+    if (cloudSave.syncRev && (!cloudUnitOverride || cloudUnitOverride === store.getActiveUnitId())) {
+      setLastKnownSyncRev(cloudSave.syncRev);
+    }
 
     if (clearAfterSave) {
       store.syncActiveDocumentNumberToNextOutgoing(true);
@@ -1048,6 +2253,251 @@ export async function requestAccForOutgoing({
     skipAutoAdvanceNumber: !clearAfterSave
   });
   return { recorded, cloudResult: { ok: false, skipped: true } };
+}
+
+/**
+ * Menerbitkan Barcode QR BARU (Refresh/Ganti QR) untuk surat yang sudah muncul QR-nya di kanvas.
+ * QR lama otomatis dinonaktifkan (revoked) di server, sedangkan isi surat & nomor urut disinkronkan.
+ */
+export async function refreshActiveCanvasQr({
+  entryBase,
+  school,
+  existingVerification = null,
+  existingPlacement = null,
+  syncActiveDocMode = 'smart'
+} = {}) {
+  const st = store.getState();
+  const effectiveSchool = school || store.getEffectiveSchoolForDocument(entryBase?.document) || st.schoolProfile || {};
+  const effectiveRole = existingVerification?.signerRole
+    || resolveDefaultAllowedSignerRole(st.authUser, st.authPermissions);
+  const roleCheck = canSignWithRole(st.authUser, st.authPermissions, effectiveRole);
+  if (!roleCheck.allowed) {
+    showToast(roleCheck.reason || 'Anda tidak memiliki izin langsung untuk memperbarui QR pejabat ini (ajukan via Sahkan / Antrean ACC).', 'warning');
+    return null;
+  }
+
+  if (typeof document !== 'undefined') {
+    const preFlight = runDocumentPreFlightCheck({
+      entryBase,
+      docModel: entryBase?.document || null,
+      school: effectiveSchool
+    });
+    if (!preFlight.ok) {
+      const proceed = await confirmPreFlightModal({
+        findings: preFlight.findings,
+        actionLabel: 'Ganti Barcode QR Baru'
+      });
+      if (!proceed) return null;
+    }
+  }
+
+  const payload = buildVerificationPayload({
+    entry: {
+      ...entryBase,
+      nomorSurat: existingVerification?.nomorSurat || entryBase?.nomorSurat
+    },
+    school: effectiveSchool,
+    signerRole: effectiveRole
+  });
+  const qrDataUrl = generateQrPngDataUrl(payload.verificationUrl);
+  const signerInfo = buildSignerSelectionInfo(effectiveSchool, effectiveRole);
+  const cloudUnitOverride = canSwitchUnits(st.authUser) ? (effectiveSchool?.unitId || '') : '';
+  const authToken = getStoredAuthToken();
+  const outId = existingVerification?.outgoingId || '';
+
+  if (authToken && outId) {
+    showToast('Membuat Barcode QR baru & menonaktifkan QR lama...', 'info');
+    const res = await replaceOutgoingQrCloud({
+      outgoingId: outId,
+      signerRole: effectiveRole,
+      nomorSurat: payload.nomorSurat,
+      title: entryBase?.title,
+      perihal: entryBase?.perihal,
+      recipientName: entryBase?.recipientName,
+      tanggalSurat: entryBase?.tanggalSurat,
+      qrDataUrl,
+      qrPlacement: existingPlacement || entryBase?.qrPlacement || null,
+      documentSnapshot: entryBase?.document || null,
+      smartPagesSnapshot: entryBase?.smartPagesSnapshot || null,
+      verificationPayload: payload,
+      schoolProfile: effectiveSchool
+    }, cloudUnitOverride);
+
+    if (!res?.ok || !res.item) {
+      showToast(res?.error || 'Gagal mengganti Barcode QR baru di server.', 'error');
+      return null;
+    }
+    const recorded = store.upsertOutgoingLetterFromCloud(res.item);
+    if (res.syncRev && (!cloudUnitOverride || cloudUnitOverride === store.getActiveUnitId())) {
+      setLastKnownSyncRev(res.syncRev);
+    }
+    const nextVerif = {
+      outgoingId: recorded.id,
+      isVerifiedSah: true,
+      verificationStatus: 'sah',
+      verificationId: recorded.verificationId || payload.verificationId,
+      verificationUrl: recorded.verificationUrl || payload.verificationUrl,
+      qrDataUrl,
+      manageToken: recorded.manageToken || payload.manageToken,
+      signerRole: recorded.signerRole || effectiveRole,
+      roleLabel: signerInfo.roleLabel,
+      signerTitle: recorded.signerTitle || payload.signerTitle,
+      signerName: recorded.signerName || payload.signerName,
+      signerNip: recorded.signerNip ?? payload.signerNip,
+      signerRank: recorded.signerRank || payload.signerRank,
+      verificationStatement: recorded.verificationStatement || payload.verificationStatement,
+      nomorSurat: recorded.nomorSurat,
+      cloudSynced: true
+    };
+    store.setActiveDocumentVerification(nextVerif, syncActiveDocMode);
+    if (existingPlacement) store.setActiveQrPlacement(existingPlacement, syncActiveDocMode);
+    showToast('🔄 Barcode QR baru berhasil dibuat! QR lama sudah tidak berlaku.', 'success');
+    return nextVerif;
+  }
+
+  let cloudSynced = false;
+  if (authToken && !outId) {
+    if (existingVerification?.verificationId) {
+      try {
+        await deleteOutgoingCloud('', {
+          unitId: cloudUnitOverride,
+          verificationId: existingVerification.verificationId,
+          fromQrDelete: true
+        });
+      } catch {}
+    }
+    try {
+      const regRes = await registerVerificationInCloud(payload);
+      cloudSynced = Boolean(regRes?.ok);
+    } catch {}
+  }
+
+  const nextVerif = {
+    outgoingId: outId || '',
+    isVerifiedSah: true,
+    verificationStatus: 'sah',
+    verificationId: payload.verificationId,
+    verificationUrl: payload.verificationUrl,
+    qrDataUrl,
+    manageToken: payload.manageToken,
+    signerRole: payload.signerRole,
+    roleLabel: signerInfo.roleLabel,
+    signerTitle: payload.signerTitle,
+    signerName: payload.signerName,
+    signerNip: payload.signerNip,
+    signerRank: payload.signerRank,
+    verificationStatement: payload.verificationStatement,
+    nomorSurat: payload.nomorSurat,
+    cloudSynced
+  };
+  store.setActiveDocumentVerification(nextVerif, syncActiveDocMode);
+  if (existingPlacement) store.setActiveQrPlacement(existingPlacement, syncActiveDocMode);
+  showToast(
+    cloudSynced
+      ? '🔄 Barcode QR kanvas baru berhasil diterbitkan & terdaftar di portal verifikasi!'
+      : '🔄 Barcode QR baru dibuat (lokal).',
+    'success'
+  );
+  return nextVerif;
+}
+
+/**
+ * Menghapus Barcode QR dari kanvas aktif SECARA PENUH beserta data pengesahannya di Surat Keluar & portal verifikasi,
+ * sehingga dokumen kembali ke mode draf dan pengesahan / Barcode QR dapat dibuat kembali lagi.
+ */
+export async function removeActiveCanvasQr({
+  existingVerification = null,
+  syncActiveDocMode = 'smart'
+} = {}) {
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    const ok = window.confirm(
+      'Hapus Barcode QR beserta data pengesahannya?\n\nBarcode QR pada kanvas dan catatan pengesahan di Surat Keluar & portal verifikasi akan dihapus, dokumen kembali ke status draf, dan pengesahan / QR Code baru dapat dibuat kembali kapan saja.'
+    );
+    if (!ok) return false;
+  }
+
+  const st = store.getState();
+  const verId = existingVerification?.verificationId || '';
+  const list = st.outgoingLetters || [];
+  const matchedItem = list.find(x =>
+    (existingVerification?.outgoingId && x.id === existingVerification.outgoingId) ||
+    (verId && x.verificationId === verId)
+  ) || null;
+  const resolvedOutId = existingVerification?.outgoingId || matchedItem?.id || '';
+  const authToken = getStoredAuthToken();
+  const cloudUnitOverride = canSwitchUnits(st.authUser)
+    ? (matchedItem?.unitId || store.getEffectiveSchoolForDocument(syncActiveDocMode === 'smart' ? st.smartDocument : st.document)?.unitId || '')
+    : '';
+  let deletedFromCloud = false;
+
+  if (authToken && (resolvedOutId || verId)) {
+    const checkItem = matchedItem || { signerRole: existingVerification?.signerRole };
+    const hasDeleteOrRevokeRight = canRevokeOutgoingItem(st.authUser, st.authPermissions, checkItem)
+      || st.authUser?.role === 'admin'
+      || st.authUser?.role === 'kepsek'
+      || (st.authUser?.role === 'tu' && st.authPermissions?.allowTuDeleteOutgoing === true);
+    if (!hasDeleteOrRevokeRight) {
+      showToast('Anda tidak memiliki izin menghapus Barcode QR & data pengesahan pejabat ini.', 'warning');
+      return false;
+    }
+
+    const delRes = await deleteOutgoingCloud(resolvedOutId, {
+      unitId: cloudUnitOverride,
+      verificationId: verId,
+      fromQrDelete: true
+    });
+    if (delRes?.forbidden) {
+      showToast(delRes.error || 'Anda tidak memiliki izin menghapus data pengesahan surat ini.', 'error');
+      return false;
+    }
+    if (!delRes?.ok && delRes?.status !== 404) {
+      showToast(delRes?.error || 'Gagal menghapus data pengesahan dari server cloud. Coba ulangi saat koneksi stabil.', 'error');
+      return false;
+    }
+    if (delRes?.syncRev) setLastKnownSyncRev(delRes.syncRev);
+    deletedFromCloud = Boolean(delRes?.ok);
+  }
+
+  if (resolvedOutId) {
+    store.removeOutgoingLetter(resolvedOutId);
+  } else if (verId) {
+    const byVer = (store.getOutgoingLetters() || []).find(x => x.verificationId === verId);
+    if (byVer?.id) store.removeOutgoingLetter(byVer.id);
+  }
+
+  store.setActiveDocumentVerification(null, syncActiveDocMode);
+  store.setActiveQrPlacement(null, syncActiveDocMode);
+
+  if (syncActiveDocMode !== 'smart' && st.document && Array.isArray(st.document.blocks)) {
+    const hasInlineQr = st.document.blocks.some(b =>
+      b?.type === 'letterSignature' && (b.signatureMode === 'qr' || b.qrImage || b.verificationUrl)
+    );
+    if (hasInlineQr) {
+      const cleanedDoc = {
+        ...st.document,
+        verification: null,
+        qrPlacement: null,
+        blocks: st.document.blocks.map(b => {
+          if (b?.type !== 'letterSignature') return b;
+          const nextBlk = { ...b };
+          delete nextBlk.signatureMode;
+          delete nextBlk.qrImage;
+          delete nextBlk.qrCaption;
+          delete nextBlk.verificationUrl;
+          return nextBlk;
+        })
+      };
+      store.setState({ document: cleanedDoc }, false);
+    }
+  }
+
+  showToast(
+    deletedFromCloud
+      ? '🗑️ Barcode QR & data pengesahan dihapus dari Surat Keluar dan verifikasi publik. Silakan edit dan tekan "Sahkan Dokumen" lagi kapan saja.'
+      : '🗑️ Barcode QR & data pengesahan lokal dihapus. Anda dapat membuat pengesahan / QR baru lagi kapan saja.',
+    'success'
+  );
+  return true;
 }
 
 export function openPrintSignatureChoiceModal({

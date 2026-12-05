@@ -16,9 +16,14 @@ import { shouldAllowLayoutRestructure, buildSurgicalIndexFromDocModel, applySurg
 import {
   SUPPORTED_FONT_FAMILIES,
   PAGE_NUMBERING_DEFAULT,
+  HEADER_FOOTER_DEFAULT,
+  WATERMARK_DEFAULT,
+  cssLenToCm,
   getListStyleSpec,
   formatPageNumberLabel,
   normalizePageNumbering,
+  normalizeHeaderFooter,
+  normalizeWatermark,
   normalizePageSetupOptions,
   extractPageSetupFromAiPayload
 } from '../letters/wordFormat.js';
@@ -58,7 +63,9 @@ import {
   mountInteractiveFloatingQr,
   updateCanvasQrToggleButton,
   normalizeQrPlacement,
-  findPreferredSignatureQrPlacement
+  findPreferredSignatureQrPlacement,
+  calibratePlacementFromDom,
+  measureQrDomAnchor
 } from './qrFloatingHelper.js';
 import { canSignWithRole, resolveDefaultAllowedSignerRole } from '../auth/permissions.js';
 import { requestAccCloud } from '../sync/workspaceClient.js';
@@ -68,9 +75,15 @@ import { setLastKnownSyncRev } from '../sync/liveSync.js';
 import {
   openPrintSignatureChoiceModal,
   buildSignerRoleSelectorHtml,
+  wireArchiveFormatSelector,
+  readArchiveChoiceFromRoot,
   authorizeAndRecordOutgoing,
+  issueCanvasQrOnly,
   requestAccForOutgoing,
+  refreshActiveCanvasQr,
+  removeActiveCanvasQr,
   printWithTemporaryQrOverlay,
+  openVectorPdfPrintPreviewModal,
   syncGlobalPrintPageStyle
 } from './printChoiceModal.js';
 import { downloadFile } from '../utils/download.js';
@@ -619,6 +632,7 @@ export function renderWordCanvas(container) {
                 <button id="btn-upload-docx-word" class="ribbon-tile" type="button" title="Buka / Impor Berkas Word (.docx) dari Komputer">${ICON_DOC_UPLOAD}<span>Impor</span></button>
                 <button id="word-btn-export-docx" class="ribbon-tile" type="button" title="Unduh Berkas Word (.docx)">${ICON_DOWNLOAD}<span>DOCX</span></button>
                 <button id="btn-export-pdf-word" class="ribbon-tile" type="button" title="Unduh langsung dokumen menjadi berkas PDF">${ICON_PDF}<span>PDF</span></button>
+                <button id="btn-preview-print-word" class="ribbon-tile" type="button" title="Pratinjau Cetak PDF Vektor 1:1 (Sebelum Print)">${ICON_EYE}<span>Pratinjau</span></button>
                 <button id="btn-print-word" class="ribbon-tile" type="button" title="Cetak Dokumen (Ctrl+P)">${ICON_PRINTER}<span>Cetak</span></button>
               </div>
               <span class="ribbon-label">Impor &amp; Ekspor</span>
@@ -927,7 +941,8 @@ export function renderWordCanvas(container) {
 
             <div class="status-right">
               <div class="ws-view-modes" role="group" aria-label="Mode Tampilan">
-                <button type="button" class="ws-status-icon-btn is-active" id="word-view-print" title="Tata Letak Cetak" aria-label="Tata Letak Cetak">${ICON_DOC}</button>
+                <button type="button" class="ws-status-icon-btn is-active" id="word-view-print" title="Tata Letak Cetak 1 Halaman" aria-label="Tata Letak Cetak">${ICON_DOC}</button>
+                <button type="button" class="ws-status-icon-btn" id="word-btn-two-page-view" title="Tampilan 2 Halaman Berdampingan (Side-by-Side)" aria-label="2 Halaman Berdampingan">${ICON_COLUMNS}</button>
                 <button type="button" class="ws-status-icon-btn" id="word-btn-focus-mode" title="Mode Fokus" aria-label="Mode Fokus">${ICON_FOCUS}</button>
                 <button type="button" class="ws-status-icon-btn" id="btn-zoom-fit" title="Sesuaikan Lebar Layar (Fit to Width)" aria-label="Fit to Width">${ICON_FIT_WIDTH}</button>
                 <button type="button" class="ws-status-icon-btn" id="word-zoom-fit-page" title="Sesuaikan Satu Halaman Penuh (Fit to Page)" aria-label="Fit to Page">${ICON_FIT_PAGE}</button>
@@ -1107,9 +1122,77 @@ export function renderWordCanvas(container) {
             </div>
           </div>
 
+          <!-- HEADER, FOOTER & WATERMARK WORD -->
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label style="font-weight: 700; color: #1e293b; font-size: 13px;">5. Header, Footer Teks Kustom &amp; Watermark:</label>
+            ${(() => {
+              const hf = normalizeHeaderFooter(opts.headerFooter || HEADER_FOOTER_DEFAULT);
+              const wm = normalizeWatermark(opts.watermark || WATERMARK_DEFAULT);
+              return `
+                <div style="margin-top: 6px; padding: 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px; display: grid; gap: 8px;">
+                  <div class="form-row">
+                    <div class="col" style="flex: 2;">
+                      <label style="font-size: 11px;">Teks Header Atas:</label>
+                      <input type="text" id="modal-set-hf-header-text" class="form-control" placeholder="Mis. Berkas Resmi SMK IT Al-Hawari" value="${escapeHtml(hf.headerText)}">
+                    </div>
+                    <div class="col">
+                      <label style="font-size: 11px;">Rata Header:</label>
+                      <select id="modal-set-hf-header-align" class="form-control">
+                        <option value="left" ${hf.headerAlign === 'left' ? 'selected' : ''}>Kiri</option>
+                        <option value="center" ${hf.headerAlign === 'center' ? 'selected' : ''}>Tengah</option>
+                        <option value="right" ${hf.headerAlign === 'right' ? 'selected' : ''}>Kanan</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div class="col" style="flex: 2;">
+                      <label style="font-size: 11px;">Teks Footer Bawah:</label>
+                      <input type="text" id="modal-set-hf-footer-text" class="form-control" placeholder="Mis. Arsip Tata Usaha" value="${escapeHtml(hf.footerText)}">
+                    </div>
+                    <div class="col">
+                      <label style="font-size: 11px;">Rata Footer:</label>
+                      <select id="modal-set-hf-footer-align" class="form-control">
+                        <option value="left" ${hf.footerAlign === 'left' ? 'selected' : ''}>Kiri</option>
+                        <option value="center" ${hf.footerAlign === 'center' ? 'selected' : ''}>Tengah</option>
+                        <option value="right" ${hf.footerAlign === 'right' ? 'selected' : ''}>Kanan</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
+                    <input type="checkbox" id="modal-set-hf-first-page" ${hf.showOnFirstPage ? 'checked' : ''} style="width: 15px; height: 15px;">
+                    <span>Tampilkan Header/Footer pada Halaman 1</span>
+                  </label>
+                  <hr style="border:none;border-top:1px solid #e2e8f0;margin:2px 0;">
+                  <label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer;">
+                    <input type="checkbox" id="modal-set-wm-enabled" ${wm.enabled ? 'checked' : ''} style="width: 16px; height: 16px;">
+                    <span>Tampilkan Watermark Diagonal Dokumen</span>
+                  </label>
+                  <div class="form-row">
+                    <div class="col" style="flex: 2;">
+                      <label style="font-size: 11px;">Teks Watermark:</label>
+                      <input type="text" id="modal-set-wm-text" class="form-control" value="${escapeHtml(wm.text || 'DRAFT')}">
+                    </div>
+                    <div class="col">
+                      <label style="font-size: 11px;">Warna:</label>
+                      <input type="color" id="modal-set-wm-color" class="form-control" value="${wm.color || '#94A3B8'}" style="padding:2px;height:34px;">
+                    </div>
+                    <div class="col">
+                      <label style="font-size: 11px;">Opasitas:</label>
+                      <select id="modal-set-wm-opacity" class="form-control">
+                        <option value="0.1" ${Math.abs((wm.opacity || 0.16) - 0.1) < 0.03 ? 'selected' : ''}>10%</option>
+                        <option value="0.16" ${Math.abs((wm.opacity || 0.16) - 0.16) < 0.03 ? 'selected' : ''}>16%</option>
+                        <option value="0.25" ${Math.abs((wm.opacity || 0.16) - 0.25) < 0.03 ? 'selected' : ''}>25%</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })()}
+          </div>
+
           <!-- KOP SURAT -->
           <div class="form-group" style="margin-bottom: 20px;">
-            <label style="font-weight: 700; color: #1e293b; font-size: 13px;">5. Kop Surat Sekolah:</label>
+            <label style="font-weight: 700; color: #1e293b; font-size: 13px;">6. Kop Surat Sekolah:</label>
             <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding: 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;">
               <div>
                 <strong style="font-size: 12.5px; color: var(--dark);">Tampilkan Kop Surat pada Dokumen</strong>
@@ -1134,61 +1217,82 @@ export function renderWordCanvas(container) {
 
       <!-- 6. MODAL KONFIRMASI CATAT SURAT KELUAR (ARSIP TETAP TERKUNCI & NOMOR BERURUTAN) -->
       <div id="modal-record-outgoing" class="modal-overlay hidden">
-        <div class="modal-card" style="max-width: 540px; width: 92%;">
-          <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0;">
-            <h3 style="margin: 0; font-size: 16px; color: #111827; display: flex; align-items: center; gap: 8px;">${ICON_SEND_OUT} <span>Catat sebagai Surat Keluar Resmi</span></h3>
-            <button type="button" id="btn-close-outgoing-modal" class="btn btn-sm btn-secondary">&times;</button>
+        <div class="modal-card authorize-modal-wide">
+          <div class="modal-header">
+            <div class="authorize-modal-header-meta">
+              <h3>${ICON_SEND_OUT} <span>Pengesahan &amp; Arsip Surat Keluar</span></h3>
+              <span id="out-modal-status-badge" class="authorize-header-badge">Draf Siap Sahkan</span>
+            </div>
+            <button type="button" id="btn-close-outgoing-modal" class="btn-icon" aria-label="Tutup">&times;</button>
           </div>
-          <div class="modal-body" style="padding: 14px 0;">
-            <div style="background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; padding: 10px 12px; border-radius: 6px; font-size: 12px; margin-bottom: 12px;">
-              <strong>Perhatian:</strong> Surat yang dicatat ke <b>Surat Keluar</b> akan <b>terkunci permanen (tidak bisa diedit lagi)</b> dan dicatat dengan nomor urut tersusun di Buku Catatan Surat Keluar.
-            </div>
-            <div id="word-out-scan-bar-slot">
-              ${buildMetaAutoScanBarHtml()}
-            </div>
-            <div class="form-group" style="margin-bottom: 10px;">
-              <label style="font-size: 12px; font-weight: 700;">Nomor Urut &amp; Nomor Surat Tersusun Otomatis:</label>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <span id="out-seq-badge" style="background: #dbeafe; color: #1e40af; font-weight: 800; padding: 6px 10px; border-radius: 6px; font-size: 13px;">#001</span>
-                <input type="text" id="input-out-nomor" class="form-control" style="font-family: Consolas, monospace; font-weight: 700;">
+          <div class="modal-body">
+            <div class="authorize-two-col">
+              <div class="authorize-panel-meta">
+                <div class="authorize-panel-heading"><span>📄 Data &amp; Identitas Surat</span></div>
+                <div id="word-out-scan-bar-slot">
+                  ${buildMetaAutoScanBarHtml()}
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label class="form-label">Nomor Urut &amp; Nomor Surat Resmi:</label>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <span id="out-seq-badge" style="background: #dbeafe; color: #1e40af; font-weight: 800; padding: 6px 10px; border-radius: 6px; font-size: 13px;">#001</span>
+                    <input type="text" id="input-out-nomor" class="form-control" style="font-family: Consolas, monospace; font-weight: 700;">
+                  </div>
+                  <div style="margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <label style="font-size: 11px; color: #64748b; margin: 0;">Kode Jenis Surat:</label>
+                    <select id="select-out-type-code" class="form-control" style="width: auto; font-size: 11.5px; padding: 3px 8px; height: auto;">
+                      ${Object.values(LETTER_TYPE_CODES).map(c => `<option value="${c.code}">${c.code} — ${c.label}</option>`).join('')}
+                    </select>
+                  </div>
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label class="form-label">Judul Surat (Terformat Otomatis):</label>
+                  <input type="text" id="input-out-title" class="form-control" placeholder="Jenis Surat — Nama Penerima — Keperluan (Tanggal)">
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 150px; gap: 8px;">
+                  <div class="form-group" style="margin: 0;">
+                    <label class="form-label">Atas Nama / Penerima:</label>
+                    <input type="text" id="input-out-recipient" class="form-control" placeholder="Nama siswa, guru, atau instansi...">
+                  </div>
+                  <div class="form-group" style="margin: 0;">
+                    <label class="form-label">Tanggal Surat:</label>
+                    <input type="text" id="input-out-date" class="form-control" placeholder="23 November 2026">
+                  </div>
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label class="form-label">Keperluan / Perihal Surat:</label>
+                  <input type="text" id="input-out-perihal" class="form-control" placeholder="Perihal atau keperluan kegiatan...">
+                </div>
+                <div id="word-out-tip-note" class="authorize-tip-note">
+                  <b>Tips Alur Rapi:</b> Surat yang masuk <b>Surat Keluar</b> akan terkunci permanen. Jika masih perlu mengecek letak QR atau mengedit isi surat, pilih tombol <b>Terbitkan QR Dulu</b>.
+                </div>
               </div>
-              <div style="margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <label style="font-size: 11px; color: #64748b; margin: 0;">Kode Jenis Surat:</label>
-                <select id="select-out-type-code" class="form-control" style="width: auto; font-size: 11.5px; padding: 3px 8px; height: auto;">
-                  ${Object.values(LETTER_TYPE_CODES).map(c => `<option value="${c.code}">${c.code} — ${c.label}</option>`).join('')}
-                </select>
+              <div class="authorize-panel-security">
+                <div class="authorize-panel-heading"><span>🛡️ Otorisasi, Barcode QR &amp; Format Arsip</span></div>
+                <div id="word-outgoing-signer-slot">
+                  ${buildSignerRoleSelectorHtml({
+                    radioName: 'out-signer-role',
+                    checkboxId: 'chk-out-authorize-sah',
+                    archiveRadioName: 'out-archive-format',
+                    downloadPdfCheckboxId: 'chk-out-dl-pdf',
+                    qrSizeRadioName: 'out-qr-size',
+                    defaultQrSizePx: doc?.qrPlacement?.sizePx || null,
+                    defaultRole: doc?.verification?.signerRole || 'kepala_sekolah',
+                    showInlineToggle: false,
+                    existingVerification: doc?.verification || null,
+                    school: effectiveDocSchool
+                  })}
+                </div>
               </div>
-            </div>
-            <div class="form-group" style="margin-bottom: 10px;">
-              <label style="font-size: 12px; font-weight: 700;">Judul Surat (Terformat Otomatis):</label>
-              <input type="text" id="input-out-title" class="form-control" placeholder="Jenis Surat — Nama Penerima — Keperluan (Tanggal)">
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 165px; gap: 8px; margin-bottom: 10px;">
-              <div class="form-group" style="margin: 0;">
-                <label style="font-size: 12px; font-weight: 700;">Atas Nama / Tujuan Penerima:</label>
-                <input type="text" id="input-out-recipient" class="form-control" placeholder="Nama siswa, guru, atau instansi...">
-              </div>
-              <div class="form-group" style="margin: 0;">
-                <label style="font-size: 12px; font-weight: 700;">Tanggal Surat:</label>
-                <input type="text" id="input-out-date" class="form-control" placeholder="23 November 2026">
-              </div>
-            </div>
-            <div class="form-group" style="margin-bottom: 10px;">
-              <label style="font-size: 12px; font-weight: 700;">Keperluan / Perihal Surat:</label>
-              <input type="text" id="input-out-perihal" class="form-control" placeholder="Perihal atau keperluan kegiatan...">
-            </div>
-            <div id="word-outgoing-signer-slot">
-              ${buildSignerRoleSelectorHtml({
-                radioName: 'out-signer-role',
-                checkboxId: 'chk-out-authorize-sah',
-                defaultRole: doc?.verification?.signerRole || 'kepala_sekolah',
-                school: effectiveDocSchool
-              })}
             </div>
           </div>
-          <div style="display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid #e2e8f0; padding-top: 12px;">
+          <div class="modal-footer">
             <button type="button" id="btn-cancel-record-outgoing" class="btn btn-secondary">Batal</button>
-            <button type="button" id="btn-confirm-record-outgoing" class="btn btn-primary" style="font-weight: 700;">🛡️ Kunci, Sahkan &amp; Catat</button>
+            <div class="authorize-footer-actions">
+              <button type="button" id="btn-record-save-only" class="btn-save-only" title="Catat ke Surat Keluar tanpa menerbitkan Barcode QR (TTD manual pulpen)">💾 Simpan Surat Keluar Saja</button>
+              <button type="button" id="btn-record-qr-only" class="btn-qr-only" title="Terbitkan Barcode QR ke kanvas dulu tanpa langsung mengunci ke Surat Keluar">📱 Terbitkan QR Dulu</button>
+              <button type="button" id="btn-confirm-record-outgoing" class="btn btn-primary" style="font-weight: 700;">🛡️ Sahkan QR &amp; Simpan Surat Keluar</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1291,14 +1395,32 @@ export function renderWordCanvas(container) {
     );
   });
 
+  const syncWordOutgoingChipLabel = () => {
+    const v = store.getState().document?.verification;
+    const quickBtn = container.querySelector('#btn-quick-record-outgoing');
+    const span = quickBtn?.querySelector('span');
+    if (v?.isVerifiedSah && !v?.outgoingId) {
+      if (span) span.textContent = 'Simpan ke Surat Keluar';
+      if (quickBtn) quickBtn.title = 'Barcode QR SAH sudah aktif di kanvas. Klik untuk mengunci & menyimpan ke Surat Keluar.';
+    } else if (v?.isVerifiedSah && v?.outgoingId) {
+      if (span) span.textContent = '✓ Tercatat SAH';
+      if (quickBtn) quickBtn.title = 'Surat & Barcode QR sudah tercatat di Buku Surat Keluar.';
+    } else {
+      if (span) span.textContent = 'Sahkan Dokumen';
+      if (quickBtn) quickBtn.title = 'Sahkan QR & catat surat ini ke Buku Surat Keluar resmi';
+    }
+  };
+
   const onWordVerifSync = () => {
     if (!document.body.contains(container)) {
       window.removeEventListener('docbuilder:verification-updated', onWordVerifSync);
       return;
     }
+    syncWordOutgoingChipLabel();
     refreshWordFloatingQrOverlay(container);
   };
   window.addEventListener('docbuilder:verification-updated', onWordVerifSync);
+  syncWordOutgoingChipLabel();
 
   // Pastikan posisi ribbon dan window selalu terikat di paling kiri (Halaman & Margin selalu tampak penuh)
   const ribbonEl = container.querySelector('.word-ribbon');
@@ -2083,6 +2205,28 @@ function bindRibbonControls(container) {
     showToast(`Menyusun berkas PDF Vektor (${sheets.length} halaman)...`, 'info');
     try {
       if (!isDocxNativePreview && rawModel && Array.isArray(rawModel.blocks) && rawModel.blocks.length > 0) {
+        let pdfQrPlacement = null;
+        if (isSah) {
+          const rawQrP = store.getState().document?.qrPlacement || null;
+          pdfQrPlacement = rawQrP
+            ? normalizeQrPlacement(rawQrP, sheets.length)
+            : findPreferredSignatureQrPlacement(rawModel, sheets.length, school);
+          if (!rawQrP?.customPositioned) {
+            const liveStages = sheets
+              .map(s => s.querySelector(':scope > .floating-qr-stage') || s.querySelector('.floating-qr-stage'))
+              .filter(Boolean);
+            if (liveStages.length > 0) {
+              pdfQrPlacement = calibratePlacementFromDom(liveStages, pdfQrPlacement, pdfQrPlacement.sizePx, {
+                docModel: rawModel,
+                school
+              });
+            }
+          }
+          const liveAnchor = measureQrDomAnchor(sheets, pdfQrPlacement);
+          if (liveAnchor) {
+            pdfQrPlacement = normalizeQrPlacement({ ...pdfQrPlacement, domAnchor: liveAnchor }, sheets.length);
+          }
+        }
         const res = await exportDocModelToVectorPdf({
           docModel: rawModel,
           fileName: pdfName,
@@ -2091,10 +2235,12 @@ function bindRibbonControls(container) {
           margins: opts.margins,
           fontFamily: opts.fontFamily,
           fontSize: opts.fontSize,
-          lineHeight: opts.lineHeight,
-          pageNumberPosition: opts.pageNumberPosition,
+          lineHeight: opts.lineSpacing || opts.lineHeight,
+          pageNumberPosition: opts.pageNumbering?.enabled ? (opts.pageNumbering.position || 'bottom-center') : opts.pageNumberPosition,
+          headerFooter: opts.headerFooter,
+          watermark: opts.watermark,
           qrDataUrl: isSah ? v.qrDataUrl : '',
-          qrPlacement: isSah ? (store.getState().document?.qrPlacement || null) : null,
+          qrPlacement: pdfQrPlacement,
           signatureMode: isSah ? 'qr' : 'manual',
           signerRole: v?.signerRole || 'kepala_sekolah',
           signerName: v?.signerName || '',
@@ -2121,6 +2267,12 @@ function bindRibbonControls(container) {
   const btnDownloadWord = container.querySelector('#btn-download-word');
   if (btnDownloadWord) {
     btnDownloadWord.addEventListener('click', () => triggerWordCanvasDownloadWithChoice(container));
+  }
+
+  // Pratinjau Cetak PDF Vektor 1:1
+  const btnPreviewPrintWord = container.querySelector('#btn-preview-print-word');
+  if (btnPreviewPrintWord) {
+    btnPreviewPrintWord.addEventListener('click', () => triggerWordCanvasPrintPreview(container));
   }
 
   // Print PDF (Dengan Pilihan QR Pengesahan vs Kosongan TTD Manual Pulpen)
@@ -2156,20 +2308,118 @@ function bindRibbonControls(container) {
   }
 }
 
+function applyWordSheetDecorations(sheet, pageIdx, curOpts = store.getLetterOptions()) {
+  if (!sheet) return;
+  const hf = normalizeHeaderFooter(curOpts.headerFooter);
+  const wm = normalizeWatermark(curOpts.watermark);
+  const suppressFirstHf = pageIdx === 0 && !hf.showOnFirstPage;
+
+  let wmEl = sheet.querySelector(':scope > .sheet-watermark-layer');
+  if (wm.enabled && wm.text) {
+    if (!wmEl) {
+      wmEl = document.createElement('div');
+      wmEl.className = 'sheet-watermark-layer no-edit';
+      wmEl.setAttribute('aria-hidden', 'true');
+      sheet.insertBefore(wmEl, sheet.firstChild);
+    }
+    wmEl.textContent = wm.text;
+    wmEl.style.color = wm.color || '#94A3B8';
+    wmEl.style.opacity = String(wm.opacity ?? 0.16);
+    wmEl.style.display = 'flex';
+  } else if (wmEl) {
+    wmEl.remove();
+  }
+
+  let hdrEl = sheet.querySelector(':scope > .sheet-custom-header');
+  if (hf.headerText && !suppressFirstHf) {
+    if (!hdrEl) {
+      hdrEl = document.createElement('div');
+      hdrEl.className = 'sheet-custom-header no-edit';
+      hdrEl.setAttribute('aria-hidden', 'true');
+      sheet.appendChild(hdrEl);
+    }
+    hdrEl.textContent = hf.headerText;
+    hdrEl.style.textAlign = hf.headerAlign || 'right';
+  } else if (hdrEl) {
+    hdrEl.remove();
+  }
+
+  let ftrEl = sheet.querySelector(':scope > .sheet-custom-footer');
+  if (hf.footerText && !suppressFirstHf) {
+    if (!ftrEl) {
+      ftrEl = document.createElement('div');
+      ftrEl.className = 'sheet-custom-footer no-edit';
+      ftrEl.setAttribute('aria-hidden', 'true');
+      sheet.appendChild(ftrEl);
+    }
+    ftrEl.textContent = hf.footerText;
+    ftrEl.style.textAlign = hf.footerAlign || 'left';
+  } else if (ftrEl) {
+    ftrEl.remove();
+  }
+}
+
 function renderWordRulers(container, zoomPct) {
   const opts = normalizePageSetupOptions(store.getLetterOptions());
   const zoom = Number(zoomPct || store.getState().zoomLevel || 100) / 100;
+  container.querySelectorAll('.word-paper-sheet').forEach((sh, idx) => applyWordSheetDecorations(sh, idx, opts));
+  const selNode = window.getSelection()?.anchorNode;
+  const activePara = (selNode?.nodeType === 1 ? selNode : selNode?.parentElement)?.closest('[contenteditable="true"], .editable-paragraph');
+  const activeIndentCm = activePara?.style?.textIndent ? cssLenToCm(activePara.style.textIndent, 0) : 0;
+  const guideHostEl = container.querySelector('#word-paper-zoom-box') || container.querySelector('#word-sheet-wrapper');
+
   renderHorizontalCmRuler(container.querySelector('#word-cm-ruler'), {
     paperSize: opts.paperSize || 'a4',
     orientation: opts.orientation || 'portrait',
     margins: opts.margins || { left: 2.5, right: 2.0 },
-    zoom
+    firstLineIndentCm: activeIndentCm,
+    zoom,
+    guideHostEl,
+    onChangeMargins: ({ left, right }) => {
+      const latest = store.getLetterOptions();
+      store.updateLetterOptions({
+        margins: {
+          ...(latest.margins || {}),
+          left,
+          right
+        }
+      });
+      syncGlobalPrintPageStyle(store.getLetterOptions());
+      renderWordCanvas(container);
+      showToast(`Margin kiri ${left.toFixed(1)} cm · kanan ${right.toFixed(1)} cm diterapkan`, 'info');
+    },
+    onChangeFirstLineIndent: (indentCm) => {
+      const sel = window.getSelection();
+      const anchor = sel?.anchorNode;
+      const targetPara = (anchor?.nodeType === 1 ? anchor : anchor?.parentElement)?.closest('[contenteditable="true"], .editable-paragraph')
+        || container.querySelector('.sheet-content-editable [contenteditable="true"]');
+      if (targetPara) {
+        const cleanCm = Math.round(Number(indentCm || 0) * 10) / 10;
+        targetPara.style.textIndent = cleanCm !== 0 ? `${cleanCm}cm` : '';
+        renderWordRulers(container, Math.round(zoom * 100));
+        showToast(`Inden baris pertama diatur ke ${cleanCm.toFixed(1)} cm`, 'info');
+      }
+    }
   });
   renderVerticalCmRuler(container.querySelector('#word-cm-vruler'), {
     paperSize: opts.paperSize || 'a4',
     orientation: opts.orientation || 'portrait',
     margins: opts.margins || { top: 2.0, bottom: 2.0 },
-    zoom
+    zoom,
+    guideHostEl,
+    onChangeVerticalMargins: ({ top, bottom }) => {
+      const latest = store.getLetterOptions();
+      store.updateLetterOptions({
+        margins: {
+          ...(latest.margins || {}),
+          top,
+          bottom
+        }
+      });
+      syncGlobalPrintPageStyle(store.getLetterOptions());
+      renderWordCanvas(container);
+      showToast(`Margin atas ${top.toFixed(1)} cm · bawah ${bottom.toFixed(1)} cm diterapkan`, 'info');
+    }
   });
   syncZoomedPaperBox({
     zoomBoxEl: container.querySelector('#word-paper-zoom-box'),
@@ -2495,6 +2745,20 @@ function bindDocSettingsModal(container) {
         startAt: Math.max(1, parseInt(modal.querySelector('#modal-set-pn-start')?.value || '1', 10) || 1)
       };
 
+      const headerFooter = {
+        headerText: modal.querySelector('#modal-set-hf-header-text')?.value || '',
+        headerAlign: modal.querySelector('#modal-set-hf-header-align')?.value || 'right',
+        footerText: modal.querySelector('#modal-set-hf-footer-text')?.value || '',
+        footerAlign: modal.querySelector('#modal-set-hf-footer-align')?.value || 'left',
+        showOnFirstPage: Boolean(modal.querySelector('#modal-set-hf-first-page')?.checked)
+      };
+      const watermark = {
+        enabled: Boolean(modal.querySelector('#modal-set-wm-enabled')?.checked),
+        text: modal.querySelector('#modal-set-wm-text')?.value || 'DRAFT',
+        color: modal.querySelector('#modal-set-wm-color')?.value || '#94A3B8',
+        opacity: Number(modal.querySelector('#modal-set-wm-opacity')?.value || 0.16)
+      };
+
       store.updateLetterOptions({
         paperSize,
         orientation,
@@ -2504,6 +2768,8 @@ function bindDocSettingsModal(container) {
         lineSpacing,
         paragraphSpacing,
         pageNumbering,
+        headerFooter,
+        watermark,
         showKop
       });
       syncGlobalPrintPageStyle(store.getLetterOptions());
@@ -3066,10 +3332,18 @@ function bindCopilotDrawer(container) {
     if (!url || !url.trim()) return;
     const safeUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) {
-      document.execCommand('createLink', false, safeUrl);
-    } else {
-      document.execCommand('insertHTML', false, `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeUrl)}</a>`);
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      const a = document.createElement('a');
+      a.href = safeUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      if (!sel.isCollapsed) {
+        a.appendChild(range.extractContents());
+      } else {
+        a.textContent = safeUrl;
+      }
+      range.insertNode(a);
     }
     scheduleSync(container);
   });
@@ -3225,13 +3499,43 @@ function bindCopilotDrawer(container) {
   }
 
   const wordViewPrintBtn = container.querySelector('#word-view-print');
+  const wordTwoPageBtn = container.querySelector('#word-btn-two-page-view');
   const wordFocusBtn = container.querySelector('#word-btn-focus-mode');
+  const setWordTwoPageView = (active) => {
+    const stack = container.querySelector('#word-sheet-wrapper');
+    if (!stack) return;
+    const isTwo = Boolean(active);
+    stack.classList.toggle('is-two-page-view', isTwo);
+    wordTwoPageBtn?.classList.toggle('is-active', isTwo);
+    wordViewPrintBtn?.classList.toggle('is-active', !isTwo && !wsRoot?.classList.contains('is-focus-mode'));
+    const sliderEl = container.querySelector('#input-zoom-slider');
+    const lblEl = container.querySelector('#label-zoom-val');
+    let nextZoomPct = Number(sliderEl?.value || store.getState().zoomLevel || 100);
+    if (isTwo && nextZoomPct > 75) {
+      nextZoomPct = 70;
+    } else if (!isTwo && nextZoomPct < 80) {
+      nextZoomPct = 100;
+    }
+    stack.style.transform = `scale(${nextZoomPct / 100})`;
+    if (sliderEl) sliderEl.value = String(nextZoomPct);
+    if (lblEl) lblEl.textContent = `${nextZoomPct}%`;
+    store.setZoomLevel(nextZoomPct, { fromUser: true });
+    renderWordRulers(container, nextZoomPct);
+    if (isTwo) showToast('Mode 2 Halaman Berdampingan aktif pada Lembar Kerja.', 'info');
+  };
   const setWordFocusMode = (active) => {
     wsRoot?.classList.toggle('is-focus-mode', active);
     wordFocusBtn?.classList.toggle('is-active', active);
-    wordViewPrintBtn?.classList.toggle('is-active', !active);
+    wordViewPrintBtn?.classList.toggle('is-active', !active && !wordTwoPageBtn?.classList.contains('is-active'));
   };
-  wordViewPrintBtn?.addEventListener('click', () => setWordFocusMode(false));
+  wordViewPrintBtn?.addEventListener('click', () => {
+    setWordFocusMode(false);
+    setWordTwoPageView(false);
+  });
+  wordTwoPageBtn?.addEventListener('click', () => {
+    setWordFocusMode(false);
+    setWordTwoPageView(!container.querySelector('#word-sheet-wrapper')?.classList.contains('is-two-page-view'));
+  });
   wordFocusBtn?.addEventListener('click', () => setWordFocusMode(!wsRoot?.classList.contains('is-focus-mode')));
 
   container.querySelector('#word-btn-fullscreen')?.addEventListener('click', async () => {
@@ -4231,10 +4535,14 @@ function updateWordPageIndicators(container) {
   if (!wrapperEl) return;
   const pageWrappers = [...wrapperEl.querySelectorAll('.word-page-wrapper')];
   const totalPages = Math.max(1, pageWrappers.length);
+  const latestOpts = store.getLetterOptions();
   pageWrappers.forEach((pw, idx) => {
     pw.dataset.wordPage = String(idx);
     const sheet = pw.querySelector('.word-paper-sheet');
-    if (sheet) sheet.dataset.wordPage = String(idx);
+    if (sheet) {
+      sheet.dataset.wordPage = String(idx);
+      applyWordSheetDecorations(sheet, idx, latestOpts);
+    }
     const blocks = pw.querySelector('.sheet-dynamic-blocks');
     if (blocks) blocks.dataset.pageBlocks = String(idx);
     const headerBar = pw.querySelector('.word-page-header-bar');
@@ -4739,6 +5047,32 @@ function refreshWordFloatingQrOverlay(container) {
         verification: store.getState().document?.verification,
         placement: nextPlacement
       });
+    },
+    onRefreshQr: async ({ placement: curPlace, verification: curVer }) => {
+      const liveDoc = buildModelFromCanvas(container);
+      const docSchool = store.getEffectiveSchoolForDocument(liveDoc) || store.getSchoolProfile();
+      const refreshed = await refreshActiveCanvasQr({
+        entryBase: {
+          nomorSurat: curVer?.nomorSurat || liveDoc?.letterData?.formData?.nomorSurat || '-',
+          title: liveDoc?.meta?.title || 'SURAT DINAS',
+          perihal: liveDoc?.meta?.title || 'SURAT DINAS',
+          recipientName: 'Umum',
+          document: liveDoc,
+          qrPlacement: curPlace
+        },
+        school: docSchool,
+        existingVerification: curVer,
+        existingPlacement: curPlace,
+        syncActiveDocMode: 'standard'
+      });
+      if (refreshed) refreshWordFloatingQrOverlay(container);
+    },
+    onRemoveQr: async ({ verification: curVer }) => {
+      const removed = await removeActiveCanvasQr({
+        existingVerification: curVer,
+        syncActiveDocMode: 'standard'
+      });
+      if (removed) refreshWordFloatingQrOverlay(container);
     }
   });
 
@@ -5877,6 +6211,8 @@ function buildModelFromCanvas(container) {
     lineSpacing: normSetup.lineSpacing,
     paragraphSpacing: normSetup.paragraphSpacing,
     pageNumbering: normSetup.pageNumbering,
+    headerFooter: normSetup.headerFooter,
+    watermark: normSetup.watermark,
     pageSetup: normSetup,
     isBlankDraft: !hasAnyContent,
     ...(state.document?.verification ? { verification: state.document.verification } : {}),
@@ -6278,6 +6614,8 @@ function applyEditedResultToCanvas(container, edited, prevSnapshot) {
     lineSpacing: opts.lineSpacing,
     paragraphSpacing: opts.paragraphSpacing,
     pageNumbering: opts.pageNumbering,
+    headerFooter: opts.headerFooter,
+    watermark: opts.watermark,
     pageSetup: opts,
     ...(state.document?.verification ? { verification: state.document.verification } : {}),
     ...(state.document?.qrPlacement ? { qrPlacement: state.document.qrPlacement } : {}),
@@ -6316,6 +6654,10 @@ function bindRecordOutgoingModal(container) {
   const btnClose = container.querySelector('#btn-close-outgoing-modal');
   const btnCancel = container.querySelector('#btn-cancel-record-outgoing');
   const btnConfirm = container.querySelector('#btn-confirm-record-outgoing');
+  const btnQrOnly = container.querySelector('#btn-record-qr-only');
+  const btnSaveOnly = container.querySelector('#btn-record-save-only');
+  const statusBadgeEl = container.querySelector('#out-modal-status-badge');
+  const tipNoteEl = container.querySelector('#word-out-tip-note');
   const seqBadge = container.querySelector('#out-seq-badge');
   const inputNomor = container.querySelector('#input-out-nomor');
   const selectType = container.querySelector('#select-out-type-code');
@@ -6447,21 +6789,62 @@ function bindRecordOutgoingModal(container) {
   };
 
   const syncConfirmBtnLabel = () => {
-    if (!btnConfirm) return;
+    const existingVer = store.getState().document?.verification || null;
+    const hasUnlockedCanvasQr = Boolean(
+      existingVer?.isVerifiedSah
+      && existingVer?.qrDataUrl
+      && !existingVer?.outgoingId
+    );
+    const shouldClearAfterSave = Boolean(container.__clearCanvasAfterOutgoing);
     const checked = modal.querySelector('input[name="out-signer-role"]:checked');
-    const authorizeSah = modal.querySelector('#chk-out-authorize-sah')?.checked !== false;
-    const reqAcc = authorizeSah && checked?.dataset?.requiresAcc === '1';
-    btnConfirm.textContent = reqAcc
-      ? '📨 Ajukan Minta ACC Kepsek & Catat'
-      : authorizeSah
-      ? '🛡️ Kunci, Sahkan & Catat'
-      : '💾 Catat Surat Keluar';
+    const reqAcc = checked?.dataset?.requiresAcc === '1';
+    if (btnQrOnly) {
+      btnQrOnly.style.display = (shouldClearAfterSave || reqAcc) ? 'none' : 'inline-flex';
+      if (!shouldClearAfterSave && !reqAcc) {
+        btnQrOnly.textContent = hasUnlockedCanvasQr ? '🔄 Perbarui QR Kanvas' : '📱 Terbitkan QR Dulu';
+      }
+    }
+    if (btnSaveOnly) {
+      btnSaveOnly.style.display = hasUnlockedCanvasQr ? 'none' : 'inline-flex';
+      btnSaveOnly.textContent = shouldClearAfterSave ? '💾 Simpan Saja & Kosongkan' : '💾 Simpan Surat Keluar Saja';
+    }
+    if (btnConfirm) {
+      btnConfirm.textContent = reqAcc
+        ? (shouldClearAfterSave ? '📨 Ajukan ACC, Catat & Kosongkan' : '📨 Ajukan ACC Kepsek & Catat')
+        : hasUnlockedCanvasQr
+        ? (shouldClearAfterSave ? '📚 Kunci QR, Catat & Kosongkan' : '📚 Kunci & Simpan ke Surat Keluar')
+        : (shouldClearAfterSave ? '🛡️ Sahkan, Catat & Kosongkan' : '🛡️ Sahkan QR & Simpan Surat Keluar');
+    }
   };
 
   const openOutgoingModal = () => {
     const docSnapshot = getActiveSnapshotOrDomModel();
     const docSchool = store.getEffectiveSchoolForDocument(docSnapshot);
     const activeDocx = store.getState().activeUploadedDocx;
+    const existingVer = store.getState().document?.verification || null;
+    const hasUnlockedCanvasQr = Boolean(
+      existingVer?.isVerifiedSah
+      && existingVer?.qrDataUrl
+      && !existingVer?.outgoingId
+    );
+    const hasLockedOutgoingQr = Boolean(
+      existingVer?.isVerifiedSah
+      && existingVer?.outgoingId
+    );
+    if (statusBadgeEl) {
+      statusBadgeEl.className = `authorize-header-badge ${hasUnlockedCanvasQr ? 'is-qr-ready' : hasLockedOutgoingQr ? 'is-locked' : ''}`;
+      statusBadgeEl.textContent = hasUnlockedCanvasQr
+        ? '✓ QR Aktif di Kanvas'
+        : hasLockedOutgoingQr
+        ? '✓ Tercatat di Surat Keluar'
+        : 'Draf Siap Sahkan';
+    }
+    if (tipNoteEl) {
+      tipNoteEl.className = `authorize-tip-note ${hasUnlockedCanvasQr ? 'is-ready' : ''}`;
+      tipNoteEl.innerHTML = hasUnlockedCanvasQr
+        ? '<b>✓ Tahap QR Selesai:</b> Silakan periksa hasil akhir di kanvas. Klik <b>Kunci &amp; Simpan ke Surat Keluar</b> bila tata letak dan ukuran QR sudah pas.'
+        : '<b>Tips Alur Rapi:</b> Surat yang masuk <b>Surat Keluar</b> akan terkunci permanen. Jika masih perlu mengecek letak QR atau mengedit isi surat, pilih tombol <b>Terbitkan QR Dulu</b>.';
+    }
     const rawTitle = extractBestTitle();
     const rawPerihal = extractBestPerihal(rawTitle);
     const rawRecipient = extractBestRecipient();
@@ -6488,11 +6871,22 @@ function bindRecordOutgoingModal(container) {
       signerSlot.innerHTML = buildSignerRoleSelectorHtml({
         radioName: 'out-signer-role',
         checkboxId: 'chk-out-authorize-sah',
-        defaultRole: store.getState().document?.verification?.signerRole || 'kepala_sekolah',
+        archiveRadioName: 'out-archive-format',
+        downloadPdfCheckboxId: 'chk-out-dl-pdf',
+        qrSizeRadioName: 'out-qr-size',
+        defaultQrSizePx: store.getState().document?.qrPlacement?.sizePx || null,
+        defaultRole: existingVer?.signerRole || 'kepala_sekolah',
+        showInlineToggle: false,
+        existingVerification: existingVer,
         school: docSchool
       });
-      modal.querySelectorAll('input[name="out-signer-role"], #chk-out-authorize-sah').forEach(el => {
+      modal.querySelectorAll('input[name="out-signer-role"]').forEach(el => {
         el.addEventListener('change', syncConfirmBtnLabel);
+      });
+      wireArchiveFormatSelector(signerSlot, {
+        archiveRadioName: 'out-archive-format',
+        downloadPdfCheckboxId: 'chk-out-dl-pdf',
+        qrSizeRadioName: 'out-qr-size'
       });
       syncConfirmBtnLabel();
     }
@@ -6626,6 +7020,7 @@ function bindRecordOutgoingModal(container) {
         summary: firstPara.slice(0, 160),
         sourceMode: 'standard',
         document: docSnapshot,
+        ...(store.getState().document?.qrPlacement ? { qrPlacement: store.getState().document.qrPlacement } : {}),
         uploadedDocx: activeDocx || null
       }
     };
@@ -6657,36 +7052,82 @@ function bindRecordOutgoingModal(container) {
   };
 
   if (btnConfirm) {
-    modal.querySelectorAll('input[name="out-signer-role"], #chk-out-authorize-sah').forEach(el => {
-      el.addEventListener('change', syncConfirmBtnLabel);
-    });
     syncConfirmBtnLabel();
+    const wordActionButtons = [btnConfirm, btnQrOnly, btnSaveOnly].filter(Boolean);
+    const setWordModalBusy = (isBusy, busyBtn = null, busyText = '') => {
+      wordActionButtons.forEach(btn => { btn.disabled = isBusy; });
+      if (isBusy && busyBtn && busyText) {
+        busyBtn.textContent = busyText;
+      } else if (!isBusy) {
+        syncConfirmBtnLabel();
+      }
+    };
 
-    btnConfirm.addEventListener('click', async () => {
+    const runWordModalAction = async (actionMode = 'authorize-and-save') => {
       const stNow = store.getState();
+      const existingVer = stNow.document?.verification || null;
+      const hasUnlockedCanvasQr = Boolean(
+        existingVer?.isVerifiedSah
+        && existingVer?.qrDataUrl
+        && !existingVer?.outgoingId
+      );
       const selectedRadio = modal.querySelector('input[name="out-signer-role"]:checked');
       const selectedRole = selectedRadio?.value
         || resolveDefaultAllowedSignerRole(stNow.authUser, stNow.authPermissions, 'kepala_sekolah');
-      const authorizeSah = modal.querySelector('#chk-out-authorize-sah')?.checked !== false;
       const roleAllowed = canSignWithRole(stNow.authUser, stNow.authPermissions, selectedRole).allowed;
-      const requiresAcc = authorizeSah && (selectedRadio?.dataset?.requiresAcc === '1' || !roleAllowed);
+      const requiresAcc = (actionMode === 'authorize-and-save') && (selectedRadio?.dataset?.requiresAcc === '1' || !roleAllowed);
       const shouldClearAfterSave = Boolean(container.__clearCanvasAfterOutgoing);
+      const { archiveFormat, downloadPdfAfterSave, qrSizePx } = readArchiveChoiceFromRoot(modal, {
+        archiveRadioName: 'out-archive-format',
+        downloadPdfCheckboxId: 'chk-out-dl-pdf',
+        qrSizeRadioName: 'out-qr-size'
+      });
 
-      btnConfirm.disabled = true;
-      btnConfirm.textContent = requiresAcc
-        ? 'Mengirim Antrean ACC Kepala Sekolah...'
-        : authorizeSah
-        ? 'Menyimpan & Mengesahkan QR...'
-        : 'Menyimpan ke Surat Keluar...';
+      if (actionMode === 'qr-only') {
+        setWordModalBusy(true, btnQrOnly, 'Menerbitkan QR ke Kanvas...');
+      } else if (actionMode === 'save-only') {
+        setWordModalBusy(true, btnSaveOnly, 'Menyimpan ke Surat Keluar...');
+      } else {
+        setWordModalBusy(
+          true,
+          btnConfirm,
+          requiresAcc ? 'Mengirim Antrean ACC Kepsek...' : hasUnlockedCanvasQr ? 'Mengunci Surat & QR...' : 'Mengesahkan & Menyimpan...'
+        );
+      }
 
       try {
+        const authorizeSah = actionMode !== 'save-only';
         const { entryBase } = buildEntryBase('', authorizeSah ? selectedRole : '');
         const effectiveEntrySchool = store.getEffectiveSchoolForDocument(entryBase.document);
+        const sheetEls = [...container.querySelectorAll('.word-paper-sheet')];
+
+        if (actionMode === 'qr-only') {
+          await issueCanvasQrOnly({
+            entryBase,
+            school: effectiveEntrySchool,
+            signerRole: selectedRole,
+            pageSheetEls: sheetEls,
+            preferredQrSizePx: qrSizePx,
+            existingVerification: existingVer,
+            syncActiveDocMode: 'standard'
+          });
+          closeModal(false);
+          refreshWordFloatingQrOverlay(container);
+          syncWordOutgoingChipLabel();
+          showToast(
+            '📱 Barcode QR SAH sudah terpasang di kanvas! Silakan cek isi atau geser/atur ukuran QR, lalu klik "Simpan ke Surat Keluar" bila sudah pas.',
+            'success'
+          );
+          return;
+        }
+
         if (requiresAcc) {
           const { recorded } = await requestAccForOutgoing({
             entryBase,
             school: effectiveEntrySchool,
             requestedSignerRole: selectedRole,
+            archiveFormat,
+            preferredQrSizePx: qrSizePx,
             syncActiveDocMode: 'standard',
             clearAfterSave: shouldClearAfterSave
           });
@@ -6710,6 +7151,11 @@ function bindRecordOutgoingModal(container) {
           school: effectiveEntrySchool,
           signerRole: selectedRole,
           authorizeSah,
+          archiveFormat,
+          downloadPdfAfterSave,
+          pageSheetEls: sheetEls,
+          preferredQrSizePx: qrSizePx,
+          existingVerification: authorizeSah ? existingVer : null,
           syncActiveDocMode: 'standard',
           clearAfterSave: shouldClearAfterSave
         });
@@ -6717,27 +7163,31 @@ function bindRecordOutgoingModal(container) {
         closeModal(false);
         container.__clearCanvasAfterOutgoing = false;
         if (postPrintBar) postPrintBar.classList.add('hidden');
+        const fmtTag = recorded.hasArchivedPdf ? ' • PDF 1:1' : '';
 
         if (shouldClearAfterSave) {
           resetWordCanvasToBlank(container);
           showToast(
-            `✓ Surat #${String(recorded.sequenceNumber).padStart(3, '0')} (${recorded.nomorSurat}) atas nama "${recorded.recipientName}" tersimpan${authorizeSah ? ' & DISAHKAN' : ''} lalu kanvas dikosongkan!`,
+            `✓ Surat #${String(recorded.sequenceNumber).padStart(3, '0')} (${recorded.nomorSurat}) atas nama "${recorded.recipientName}" tersimpan${authorizeSah ? ' & DISAHKAN' : ''}${fmtTag} lalu kanvas dikosongkan!`,
             'success'
           );
         } else {
           showToast(
-            `✓ Surat #${String(recorded.sequenceNumber).padStart(3, '0')} (${recorded.nomorSurat})${authorizeSah ? (cloudResult.ok ? ' DISAHKAN (QR Cloud Aktif)' : ' DISAHKAN (Lokal)') : ' tersimpan'} di Surat Keluar!`,
+            `✓ Surat #${String(recorded.sequenceNumber).padStart(3, '0')} (${recorded.nomorSurat})${authorizeSah ? (cloudResult.ok ? ` DISAHKAN (QR Cloud Aktif${fmtTag})` : ` DISAHKAN (Lokal${fmtTag})`) : ` tersimpan${fmtTag}`} di Surat Keluar!`,
             'success'
           );
           renderWordCanvas(container);
         }
       } catch (err) {
-        showToast(err?.message || 'Gagal mencatat Surat Keluar.', 'error');
+        showToast(err?.message || 'Gagal mencatat Surat Keluar.', err?.isPreFlightCancelled ? 'info' : 'error');
       } finally {
-        btnConfirm.disabled = false;
-        syncConfirmBtnLabel();
+        setWordModalBusy(false);
       }
-    });
+    };
+
+    if (btnQrOnly) btnQrOnly.addEventListener('click', () => runWordModalAction('qr-only'));
+    if (btnSaveOnly) btnSaveOnly.addEventListener('click', () => runWordModalAction('save-only'));
+    btnConfirm.addEventListener('click', () => runWordModalAction('authorize-and-save'));
   }
 }
 
@@ -6779,14 +7229,69 @@ export function triggerWordCanvasPrintWithChoice(container) {
     margins: printOpts.margins,
     fontFamily: printOpts.fontFamily,
     fontSize: printOpts.fontSize,
-    lineHeight: printOpts.lineHeight,
-    pageNumberPosition: printOpts.pageNumberPosition,
+    lineHeight: printOpts.lineSpacing || printOpts.lineHeight,
+    pageNumberPosition: printOpts.pageNumbering?.enabled ? (printOpts.pageNumbering.position || 'bottom-center') : printOpts.pageNumberPosition,
+    headerFooter: printOpts.headerFooter,
+    watermark: printOpts.watermark,
     onAfterPrint: () => {
       refreshWordFloatingQrOverlay(container);
       if (!isVerifiedSah && postPrintBar) {
         postPrintBar.classList.remove('hidden');
       }
     }
+  });
+}
+
+/**
+ * Pratinjau Cetak PDF Vektor 1:1 untuk Lembar Kerja.
+ */
+export function triggerWordCanvasPrintPreview(container) {
+  if (!container) return;
+  const isDocxNativePreview = Boolean(container.querySelector('#docx-native-preview-card'));
+  const liveBuiltModel = !isDocxNativePreview ? buildModelFromCanvas(container) : null;
+  const latestDoc = liveBuiltModel || store.getState().document;
+  if (!latestDoc || !Array.isArray(latestDoc.blocks) || latestDoc.blocks.length === 0) {
+    showToast('Dokumen masih kosong untuk dipratinjau.', 'info');
+    return;
+  }
+  const verification = store.getState().document?.verification || latestDoc?.verification || null;
+  const isRevoked = verification?.verificationStatus === 'revoked';
+  const isVerifiedSah = Boolean(verification?.isVerifiedSah && !isRevoked && verification?.qrDataUrl);
+  const sheetEls = [...container.querySelectorAll('.word-paper-sheet')];
+  const school = store.getEffectiveSchoolForDocument(latestDoc);
+  const printOpts = store.getLetterOptions();
+  const dlMeta = extractDocumentMetadata({ docModel: latestDoc, schoolProfile: school });
+  const pdfName = buildDocumentDownloadFilename({
+    kind: verification?.outgoingId ? 'outgoing' : 'vault',
+    sequenceNumber: verification?.sequenceNumber || 0,
+    typeCode: dlMeta.typeCode,
+    title: dlMeta.formattedTitle,
+    perihal: dlMeta.perihal,
+    recipientName: dlMeta.recipientName,
+    tanggalSurat: dlMeta.tanggalSurat,
+    unitId: school?.unitId,
+    schoolProfile: school
+  }).replace(/\.docx$/i, '.pdf');
+
+  openVectorPdfPrintPreviewModal({
+    docModel: latestDoc,
+    mode: isVerifiedSah ? 'qr' : 'manual',
+    qrDataUrl: isVerifiedSah ? verification.qrDataUrl : '',
+    qrPlacement: store.getState().document?.qrPlacement || latestDoc?.qrPlacement || null,
+    pageSheetEls: sheetEls,
+    signerRole: verification?.signerRole || 'kepala_sekolah',
+    signerName: verification?.signerName || '',
+    school,
+    paperSize: printOpts.paperSize,
+    orientation: printOpts.orientation,
+    margins: printOpts.margins,
+    fontFamily: printOpts.fontFamily,
+    fontSize: printOpts.fontSize,
+    lineHeight: printOpts.lineSpacing || printOpts.lineHeight,
+    pageNumberPosition: printOpts.pageNumbering?.enabled ? (printOpts.pageNumbering.position || 'bottom-center') : printOpts.pageNumberPosition,
+    headerFooter: printOpts.headerFooter,
+    watermark: printOpts.watermark,
+    filename: pdfName
   });
 }
 

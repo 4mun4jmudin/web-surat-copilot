@@ -1161,12 +1161,16 @@ export function renderDocumentBody(doc, profile, hasKopImage = false, hasQrImage
   const finalPn = normalizePageNumbering(
     doc.pageNumbering || doc.pageSetup?.pageNumbering || doc.letterData?.options?.pageNumbering || profile.pageNumbering
   );
+  const finalHf = doc.headerFooter || doc.pageSetup?.headerFooter || doc.letterData?.options?.headerFooter || null;
+  const finalWm = doc.watermark || doc.pageSetup?.watermark || doc.letterData?.options?.watermark || null;
+  const hasCustomHeader = Boolean(finalHf?.headerText?.trim() || (finalWm?.enabled && finalWm?.text?.trim()));
+  const hasCustomFooter = Boolean(finalHf?.footerText?.trim());
   const finalSectFmt = finalPn.enabled ? (finalPn.format || 'decimal') : currentSectionFormat;
   const finalStartAt = finalPn.enabled ? (finalPn.startAt || 1) : 1;
   const finalFooterRelId = finalPn.enabled
-    ? (finalPn.position === 'bottom-center' ? 'rIdFooter1' : (finalPn.position === 'bottom-right' ? 'rIdFooter2' : null))
-    : null;
-  const finalHeaderRelId = finalPn.enabled && finalPn.position === 'top-right' ? 'rIdHeader1' : null;
+    ? (finalPn.position === 'bottom-center' ? 'rIdFooter1' : (finalPn.position === 'bottom-right' ? 'rIdFooter2' : (hasCustomFooter ? 'rIdFooter1' : null)))
+    : (hasCustomFooter ? 'rIdFooter1' : null);
+  const finalHeaderRelId = (finalPn.enabled && finalPn.position === 'top-right') || hasCustomHeader ? 'rIdHeader1' : null;
   const finalSectPr = buildSectPr(profile, finalSectFmt, finalStartAt > 1, finalFooterRelId, finalStartAt, finalHeaderRelId);
 
   return `
@@ -1240,32 +1244,79 @@ export function buildSettingsXml() {
 </w:settings>`.trim();
 }
 
-export function buildHeader1Xml() {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+export function buildHeader1Xml(headerFooter = null, includePageNum = true, watermark = null) {
+  const headerText = String(headerFooter?.headerText || '').trim();
+  const hAlign = ['left', 'center', 'right'].includes(String(headerFooter?.headerAlign || '').toLowerCase())
+    ? String(headerFooter.headerAlign).toLowerCase()
+    : 'right';
+  const hasWm = Boolean(watermark?.enabled && String(watermark?.text || '').trim());
+  const wmText = escapeXml(String(watermark?.text || '').trim());
+  const wmColor = escapeXml(String(watermark?.color || '#64748B'));
+  const wmOpacity = Math.max(0.06, Math.min(0.45, Number(watermark?.opacity) || 0.16));
+  const wmPictXml = hasWm
+    ? `
   <w:p>
-    <w:pPr><w:pStyle w:val="Header"/><w:jc w:val="right"/></w:pPr>
-    ${buildPageField()}
-  </w:p>
+    <w:r>
+      <w:pict>
+        <v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e">
+          <v:formulas><v:f eqn="sum #0 0 10800"/><v:f eqn="prod #0 2 1"/><v:f eqn="sum 21600 0 @1"/></v:formulas>
+          <v:path textpathok="t" o:connecttype="custom" o:connectlocs="@9,0;@10,10800;@11,21600;@12,10800" o:connectangles="270,180,90,0"/>
+          <v:textpath on="t" fitshape="t"/>
+          <v:handles><v:h position="#0,bottomRight" xrange="6629,14971"/></v:handles>
+          <o:lock v:ext="edit" text="t" shapetype="t"/>
+        </v:shapetype>
+        <v:shape id="PowerPlusWaterMarkObject1" o:spid="_x0000_s2049" type="#_x0000_t136"
+          style="position:absolute;margin-left:0;margin-top:0;width:468pt;height:117pt;rotation:315;z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin"
+          o:allowincell="f" fillcolor="${wmColor}" stroked="f">
+          <v:fill opacity="${wmOpacity}"/>
+          <v:textpath style="font-family:'Calibri';font-size:1pt" string="${wmText}"/>
+        </v:shape>
+      </w:pict>
+    </w:r>
+  </w:p>`
+    : '';
+  const textXml = headerText
+    ? `<w:r><w:rPr><w:color w:val="475569"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(headerText)}</w:t></w:r>${includePageNum ? '<w:r><w:t xml:space="preserve">   </w:t></w:r>' : ''}`
+    : '';
+  const pageXml = includePageNum ? buildPageField() : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+       xmlns:v="urn:schemas-microsoft-com:vml"
+       xmlns:o="urn:schemas-microsoft-com:office:office">
+  ${wmPictXml}
+  ${(textXml || pageXml) ? `<w:p><w:pPr><w:pStyle w:val="Header"/><w:jc w:val="${hAlign}"/></w:pPr>${textXml}${pageXml}</w:p>` : ''}
 </w:hdr>`.trim();
 }
 
-export function buildFooter1Xml() {
+export function buildFooter1Xml(headerFooter = null, includePageNum = true) {
+  const footerText = String(headerFooter?.footerText || '').trim();
+  const fAlign = ['left', 'center', 'right'].includes(String(headerFooter?.footerAlign || '').toLowerCase())
+    ? String(headerFooter.footerAlign).toLowerCase()
+    : 'center';
+  const textXml = footerText
+    ? `<w:r><w:rPr><w:color w:val="475569"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(footerText)}</w:t></w:r>${includePageNum ? '<w:r><w:t xml:space="preserve">   •   </w:t></w:r>' : ''}`
+    : '';
+  const pageXml = includePageNum ? buildPageField() : '';
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p>
-    <w:pPr><w:pStyle w:val="Footer"/><w:jc w:val="center"/></w:pPr>
-    ${buildPageField()}
+    <w:pPr><w:pStyle w:val="Footer"/><w:jc w:val="${textXml && !includePageNum ? fAlign : 'center'}"/></w:pPr>
+    ${textXml}${pageXml}
   </w:p>
 </w:ftr>`.trim();
 }
 
-export function buildFooter2Xml() {
+export function buildFooter2Xml(headerFooter = null, includePageNum = true) {
+  const footerText = String(headerFooter?.footerText || '').trim();
+  const textXml = footerText
+    ? `<w:r><w:rPr><w:color w:val="475569"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(footerText)}</w:t></w:r>${includePageNum ? '<w:r><w:t xml:space="preserve">   •   </w:t></w:r>' : ''}`
+    : '';
+  const pageXml = includePageNum ? buildPageField() : '';
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p>
     <w:pPr><w:pStyle w:val="Footer"/><w:jc w:val="right"/></w:pPr>
-    ${buildPageField()}
+    ${textXml}${pageXml}
   </w:p>
 </w:ftr>`.trim();
 }
@@ -1372,6 +1423,10 @@ export async function renderDocx(docModel, outputType = 'blob') {
   dynamicImages._sigRelMap = sigMedia.blockRelMap;
   dynamicImages._kopBlockMap = kopMedia.blockKopMap;
 
+  const docxHeaderFooter = docModel.headerFooter || setup.headerFooter || null;
+  const docxWatermark = docModel.watermark || setup.watermark || null;
+  const docxPn = normalizePageNumbering(rawPn, profile.pageNumbering);
+
   const files = {
     '[Content_Types].xml': buildContentTypesXml(hasKopLogo, hasQrImage, dynamicImages),
     '_rels/.rels': buildRootRelsXml(),
@@ -1379,9 +1434,9 @@ export async function renderDocx(docModel, outputType = 'blob') {
     'word/settings.xml': buildSettingsXml(),
     'word/styles.xml': buildStylesXml(profile),
     'word/numbering.xml': buildNumberingXml(customNumberingOverrides),
-    'word/header1.xml': buildHeader1Xml(),
-    'word/footer1.xml': buildFooter1Xml(),
-    'word/footer2.xml': buildFooter2Xml(),
+    'word/header1.xml': buildHeader1Xml(docxHeaderFooter, Boolean(docxPn.enabled && docxPn.position === 'top-right'), docxWatermark),
+    'word/footer1.xml': buildFooter1Xml(docxHeaderFooter, Boolean(docxPn.enabled)),
+    'word/footer2.xml': buildFooter2Xml(docxHeaderFooter, Boolean(docxPn.enabled)),
     'word/document.xml': buildDocumentXml(docModel, profile, hasKopLogo, hasQrImage, customListStartMap, dynamicImages)
   };
 

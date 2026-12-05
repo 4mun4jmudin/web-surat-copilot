@@ -1289,18 +1289,28 @@ export async function polishMessyDocumentWithAi(messyText, options = {}) {
     nomor: `Nomor: ${smartNomor}`
   };
   if (parsed.hideMetaRecipient !== true) {
+    const rawTujuan = String(parsed.tujuan || '').trim();
+    const tujuanParts = rawTujuan
+      ? rawTujuan.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+      : [];
+    const firstLine = tujuanParts[0] || '';
+    const formattedFirst = firstLine
+      ? (firstLine.toLowerCase().startsWith('yth') || firstLine.toLowerCase().startsWith('kepada') ? firstLine : `Yth. ${firstLine}`)
+      : 'Yth. ...............';
+    const normalizedParts = tujuanParts.length > 0 ? [formattedFirst, ...tujuanParts.slice(1)] : [formattedFirst];
+    const hasDiTempatAlready = /\bdi\s+tempat\b/i.test(normalizedParts.join(' '));
+    const hasKepadaPrefix = /^kepada\b/i.test(normalizedParts[0] || '');
+    const cleanRecipientLines = [
+      ...(hasKepadaPrefix ? [] : ['Kepada']),
+      ...normalizedParts,
+      ...(hasDiTempatAlready ? [] : ['Di Tempat'])
+    ];
     letterTitleBlock.metaRecipient = {
       metaRows: [
         { label: 'Sifat', value: parsed.sifat || 'Penting' },
         { label: 'Perihal', value: parsed.hal || parsed.perihal || 'Undangan Rapat' }
       ],
-      recipientLines: [
-        'Kepada',
-        parsed.tujuan ? (parsed.tujuan.toLowerCase().startsWith('yth') ? parsed.tujuan : `Yth. ${parsed.tujuan}`) : 'Yth. ...............',
-        '__________________',
-        'Di',
-        'Tempat'
-      ]
+      recipientLines: cleanRecipientLines
     };
   }
 
