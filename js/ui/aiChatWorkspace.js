@@ -537,6 +537,7 @@ function initChatController(rootEl, config = {}) {
   connectedControllers.add(controllerHandle);
 
   const getPreferredWorkspace = () => {
+    if (!isFull) return config.editorKind || 'smart-canvas';
     if (config.editorKind) return config.editorKind;
     return store.getActiveChatSession()?.targetWorkspace || 'smart-canvas';
   };
@@ -1363,6 +1364,11 @@ function initChatController(rootEl, config = {}) {
     const targetWs = (!isFull && config.editorKind)
       ? config.editorKind
       : (explicitWs || config.editorKind || session.targetWorkspace || 'smart-canvas');
+    if (!isFull) {
+      drawerWideOpen = false;
+      drawerWideStateMap.set(drawerKey, false);
+      drawerHistoryOpen = false;
+    }
     let applyMeta = null;
 
     if (config.editorKind && (targetWs === config.editorKind)) {
@@ -1507,6 +1513,13 @@ function initChatController(rootEl, config = {}) {
     });
 
     lastFailedPrompt = '';
+    if (!isFull) {
+      drawerHistoryOpen = false;
+      if (drawerWideOpen && activeModeTab !== 'analyze') {
+        drawerWideOpen = false;
+        drawerWideStateMap.set(drawerKey, false);
+      }
+    }
     isGenerating = true;
     activeAbortController = new AbortController();
     renderAll();

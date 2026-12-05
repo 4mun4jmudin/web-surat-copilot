@@ -11213,8 +11213,8 @@ tr.outgoing-row.is-pending-acc-row {
     position: absolute;
     top: 0;
     right: 0;
-    width: min(720px, 92vw);
-    max-width: 92vw;
+    width: min(500px, 52vw);
+    max-width: 52vw;
     height: 100%;
     z-index: 215;
     box-shadow: -12px 0 34px rgba(15, 23, 42, 0.22);
